@@ -1,0 +1,67 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Prepare signing keystore
+        env:
+          QIANMING: ${{ secrets.qianming }}
+          MIMA: ${{ secrets.mima }}
+        run: |
+          set -euo pipefail
+          KS="$RUNNER_TEMP/nilbooru-release.keystore"
+          if ! printf '%s' "$QIANMING" | base64 -d > "$KS" 2>/dev/null; then
+            printf '%s' "$QIANMING" > "$KS"
+          fi
+          if ! keytool -list -keystore "$KS" -storepass "$MIMA" > "$RUNNER_TEMP/keytool-list.txt" 2>/dev/null; then
+            printf '%s' "$QIANMING" > "$KS"
+            keytool -list -keystore "$KS" -storepass "$MIMA" > "$RUNNER_TEMP/keytool-list.txt"
+          fi
+          ALIAS="$(grep -i 'PrivateKeyEntry' "$RUNNER_TEMP/keytool-list.txt" | head -1 | cut -d',' -f1)"
+          if [ -z "$ALIAS" ]; then
+            echo "No PrivateKeyEntry alias found in keystore" >&2
+            exit 1
+          fi
+          echo "Signing alias: $ALIAS"
+          echo "KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+
+      - name: Unit tests and assemble release
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.mima }}
+        run: ./gradlew testDebugUnitTest assembleRelease --stacktrace
+
+      - name: Verify signature and stage APK
+        run: |
+          set -euo pipefail
+          APK="$(find app/build/outputs/apk/release -name '*.apk' | head -1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$APKSIGNER" verify --print-certs "$APK"
+          mkdir -p dist
+          cp "$APK" dist/nilbooru.apk
+          ls -l dist/nilbooru.apk
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v1.0.${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" dist/nilbooru.apk \
+            --title "nilbooru $TAG" \
+            --notes "Danbooru client build $TAG (versionCode $GITHUB_RUN_NUMBER)."
