@@ -11,6 +11,7 @@ val keyAlias = System.getenv("KEY_ALIAS")
 android {
     namespace = "app.nilbooru"
     compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         applicationId = "app.nilbooru"
