@@ -34,7 +34,7 @@ jobs:
       - name: Unit tests
         run: |
           set -o pipefail
-          gradle testReleaseUnitTest --stacktrace 2>&1 | tee test.log
+          gradle testDebugUnitTest --stacktrace 2>&1 | tee test.log
       - name: Build release APK
         run: |
           set -o pipefail
