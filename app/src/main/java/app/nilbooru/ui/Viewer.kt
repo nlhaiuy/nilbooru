@@ -259,15 +259,21 @@ private fun SharedTransitionScope.ViewerPage(
             fittedHeight = maxWidth / trueAspect
         }
 
+        val sharedState = rememberSharedContentState(key = "post-${post.id}")
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
                 .width(fittedWidth)
                 .height(fittedHeight)
-                .sharedElement(
-                    state = rememberSharedContentState(key = "post-${post.id}"),
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    isEnabled = isSettled,
+                .then(
+                    if (isSettled) {
+                        Modifier.sharedElement(
+                            sharedContentState = sharedState,
+                            animatedVisibilityScope = animatedVisibilityScope,
+                        )
+                    } else {
+                        Modifier
+                    },
                 ),
         ) {
             when {

@@ -26,7 +26,6 @@ class NilbooruApp : Application(), SingletonImageLoader.Factory {
                 add(OkHttpNetworkFetcherFactory(callFactory = { client }))
                 add(AnimatedImageDecoder.Factory())
             }
-            .crossfade(true)
             .build()
     }
 }

@@ -576,7 +576,7 @@ private fun SharedTransitionScope.PostCard(
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .sharedElement(
-                state = rememberSharedContentState(key = "post-${post.id}"),
+                sharedContentState = rememberSharedContentState(key = "post-${post.id}"),
                 animatedVisibilityScope = animatedVisibilityScope,
             )
             .clickable { onClick() },
