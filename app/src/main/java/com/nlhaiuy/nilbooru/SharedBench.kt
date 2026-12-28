@@ -4,20 +4,23 @@ import android.app.Activity
 import android.graphics.RectF
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SharedTransitionScope.ResizeMode.Companion.scaleToBounds
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -51,12 +54,15 @@ import kotlin.math.abs
 
 /**
  * 共享元素转场：官方 SharedTransitionLayout + Modifier.sharedBounds。
- * 选 sharedBounds 而非 sharedElement：缩略图是方形 Crop、查看器是全屏 Fit，
- * 两端内容呈现不同（裁切/完整），属 sharedBounds 的适用情形；
- * sharedElement 要求两端同一内容同一呈现。
- * 两引擎同结构裸套：sharedBounds 挂在引擎组件外层 modifier 上，
- * 不拆手势面、不加占位图、不改引擎内部——测的就是裸套形态。
- * 转场 300ms tween，两引擎一致。
+ * compare-2 两段式叠层根源（真机指出：缩略图先展开、图片后展开）三层叠加：
+ * 1) AnimatedContent 整屏 fadeIn/fadeOut 300ms 与形变同时跑；
+ * 2) sharedBounds 默认 enter/exit 内容交叉淡化，两端图片两层互淡；
+ * 3) 查看器 sharedBounds 挂 fillMaxSize 全屏节点，形变的是全屏容器，
+ *    引擎 Fit 图片在容器内按另一条曲线长，容器与图片不同步。
+ * compare-3 修法：一张图一个节点一段动画——整屏淡化删掉（根节点黑底两端共用），
+ * sharedBounds enter/exit=None 不交叉淡化，resizeMode=scaleToBounds(Crop)
+ * 内容按 Crop 缩放到形变边界（裁切量连续插值），查看器节点定为图片 fitted 矩形
+ * 而非全屏，形变边界即图片边界。转场 300ms tween，两引擎同结构。
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -72,12 +78,12 @@ fun SharedGallery(
     onThumbBounds: (Int, RectF) -> Unit,
 ) {
     key(session, engine) {
-        SharedTransitionLayout {
+        SharedTransitionLayout(Modifier.fillMaxSize().background(Color.Black)) {
             val sharedScope = this
             AnimatedContent(
                 targetState = open,
                 transitionSpec = {
-                    fadeIn(tween(300)) togetherWith fadeOut(tween(300))
+                    EnterTransition.None togetherWith ExitTransition.None
                 },
                 label = "shared-gallery",
             ) { isOpen ->
@@ -98,7 +104,10 @@ fun SharedGallery(
                                     modifier.sharedBounds(
                                         rememberSharedContentState("img-$idx"),
                                         animatedVisibilityScope = animatedScope,
+                                        enter = EnterTransition.None,
+                                        exit = ExitTransition.None,
                                         boundsTransform = { _, _ -> tween(300) },
+                                        resizeMode = scaleToBounds(ContentScale.Crop),
                                     )
                                 }
                             }
@@ -138,22 +147,34 @@ fun SharedGallery(
                         onPageChanged(pagerState.settledPage)
                         onTargetChange(pagerState.settledPage)
                     }
-                    Box(Modifier.fillMaxSize().background(Color.Black)) {
+                    Box(Modifier.fillMaxSize()) {
                         HorizontalPager(
                             state = pagerState,
                             modifier = Modifier.fillMaxSize(),
                         ) { page ->
-                            var modifier: Modifier = Modifier.fillMaxSize()
-                            if (page == pagerState.settledPage) {
-                                modifier = with(sharedScope) {
-                                    modifier.sharedBounds(
-                                        rememberSharedContentState("img-$page"),
-                                        animatedVisibilityScope = animatedScope,
-                                        boundsTransform = { _, _ -> tween(300) },
-                                    )
+                            // 节点定为图片 fitted 矩形：形变边界即图片边界，不再形变全屏容器
+                            BoxWithConstraints(Modifier.fillMaxSize()) {
+                                val img = TEST_IMAGES[page]
+                                val aspect = img.width.toFloat() / img.height
+                                val fittedW = minOf(maxWidth, maxHeight * aspect)
+                                val fittedH = fittedW / aspect
+                                var modifier: Modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(fittedW, fittedH)
+                                if (page == pagerState.settledPage) {
+                                    modifier = with(sharedScope) {
+                                        modifier.sharedBounds(
+                                            rememberSharedContentState("img-$page"),
+                                            animatedVisibilityScope = animatedScope,
+                                            enter = EnterTransition.None,
+                                            exit = ExitTransition.None,
+                                            boundsTransform = { _, _ -> tween(300) },
+                                            resizeMode = scaleToBounds(ContentScale.Crop),
+                                        )
+                                    }
                                 }
+                                EngineImage(engine, files[page], page, modifier, clipToBounds = false)
                             }
-                            EngineImage(engine, files[page], page, modifier)
                         }
                         Box(
                             Modifier.align(Alignment.TopStart).padding(16.dp)
@@ -259,13 +280,23 @@ fun SharedBenchScreen(
             val t0 = nowMs()
             var success = false
             var sharpness = 0.0
+            var morphDev = -1.0
             var landingTarget = imageIndex
             try {
                 when (path) {
                     SharedPath.OPEN -> {
                         phase = "打开"
+                        val morphJob = if (thumbBefore != null) {
+                            async {
+                                measureMorphDeviation(
+                                    activity, thumbBefore,
+                                    fittedRect(decor.width, decor.height, TEST_IMAGES[imageIndex]),
+                                )
+                            }
+                        } else null
                         open = true
-                        delay(1000)
+                        morphDev = morphJob?.await() ?: -1.0
+                        delay(600)
                         sharpness = captureSharpness(activity).sharpness
                         success = open && sharpness > 5.0
                         open = false
@@ -345,6 +376,7 @@ fun SharedBenchScreen(
                 screen = screenStats,
                 landingDevPx = dev,
                 openSharpness = sharpness,
+                morphDevPx = morphDev,
             )
         }
 

@@ -412,6 +412,87 @@ enum class SharedPath(val label: String) {
     RAPID("快速开-关-开"),
 }
 
+/** 图片 fitted 矩形（屏幕坐标），与查看器节点同算法。 */
+fun fittedRect(screenW: Int, screenH: Int, image: TestImage): android.graphics.RectF {
+    val aspect = image.width.toFloat() / image.height
+    val w = minOf(screenW.toFloat(), screenH * aspect)
+    val h = w / aspect
+    return android.graphics.RectF((screenW - w) / 2, (screenH - h) / 2, (screenW + w) / 2, (screenH + h) / 2)
+}
+
+/**
+ * 两段式指标：打开形变 300ms 内逐帧 PixelCopy，找非黑像素包围盒（图片内容边界），
+ * 与缩略图矩形→fitted 矩形线性插值的期望边界比，最大边差（px，屏幕坐标）。
+ * 一段动画时内容边界应贴着期望曲线走，偏差小；两段式（容器先长、图片后长
+ * 或交叉淡化）偏差大。采样约每 16ms 一帧，覆盖 450ms。
+ */
+suspend fun measureMorphDeviation(
+    activity: Activity,
+    from: android.graphics.RectF,
+    to: android.graphics.RectF,
+): Double {
+    val decor = activity.window.decorView
+    val sw = 270
+    val sh = 600
+    val scaleX = decor.width.toFloat() / sw
+    val scaleY = decor.height.toFloat() / sh
+    var maxDev = 0.0
+    val t0 = nowMs()
+    while (nowMs() - t0 < 450) {
+        val bitmap = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+        val ok = suspendCancellableCoroutine<Boolean> { cont ->
+            try {
+                PixelCopy.request(
+                    activity.window,
+                    Rect(0, 0, decor.width, decor.height),
+                    bitmap,
+                    { r -> if (cont.isActive) cont.resume(r == PixelCopy.SUCCESS) },
+                    Handler(Looper.getMainLooper()),
+                )
+            } catch (e: Exception) {
+                if (cont.isActive) cont.resume(false)
+            }
+        }
+        val elapsed = nowMs() - t0
+        if (ok && elapsed in 40..380) {
+            val px = IntArray(sw * sh)
+            bitmap.getPixels(px, 0, sw, 0, 0, sw, sh)
+            // 宽度：中间横带扫描（避开关闭按钮/底部条）；高度：中间竖带扫描（避开底部条）
+            var minX = sw; var maxX = -1; var minY = sh; var maxY = -1
+            fun bright(x: Int, y: Int): Boolean {
+                val p = px[y * sw + x]
+                return ((p shr 16) and 0xFF) + ((p shr 8) and 0xFF) + (p and 0xFF) > 60
+            }
+            for (y in (sh * 0.4).toInt() until (sh * 0.6).toInt()) {
+                for (x in 0 until sw) if (bright(x, y)) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                }
+            }
+            for (y in 0 until (sh * 0.88).toInt()) {
+                for (x in (sw * 0.45).toInt() until (sw * 0.55).toInt()) if (bright(x, y)) {
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+            if (maxX >= 0 && maxY >= 0) {
+                val t = (elapsed / 300f).coerceIn(0f, 1f)
+                fun lerp(a: Float, b: Float) = a + (b - a) * t
+                val dev = maxOf(
+                    kotlin.math.abs(minX * scaleX - lerp(from.left, to.left)),
+                    kotlin.math.abs((maxX + 1) * scaleX - lerp(from.right, to.right)),
+                    kotlin.math.abs(minY * scaleY - lerp(from.top, to.top)),
+                    kotlin.math.abs((maxY + 1) * scaleY - lerp(from.bottom, to.bottom)),
+                ).toDouble()
+                if (dev > maxDev) maxDev = dev
+            }
+        }
+        bitmap.recycle()
+        delay(8)
+    }
+    return maxDev
+}
+
 data class SharedResult(
     val engine: Engine,
     val image: TestImage,
@@ -422,6 +503,7 @@ data class SharedResult(
     val screen: ScreenStats,
     val landingDevPx: Double,
     val openSharpness: Double,
+    val morphDevPx: Double = -1.0,
 )
 
 fun formatSharedResults(results: List<SharedResult>, header: String): String {
@@ -429,7 +511,7 @@ fun formatSharedResults(results: List<SharedResult>, header: String): String {
     sb.appendLine(header)
     sb.appendLine("指标说明: 帧p95/最差/掉帧(>20ms)=转场全程Choreographer帧间隔; 跳变帧=逐帧画面平均差>25的帧数;")
     sb.appendLine("空白帧=画面近纯色的采样帧数; 落点偏差=关闭后源缩略图边界与关闭前边界最大边差(px,测网格落点稳定性;overlay绘制落点由跳变/空白帧反映);")
-    sb.appendLine("打开锐度=打开后中心区拉普拉斯方差(子采样变清晰后); 每格3轮中位数, 成功为成功轮数/3.")
+    sb.appendLine("打开锐度=打开后中心区拉普拉斯方差(子采样变清晰后); 形变偏差=打开时逐帧图片内容边界与期望插值边界最大边差px(两段式越大,一段动画应小,仅打开路径); 每格3轮中位数, 成功为成功轮数/3.")
     sb.appendLine()
     for (image in TEST_IMAGES.filter { it.asset != "long.jpg" }) {
         sb.appendLine("== ${image.label} ==")
@@ -446,7 +528,8 @@ fun formatSharedResults(results: List<SharedResult>, header: String): String {
                         "空白帧=${medianLong(rows.map { it.screen.blankFrames.toLong() })} " +
                         "最大帧差=${"%.1f".format(medianDouble(rows.map { it.screen.maxDiff }))} | " +
                         "落点偏差=${"%.0f".format(medianDouble(rows.map { it.landingDevPx }))}px | " +
-                        "打开锐度=${"%.0f".format(medianDouble(rows.map { it.openSharpness }))}",
+                        "打开锐度=${"%.0f".format(medianDouble(rows.map { it.openSharpness }))} " +
+                        "形变偏差=${"%.0f".format(medianDouble(rows.map { it.morphDevPx }))}px",
                 )
             }
         }
@@ -458,7 +541,7 @@ fun formatSharedResults(results: List<SharedResult>, header: String): String {
             "${r.engine.label} ${r.image.label} ${r.path.label} 第${r.round}轮: " +
                 "${if (r.success) "成" else "败"} p95=${"%.1f".format(r.frames.p95Ms)} 最差=${"%.0f".format(r.frames.maxMs)} " +
                 "掉帧=${r.frames.jank} 跳变=${r.screen.jumpFrames} 空白=${r.screen.blankFrames} " +
-                "落点=${"%.0f".format(r.landingDevPx)}px 锐度=${"%.0f".format(r.openSharpness)}",
+                "落点=${"%.0f".format(r.landingDevPx)}px 锐度=${"%.0f".format(r.openSharpness)} 形变偏差=${"%.0f".format(r.morphDevPx)}px",
         )
     }
     return sb.toString()

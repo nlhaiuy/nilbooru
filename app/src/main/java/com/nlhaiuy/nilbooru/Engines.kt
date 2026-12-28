@@ -24,8 +24,10 @@ val TEST_IMAGES = listOf(
 
 /**
  * 两家都用各自官方的 Coil3 接法、默认缩放参数，ContentScale.Fit、本地 File 模型。
- * modifier 由调用方传入：共享转场版把 sharedBounds 挂在这里（引擎外层），
- * 引擎内部不做任何特殊接法——这正是本轮要测的裸套官方修饰符形态。
+ * modifier 由调用方传入：共享转场版把 sharedBounds 挂在图片 fitted 矩形节点上。
+ * clipToBounds=false 时放大内容可溢出 fitted 矩形铺满全屏：
+ * Telephoto 有此参数；ZoomImage CoilZoomAsyncImage 无对应参数，
+ * 放大内容裁在 fitted 矩形内——这是两引擎接法差异，如实保留对比。
  */
 @Composable
 fun EngineImage(
@@ -33,6 +35,7 @@ fun EngineImage(
     file: File,
     pageKey: Any,
     modifier: Modifier = Modifier.fillMaxSize(),
+    clipToBounds: Boolean = true,
 ) {
     key(engine, pageKey, file.absolutePath) {
         when (engine) {
@@ -41,6 +44,7 @@ fun EngineImage(
                 contentDescription = null,
                 modifier = modifier,
                 contentScale = ContentScale.Fit,
+                clipToBounds = clipToBounds,
             )
             Engine.ZOOMIMAGE -> CoilZoomAsyncImage(
                 model = file,

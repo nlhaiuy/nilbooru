@@ -478,7 +478,7 @@ private fun SharedResultsScreen(
         "nilbooru 共享元素转场对比结果\n" +
             "设备: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
             "屏幕: ${decor.width}x${decor.height}px\n" +
-            "说明: 网格缩略图->全屏, 官方SharedTransitionLayout+sharedBounds裸套引擎外层, 转场300ms tween, 两引擎同结构; " +
+            "说明: compare-3 修两段式叠层: 无整屏淡化, sharedBounds不交叉淡化+scaleToBounds(Crop), 查看器节点=fitted矩形, 转场300ms tween, 两引擎同结构; " +
             "路径=打开/放大2倍关闭/翻页后关闭/快速开-关-开, 程序注入, 每格3轮.\n" +
             selfCheck
     }
