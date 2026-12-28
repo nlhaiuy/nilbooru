@@ -23,7 +23,7 @@ android {
 
     signingConfigs {
         if (!keystorePath.isNullOrBlank() && !keystorePassword.isNullOrBlank() && !keyAlias.isNullOrBlank()) {
-            maybeCreate("release").apply {
+            create("ciRelease") {
                 storeFile = file(keystorePath)
                 storePassword = keystorePassword
                 this.keyAlias = keyAlias
@@ -36,8 +36,8 @@ android {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = if (signingConfigs.findByName("release") != null) {
-                signingConfigs.getByName("release")
+            signingConfig = if (signingConfigs.findByName("ciRelease") != null) {
+                signingConfigs.getByName("ciRelease")
             } else {
                 signingConfigs.getByName("debug")
             }
