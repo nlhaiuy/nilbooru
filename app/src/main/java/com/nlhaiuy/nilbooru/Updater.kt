@@ -58,7 +58,7 @@ private data class ReleaseInfo(val tag: String, val number: Int, val apkUrl: Str
 class UpdateController(
     private val activity: Activity,
     private val scope: CoroutineScope,
-    private val isHome: () -> Boolean,
+    private val canInstallNow: () -> Boolean,
 ) {
     val versionName: String
     val versionCode: Long
@@ -108,7 +108,7 @@ class UpdateController(
         scope.launch { check(manual = true) }
     }
 
-    /** 首页按钮：有新版则下载并安装；已下载则直接安装。 */
+    /** 设置页按钮：有新版则下载并安装；已下载则直接安装。 */
     fun updateNow() {
         if (busy) return
         val apk = downloaded
@@ -135,9 +135,9 @@ class UpdateController(
             status = "发现新版 ${release.tag}，正在下载…"
             val apk = withContext(Dispatchers.IO) { download(release) }
             downloaded = apk
-            // 自动更新只在首页执行，避免打断自动对比；不在首页就等回到首页
-            while (!isHome()) {
-                status = "新版 ${release.tag} 已下载，回到首页后自动安装"
+            // 自动更新只在不在查看器时执行，避免打断看图；在查看器就等退出查看器
+            while (!canInstallNow()) {
+                status = "新版 ${release.tag} 已下载，退出查看器后自动安装"
                 delay(1_000)
             }
             install(apk)
@@ -181,21 +181,24 @@ class UpdateController(
         val body = conn.inputStream.bufferedReader().readText()
         val json = JSONObject(body)
         val tag = json.getString("tag_name")
-        val number = tag.removePrefix("compare-").toIntOrNull()
+        val number = parseReleaseNumber(tag)
             ?: throw IllegalStateException("无法解析版本标签 $tag")
         val assets = json.getJSONArray("assets")
+        var fallback: ReleaseInfo? = null
         for (i in 0 until assets.length()) {
             val asset = assets.getJSONObject(i)
-            if (asset.getString("name").endsWith(".apk")) {
-                return ReleaseInfo(
-                    tag = tag,
-                    number = number,
-                    apkUrl = asset.getString("browser_download_url"),
-                    apkSize = asset.optLong("size", -1),
-                )
-            }
+            val name = asset.getString("name")
+            if (!name.endsWith(".apk")) continue
+            val info = ReleaseInfo(
+                tag = tag,
+                number = number,
+                apkUrl = asset.getString("browser_download_url"),
+                apkSize = asset.optLong("size", -1),
+            )
+            if (name == "nilbooru.apk") return info
+            if (fallback == null) fallback = info
         }
-        throw IllegalStateException("最新 Release 没有 APK")
+        return fallback ?: throw IllegalStateException("最新 Release 没有 APK")
     }
 
     private fun fetchLatestViaRedirect(): ReleaseInfo {
@@ -210,12 +213,12 @@ class UpdateController(
             ?: throw IllegalStateException("重定向 HTTP $code 无 Location")
         val tag = location.substringAfter("/releases/tag/", "")
             .substringBefore('/').substringBefore('?')
-        val number = tag.removePrefix("compare-").toIntOrNull()
+        val number = parseReleaseNumber(tag)
             ?: throw IllegalStateException("无法解析版本标签 $tag（$location）")
         return ReleaseInfo(
             tag = tag,
             number = number,
-            apkUrl = "https://github.com/nlhaiuy/nilbooru/releases/download/$tag/nilbooru-compare.apk",
+            apkUrl = "https://github.com/nlhaiuy/nilbooru/releases/download/$tag/nilbooru.apk",
             apkSize = -1,
         )
     }
@@ -363,4 +366,17 @@ class UpdateController(
     private companion object {
         const val REQUEST_CODE = 1001
     }
+}
+
+/**
+ * 解析 Release 标签编号：compare-N（对比原型期，compare-8 已装版只认这种，
+ * 故 Danbooru 客户端继续用 compare-<N> 发版）与未来 vX.Y.N 都认，
+ * 编号与 versionCode 同一序列比较。
+ */
+internal fun parseReleaseNumber(tag: String): Int? {
+    if (tag.startsWith("compare-")) {
+        return tag.removePrefix("compare-").toIntOrNull()
+    }
+    val match = Regex("""^v\d+\.\d+\.(\d+)$""").matchEntire(tag) ?: return null
+    return match.groupValues[1].toIntOrNull()
 }

@@ -20,7 +20,7 @@ android {
         minSdk = 26
         targetSdk = 37
         versionCode = buildNumber
-        versionName = "0.1.$buildNumber"
+        versionName = "0.2.$buildNumber"
     }
 
     signingConfigs {
@@ -36,7 +36,7 @@ android {
 
     buildTypes {
         release {
-            // 原型不混淆：排除 R8 变量，帧率/体积对比更接近库本身
+            // 不混淆：与对比原型期一致，排除 R8 变量（Shizuku UserService 按类名绑定）
             isMinifyEnabled = false
             isShrinkResources = false
             signingConfigs.findByName("release")?.let { signingConfig = it }
@@ -60,12 +60,20 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation(libs.compose.animation)
+    implementation(libs.compose.material3)
+    implementation(libs.compose.icons.core)
     implementation(libs.activity.compose)
     implementation(libs.core.ktx)
     implementation(libs.coroutines.android)
     implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
+    implementation(libs.coil.gif)
+    implementation(libs.okhttp)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.ui)
     implementation(libs.telephoto.coil3)
-    implementation(libs.zoomimage.coil3)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }

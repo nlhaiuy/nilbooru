@@ -1,0 +1,161 @@
+package com.nlhaiuy.nilbooru
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DanbooruTest {
+
+    // 与 danbooru.donmai.us /posts.json 实测字段结构一致的 fixture
+    private val postJson = """
+        {
+          "id": 9123456,
+          "created_at": "2026-12-28T12:34:56.789+09:00",
+          "rating": "s",
+          "score": 128,
+          "fav_count": 456,
+          "image_width": 2000,
+          "image_height": 3000,
+          "file_ext": "jpg",
+          "file_size": 3456789,
+          "preview_file_url": "https://cdn.donmai.us/180x180/aa/bb/aabb.jpg",
+          "large_file_url": "https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg",
+          "file_url": "https://cdn.donmai.us/original/aa/bb/aabb.jpg",
+          "source": "https://example.com/art/1",
+          "parent_id": null,
+          "has_children": true,
+          "is_deleted": false,
+          "is_banned": false,
+          "tag_string_artist": "some_artist",
+          "tag_string_copyright": "vocaloid",
+          "tag_string_character": "hatsune_miku",
+          "tag_string_general": "1girl solo long_hair",
+          "tag_string_meta": "highres",
+          "media_asset": {
+            "variants": [
+              {"type": "180x180", "url": "https://cdn.donmai.us/180x180/aa/bb/aabb.jpg", "width": 120, "height": 180},
+              {"type": "360x360", "url": "https://cdn.donmai.us/360x360/aa/bb/aabb.jpg", "width": 240, "height": 360},
+              {"type": "720x720", "url": "https://cdn.donmai.us/720x720/aa/bb/aabb.jpg", "width": 480, "height": 720},
+              {"type": "sample", "url": "https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", "width": 850, "height": 1275},
+              {"type": "original", "url": "https://cdn.donmai.us/original/aa/bb/aabb.jpg", "width": 2000, "height": 3000}
+            ]
+          }
+        }
+    """.trimIndent()
+
+    @Test
+    fun parsePostFields() {
+        val post = parsePost(JSONObject(postJson))
+        assertEquals(9123456L, post.id)
+        assertEquals("s", post.rating)
+        assertEquals(128, post.score)
+        assertEquals(456, post.favCount)
+        assertEquals(2000, post.width)
+        assertEquals(3000, post.height)
+        assertEquals("jpg", post.fileExt)
+        assertEquals(3456789L, post.fileSize)
+        assertEquals("https://example.com/art/1", post.source)
+        assertNull(post.parentId)
+        assertTrue(post.hasChildren)
+        assertFalse(post.isDeleted)
+        assertEquals(listOf("some_artist"), post.artistTags)
+        assertEquals(listOf("vocaloid"), post.copyrightTags)
+        assertEquals(listOf("hatsune_miku"), post.characterTags)
+        assertEquals(listOf("1girl", "solo", "long_hair"), post.generalTags)
+        assertEquals(listOf("highres"), post.metaTags)
+        assertEquals("https://danbooru.donmai.us/posts/9123456", post.pageUrl)
+    }
+
+    @Test
+    fun variantSelection() {
+        val post = parsePost(JSONObject(postJson))
+        assertEquals("https://cdn.donmai.us/360x360/aa/bb/aabb.jpg", post.gridUrl)
+        assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.placeholderUrl)
+        assertEquals("https://cdn.donmai.us/original/aa/bb/aabb.jpg", post.originalUrl)
+        assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.sampleUrl)
+    }
+
+    @Test
+    fun variantFallbackWithoutMediaAsset() {
+        val json = JSONObject(postJson)
+        json.remove("media_asset")
+        val post = parsePost(json)
+        assertEquals("https://cdn.donmai.us/180x180/aa/bb/aabb.jpg", post.gridUrl)
+        assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.placeholderUrl)
+        assertEquals("https://cdn.donmai.us/original/aa/bb/aabb.jpg", post.originalUrl)
+    }
+
+    @Test
+    fun deletedPostWithoutUrls() {
+        val post = parsePost(
+            JSONObject(
+                """{"id":1,"rating":"e","file_ext":"png","is_deleted":true,
+                    "preview_file_url":null,"large_file_url":null,"file_url":null}""",
+            ),
+        )
+        assertTrue(post.isDeleted)
+        assertNull(post.gridUrl)
+        assertNull(post.originalUrl)
+        assertEquals(1f, post.aspect)
+    }
+
+    @Test
+    fun mediaTypeDetection() {
+        fun extPost(ext: String) = parsePost(JSONObject("""{"id":1,"file_ext":"$ext"}"""))
+        assertTrue(extPost("mp4").isVideo)
+        assertTrue(extPost("webm").isVideo)
+        assertTrue(extPost("gif").isGif)
+        assertTrue(extPost("zip").isUgoira)
+        assertFalse(extPost("jpg").isVideo)
+    }
+
+    @Test
+    fun searchQueryBuilding() {
+        assertEquals("", buildSearchTags(emptyList(), RatingFilter.ALL))
+        assertEquals("hatsune_miku", buildSearchTags(listOf("hatsune_miku"), RatingFilter.ALL))
+        assertEquals(
+            "hatsune_miku 1girl rating:s",
+            buildSearchTags(listOf("hatsune_miku", "1girl"), RatingFilter.S),
+        )
+        assertEquals("rating:e", buildSearchTags(emptyList(), RatingFilter.E))
+        assertEquals("order:rank", hotQuery().tagsQuery)
+        assertEquals("", latestQuery().tagsQuery)
+        assertEquals("fav:some_user", favQuery("some_user").tagsQuery)
+        assertTrue(searchQuery(listOf("a"), RatingFilter.G).isSearch)
+        assertFalse(hotQuery().isSearch)
+    }
+
+    @Test
+    fun tagInputNormalization() {
+        assertEquals("hatsune_miku", normalizeTagInput("  hatsune miku "))
+        assertEquals("rating:s", normalizeTagInput("rating:s"))
+        assertEquals("", normalizeTagInput("   "))
+    }
+
+    @Test
+    fun autocompleteParsing() {
+        val body = """
+            [
+              {"label":"hatsune miku","value":"hatsune_miku","category":4,"post_count":123456},
+              {"label":"hatsune miku (append)","value":"hatsune_miku_(append)","category":4,"post_count":789}
+            ]
+        """.trimIndent()
+        val suggestions = parseAutocomplete(body)
+        assertEquals(2, suggestions.size)
+        assertEquals("hatsune_miku", suggestions[0].value)
+        assertEquals(4, suggestions[0].category)
+        assertEquals(123456, suggestions[0].postCount)
+    }
+
+    @Test
+    fun releaseTagParsing() {
+        assertEquals(8, parseReleaseNumber("compare-8"))
+        assertEquals(9, parseReleaseNumber("compare-9"))
+        assertEquals(12, parseReleaseNumber("v0.3.12"))
+        assertNull(parseReleaseNumber("nightly"))
+        assertNull(parseReleaseNumber("compare-"))
+    }
+}

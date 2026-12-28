@@ -1,0 +1,868 @@
+package com.nlhaiuy.nilbooru
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.SnapSpec
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import coil3.compose.AsyncImage
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
+import me.saket.telephoto.zoomable.rememberZoomableImageState
+import me.saket.telephoto.zoomable.rememberZoomableState
+
+// Danbooru 标签分类色（暗色下可读的近似站点色）
+val TagColorGeneral = Color(0xFF4DA3FF)
+val TagColorArtist = Color(0xFFFF6B6B)
+val TagColorCopyright = Color(0xFFD580FF)
+val TagColorCharacter = Color(0xFF51CF66)
+val TagColorMeta = Color(0xFFFFA94D)
+
+fun tagCategoryColor(category: Int): Color = when (category) {
+    1 -> TagColorArtist
+    3 -> TagColorCopyright
+    4 -> TagColorCharacter
+    5 -> TagColorMeta
+    else -> TagColorGeneral
+}
+
+/**
+ * 查看器：HorizontalPager 横滑同列表图。
+ * 共享转场按 compare-8 接法：settled 页的 fitted 矩形节点挂 sharedElement，
+ * 两端 Crop、clip 在 sharedElement 右边（缩略图端）、Telephoto clipToBounds=false
+ * 让放大溢出 fitted 节点铺满全屏；控件 animateEnterExit 进 200 延迟 60 / 退 140。
+ * 缩放与翻页仲裁按 Telephoto 官方状态读法：zoomFraction 判定是否放大，
+ * 放大时禁用 pager 横滑（横滑先平移图片），未放大时翻页。
+ */
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun ViewerScreen(
+    posts: List<Post>,
+    initialIndex: Int,
+    qualitySample: Boolean,
+    loginName: String?,
+    apiKey: String?,
+    sharedScope: SharedTransitionScope,
+    animatedScope: AnimatedVisibilityScope,
+    sharedEnabled: Boolean,
+    onSettledPage: (Int) -> Unit,
+    onClose: () -> Unit,
+    onTagSearch: (String) -> Unit,
+    onNeedLogin: () -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pagerState = rememberPagerState(
+        initialPage = initialIndex.coerceIn(0, (posts.size - 1).coerceAtLeast(0)),
+        pageCount = { posts.size },
+    )
+    var chromeVisible by remember { mutableStateOf(true) }
+    var detailOpen by remember { mutableStateOf(false) }
+    var pagerScrollEnabled by remember { mutableStateOf(true) }
+    var favStates by remember { mutableStateOf<Map<Long, Boolean>>(emptyMap()) }
+    var favBusy by remember { mutableStateOf(false) }
+
+    val settledPost = posts.getOrNull(pagerState.settledPage)
+
+    LaunchedEffect(pagerState.settledPage) {
+        onSettledPage(pagerState.settledPage)
+        if (posts.getOrNull(pagerState.settledPage)?.isVideo == true) {
+            chromeVisible = true
+        }
+    }
+    // 翻页后先恢复 pager 横滑，再由新当前页的缩放状态决定是否禁用
+    LaunchedEffect(pagerState.currentPage) {
+        pagerScrollEnabled = true
+    }
+    // 当前帖收藏状态（登录后查一次，缓存到本地 map）
+    LaunchedEffect(settledPost?.id, loginName) {
+        val post = settledPost ?: return@LaunchedEffect
+        val user = loginName ?: return@LaunchedEffect
+        if (favStates.containsKey(post.id)) return@LaunchedEffect
+        val fav = runCatching {
+            withContext(Dispatchers.IO) { DanbooruApi.isFavorited(post.id, user) }
+        }.getOrNull()
+        if (fav != null) favStates = favStates + (post.id to fav)
+    }
+
+    BackHandler(enabled = detailOpen) { detailOpen = false }
+    BackHandler(enabled = !detailOpen) { onClose() }
+
+    fun toggleFavorite(post: Post) {
+        if (loginName == null || apiKey == null) {
+            onNeedLogin()
+            return
+        }
+        if (favBusy) return
+        val current = favStates[post.id] ?: false
+        favBusy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    if (current) {
+                        DanbooruApi.removeFavorite(post.id, loginName, apiKey)
+                    } else {
+                        DanbooruApi.addFavorite(post.id, loginName, apiKey)
+                    }
+                }
+                favStates = favStates + (post.id to !current)
+                showMessage(if (!current) "已收藏" else "已取消收藏")
+            } catch (e: Exception) {
+                showMessage("收藏操作失败：${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                favBusy = false
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = pagerScrollEnabled,
+            modifier = Modifier.fillMaxSize(),
+        ) { page ->
+            val post = posts[page]
+            // 节点定为图片 fitted 矩形：形变边界即图片边界，不形变全屏容器
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val aspect = post.aspect
+                val fittedW = minOf(maxWidth, maxHeight * aspect)
+                val fittedH = fittedW / aspect
+                var modifier: Modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(fittedW, fittedH)
+                if (sharedEnabled && page == pagerState.settledPage) {
+                    modifier = with(sharedScope) {
+                        modifier.sharedElement(
+                            rememberSharedContentState("post-${post.id}"),
+                            animatedVisibilityScope = animatedScope,
+                            boundsTransform = { initial, target ->
+                                tween(
+                                    if (target.width * target.height > initial.width * initial.height) {
+                                        320
+                                    } else {
+                                        260
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
+                Box(modifier) {
+                    when {
+                        post.isVideo -> VideoPage(
+                            post = post,
+                            isCurrent = page == pagerState.currentPage,
+                            chromeVisible = chromeVisible,
+                            onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
+                        )
+                        post.isGif -> GifPage(
+                            post = post,
+                            isCurrent = page == pagerState.currentPage,
+                            onTap = { chromeVisible = !chromeVisible },
+                            onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
+                        )
+                        post.isUgoira -> UgoiraPage(
+                            post = post,
+                            isCurrent = page == pagerState.currentPage,
+                            onTap = { chromeVisible = !chromeVisible },
+                            onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
+                        )
+                        else -> StaticPage(
+                            post = post,
+                            qualitySample = qualitySample,
+                            isCurrent = page == pagerState.currentPage,
+                            isSettled = page == pagerState.settledPage,
+                            onTap = { chromeVisible = !chromeVisible },
+                            onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .then(
+                            with(animatedScope) {
+                                Modifier.animateEnterExit(
+                                    enter = fadeIn(tween(200, delayMillis = 60)),
+                                    exit = fadeOut(tween(140)),
+                                )
+                            },
+                        )
+                        .background(Color(0x99000000))
+                        .statusBarsPadding()
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
+                    }
+                    Column {
+                        Text(
+                            settledPost?.let { "#${it.id}" } ?: "",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            "${pagerState.currentPage + 1} / ${posts.size}",
+                            color = Color(0xFFBBBBBB),
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Row(
+                    Modifier.fillMaxWidth()
+                        .then(
+                            with(animatedScope) {
+                                Modifier.animateEnterExit(
+                                    enter = fadeIn(tween(200, delayMillis = 60)),
+                                    exit = fadeOut(tween(140)),
+                                )
+                            },
+                        )
+                        .background(Color(0x99000000))
+                        .navigationBarsPadding()
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    val post = settledPost
+                    val isFav = post != null && favStates[post.id] == true
+                    ViewerAction(
+                        icon = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        label = if (isFav) "已收藏" else "收藏",
+                        tint = if (isFav) Color(0xFFFF6B6B) else Color.White,
+                        onClick = { post?.let { toggleFavorite(it) } },
+                    )
+                    ViewerAction(
+                        icon = Icons.Filled.Info,
+                        label = "详情",
+                        onClick = { detailOpen = true },
+                    )
+                    ViewerAction(
+                        icon = null,
+                        label = "下载",
+                        onClick = {
+                            if (post != null) {
+                                scope.launch {
+                                    try {
+                                        val message = withContext(Dispatchers.IO) {
+                                            downloadOriginal(context, post)
+                                        }
+                                        showMessage(message)
+                                    } catch (e: Exception) {
+                                        showMessage("下载失败：${e.message ?: e.javaClass.simpleName}")
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    ViewerAction(
+                        icon = Icons.Filled.Share,
+                        label = "分享",
+                        onClick = { post?.let { sharePostLink(context, it) } },
+                    )
+                }
+            }
+        }
+    }
+
+    if (detailOpen && settledPost != null) {
+        ModalBottomSheet(
+            onDismissRequest = { detailOpen = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            DetailContent(
+                post = settledPost,
+                onTagClick = { tag ->
+                    detailOpen = false
+                    onTagSearch(tag)
+                },
+                onCopyLink = {
+                    copyToClipboard(context, settledPost.pageUrl)
+                    showMessage("已复制原帖链接")
+                },
+                onShare = { sharePostLink(context, settledPost) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ViewerAction(
+    icon: ImageVector?,
+    label: String,
+    tint: Color = Color.White,
+    onClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 6.dp),
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
+        } else {
+            Text("⬇", color = tint, fontSize = 20.sp)
+        }
+        Text(label, color = tint, fontSize = 12.sp)
+    }
+}
+
+/**
+ * 静态图：Telephoto 子采样加载原图（或样本画质），
+ * 缩略图（与网格同缓存键）+ sample 两层占位先显，原图就绪后撤掉占位。
+ */
+@Composable
+private fun StaticPage(
+    post: Post,
+    qualitySample: Boolean,
+    isCurrent: Boolean,
+    isSettled: Boolean,
+    onTap: () -> Unit,
+    onZoomedOutChange: (Boolean) -> Unit,
+) {
+    val zoomableState = rememberZoomableState()
+    val imageState = rememberZoomableImageState(zoomableState)
+    val zoomedOut by remember {
+        derivedStateOf { (zoomableState.zoomFraction ?: 0f) < 0.01f }
+    }
+    LaunchedEffect(zoomedOut, isCurrent) {
+        if (isCurrent) onZoomedOutChange(zoomedOut)
+    }
+    // 离开 settled 页后重置缩放，下次回到这页不恢复旧缩放（Telephoto 官方 recipe）
+    LaunchedEffect(isSettled) {
+        if (!isSettled) zoomableState.resetZoom(animationSpec = SnapSpec())
+    }
+
+    val url = if (qualitySample) post.sampleUrl else post.originalUrl
+    Box(Modifier.fillMaxSize()) {
+        if (!imageState.isImageDisplayed) {
+            post.gridUrl?.let { thumb ->
+                AsyncImage(
+                    model = thumb,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            val placeholder = post.placeholderUrl
+            if (placeholder != null && placeholder != post.gridUrl) {
+                AsyncImage(
+                    model = placeholder,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        if (url != null) {
+            ZoomableAsyncImage(
+                model = url,
+                contentDescription = null,
+                state = imageState,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                clipToBounds = false,
+                onClick = { onTap() },
+            )
+        } else {
+            Box(
+                Modifier.fillMaxSize().clickable { onTap() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("原图不可用（可能已删除或被封禁）", color = Color(0xFFBBBBBB), fontSize = 14.sp)
+            }
+        }
+        if (url != null && !imageState.isImageDisplayed) {
+            CircularProgressIndicator(
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(20.dp),
+                strokeWidth = 2.dp,
+                color = Color.White,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GifPage(
+    post: Post,
+    isCurrent: Boolean,
+    onTap: () -> Unit,
+    onZoomedOutChange: (Boolean) -> Unit,
+) {
+    LaunchedEffect(isCurrent) {
+        if (isCurrent) onZoomedOutChange(true)
+    }
+    Box(Modifier.fillMaxSize().clickable { onTap() }) {
+        post.placeholderUrl?.let { placeholder ->
+            AsyncImage(
+                model = placeholder,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        post.originalUrl?.let { gif ->
+            AsyncImage(
+                model = gif,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun UgoiraPage(
+    post: Post,
+    isCurrent: Boolean,
+    onTap: () -> Unit,
+    onZoomedOutChange: (Boolean) -> Unit,
+) {
+    LaunchedEffect(isCurrent) {
+        if (isCurrent) onZoomedOutChange(true)
+    }
+    Box(Modifier.fillMaxSize().clickable { onTap() }) {
+        val image = post.placeholderUrl ?: post.gridUrl
+        if (image != null) {
+            AsyncImage(
+                model = image,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xCC000000))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text("ugoira 动图（zip）暂不支持播放，显示静态样本", color = Color.White, fontSize = 13.sp)
+        }
+    }
+}
+
+/**
+ * 视频：Media3 ExoPlayer + PlayerView 官方接法。
+ * 只给当前页建播放器，静音起播、循环、点按暂停/继续，离页释放。
+ */
+@Composable
+private fun VideoPage(
+    post: Post,
+    isCurrent: Boolean,
+    chromeVisible: Boolean,
+    onZoomedOutChange: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    var error by remember(post.id) { mutableStateOf<String?>(null) }
+    var isPlaying by remember(post.id) { mutableStateOf(false) }
+    var muted by remember(post.id) { mutableStateOf(true) }
+
+    LaunchedEffect(isCurrent) {
+        if (isCurrent) onZoomedOutChange(true)
+    }
+
+    val player = remember(post.id, isCurrent) {
+        val url = post.originalUrl
+        if (!isCurrent || url == null) {
+            null
+        } else {
+            ExoPlayer.Builder(context)
+                .setMediaSourceFactory(
+                    DefaultMediaSourceFactory(context)
+                        .setDataSourceFactory(
+                            DefaultHttpDataSource.Factory().setUserAgent(USER_AGENT),
+                        ),
+                )
+                .build()
+                .apply {
+                    volume = 0f
+                    repeatMode = Player.REPEAT_MODE_ONE
+                    setMediaItem(MediaItem.fromUri(url))
+                    prepare()
+                    playWhenReady = true
+                }
+        }
+    }
+    DisposableEffect(player) {
+        if (player == null) {
+            onDispose { }
+        } else {
+            val listener = object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                }
+
+                override fun onPlayerError(e: PlaybackException) {
+                    error = "视频播放失败：${e.errorCodeName}"
+                }
+            }
+            player.addListener(listener)
+            onDispose {
+                player.removeListener(listener)
+                player.release()
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        post.placeholderUrl?.let { poster ->
+            AsyncImage(
+                model = poster,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (player != null) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        keepScreenOn = true
+                        this.player = player
+                    }
+                },
+                update = { it.player = player },
+                modifier = Modifier.fillMaxSize(),
+            )
+            // 点按层：暂停/继续（PlayerView 自身会吃触摸，盖一层透明点按区）
+            Box(
+                Modifier.fillMaxSize().clickable {
+                    if (player.isPlaying) player.pause() else player.play()
+                },
+            )
+            if (chromeVisible) {
+                Row(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Button(onClick = {
+                        if (player.isPlaying) player.pause() else player.play()
+                    }) {
+                        Text(if (isPlaying) "暂停" else "播放")
+                    }
+                    Button(onClick = {
+                        muted = !muted
+                        player.volume = if (muted) 0f else 1f
+                    }) {
+                        Text(if (muted) "取消静音" else "静音")
+                    }
+                }
+            }
+        }
+        error?.let { message ->
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(message, color = Color(0xFFFF8A80), fontSize = 14.sp)
+            }
+        }
+        if (post.originalUrl == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("视频不可用（可能已删除或被封禁）", color = Color(0xFFBBBBBB), fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailContent(
+    post: Post,
+    onTagClick: (String) -> Unit,
+    onCopyLink: () -> Unit,
+    onShare: () -> Unit,
+) {
+    val context = LocalContext.current
+    Column(
+        Modifier.fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 36.dp),
+    ) {
+        Text("#${post.id}", style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.size(8.dp))
+        InfoRow("分数", post.score.toString())
+        InfoRow("收藏数", post.favCount.toString())
+        InfoRow("尺寸", "${post.width} × ${post.height}")
+        InfoRow("文件大小", formatBytes(post.fileSize))
+        InfoRow("分级", post.rating)
+        InfoRow("上传时间", formatCreatedAt(post.createdAt))
+        if (post.parentId != null) InfoRow("父帖", "#${post.parentId}")
+        if (post.hasChildren) InfoRow("子帖", "有")
+        if (post.isDeleted) InfoRow("状态", "已删除")
+        if (post.isBanned) InfoRow("状态", "已封禁")
+
+        val groups = listOf(
+            Triple("画师", post.artistTags, TagColorArtist),
+            Triple("作品", post.copyrightTags, TagColorCopyright),
+            Triple("角色", post.characterTags, TagColorCharacter),
+            Triple("普通", post.generalTags, TagColorGeneral),
+            Triple("元标签", post.metaTags, TagColorMeta),
+        )
+        for ((label, tags, color) in groups) {
+            if (tags.isEmpty()) continue
+            Text(
+                label,
+                color = color,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (tag in tags) {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50))
+                            .background(color.copy(alpha = 0.15f))
+                            .clickable { onTagClick(tag) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(tag, color = color, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.size(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { openUrl(context, post.pageUrl) }) { Text("原帖链接") }
+            val source = post.source
+            if (source != null && source.startsWith("http")) {
+                TextButton(onClick = { openUrl(context, source) }) { Text("来源链接") }
+            }
+            TextButton(onClick = onCopyLink) { Text("复制链接") }
+            TextButton(onClick = onShare) { Text("分享") }
+        }
+        if (post.source != null && !post.source.startsWith("http")) {
+            InfoRow("来源", post.source)
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(label, color = Color(0xFF9E9E9E), fontSize = 14.sp, modifier = Modifier.size(width = 84.dp, height = 20.dp))
+        Text(value, fontSize = 14.sp)
+    }
+}
+
+fun formatBytes(bytes: Long): String = when {
+    bytes <= 0 -> "未知"
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
+    else -> "%.2f MB".format(bytes / (1024.0 * 1024.0))
+}
+
+fun formatCreatedAt(raw: String): String {
+    // 2026-12-29T01:23:45.678+09:00 -> 2026-12-29 01:23
+    if (raw.length < 16) return raw
+    return raw.substring(0, 10) + " " + raw.substring(11, 16)
+}
+
+fun openUrl(context: Context, url: String) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    }
+}
+
+fun sharePostLink(context: Context, post: Post) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, post.pageUrl)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "分享原帖链接"))
+    }
+}
+
+fun copyToClipboard(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText("danbooru post", text))
+}
+
+private fun mimeType(ext: String): String = when (ext) {
+    "jpg", "jpeg" -> "image/jpeg"
+    "png" -> "image/png"
+    "gif" -> "image/gif"
+    "webp" -> "image/webp"
+    "avif" -> "image/avif"
+    "mp4" -> "video/mp4"
+    "webm" -> "video/webm"
+    "zip" -> "application/zip"
+    else -> "application/octet-stream"
+}
+
+/**
+ * 下载原文件到相册（图片 Pictures/nilbooru、视频 Movies/nilbooru、
+ * ugoira zip 到 Download/nilbooru）。Android 10+ 走 MediaStore 无需权限；
+ * 失败抛异常由调用方显示，不吞。
+ */
+fun downloadOriginal(context: Context, post: Post): String {
+    val url = post.originalUrl ?: throw DanbooruException("原图不可用，无法下载")
+    val fileName = "danbooru_${post.id}.${post.fileExt.ifBlank { "jpg" }}"
+    val resolver = context.contentResolver
+    val isQ = Build.VERSION.SDK_INT >= 29
+    val collection: Uri
+    val relativePath: String
+    when {
+        post.isVideo -> {
+            collection = if (isQ) {
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            }
+            relativePath = "Movies/nilbooru"
+        }
+        post.isUgoira -> {
+            collection = if (isQ) {
+                MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                MediaStore.Files.getContentUri("external")
+            }
+            relativePath = "Download/nilbooru"
+        }
+        else -> {
+            collection = if (isQ) {
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+            relativePath = "Pictures/nilbooru"
+        }
+    }
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+        put(MediaStore.MediaColumns.MIME_TYPE, mimeType(post.fileExt))
+        if (isQ) {
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+    }
+    val uri = resolver.insert(collection, values)
+        ?: throw DanbooruException("无法在相册创建文件")
+    try {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.setRequestProperty("User-Agent", USER_AGENT)
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 60_000
+            if (conn.responseCode !in 200..299) {
+                throw DanbooruException("下载失败（HTTP ${conn.responseCode}）")
+            }
+            val out = resolver.openOutputStream(uri)
+                ?: throw DanbooruException("无法打开相册文件写入")
+            conn.inputStream.use { input ->
+                out.use { output -> input.copyTo(output) }
+            }
+        } finally {
+            conn.disconnect()
+        }
+        if (isQ) {
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+    } catch (e: Exception) {
+        runCatching { resolver.delete(uri, null, null) }
+        throw e
+    }
+    return "已保存到 $relativePath/$fileName"
+}

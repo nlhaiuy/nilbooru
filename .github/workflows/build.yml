@@ -1,4 +1,4 @@
-name: Build compare APK
+name: Build nilbooru APK
 
 on:
   push:
@@ -14,7 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Compute build number
-        # run 5、7 构建失败消耗了编号，发布号 = run-2，保持 compare-N 与 versionCode 一致（自动更新按此比较）
+        # run 5、7 构建失败消耗了编号，发布号 = run-2（compare-8 = run 10）。
+        # tag 继续 compare-<N>：compare-8 已装版的 updater 只认这种标签，
+        # 这样它能自动更新到 Danbooru 客户端版；versionCode 与 N 同步递增。
         run: echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER - 2))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -24,50 +26,45 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "9.9.4"
-      - name: Generate test images
-        run: |
-          python3 -m pip install --quiet pillow
-          python3 tools/gen_images.py app/src/main/assets
-          ls -lh app/src/main/assets
       - name: Prepare signing
         env:
           QIANMING: ${{ secrets.qianming }}
           MIMA: ${{ secrets.mima }}
         run: bash tools/signing.sh
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          gradle testReleaseUnitTest --stacktrace 2>&1 | tee test.log
       - name: Build release APK
         run: |
           set -o pipefail
           gradle assembleRelease --stacktrace 2>&1 | tee build.log
-      - name: Package and measure
+      - name: Package
         run: |
           mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/nilbooru.apk
+          # 兼容 compare-8 已装版 updater 的回退直链（固定文件名 nilbooru-compare.apk）
           cp app/build/outputs/apk/release/app-release.apk dist/nilbooru-compare.apk
           ls -lh dist
-          # 三家依赖体积近似：Gradle 缓存里各 group 的 aar/jar 总和（共享的 Coil/Compose 不计入任一家）
-          size_of() {
-            find "$HOME/.gradle/caches/modules-2/files-2.1/$1" -name '*.aar' -o -name '*.jar' 2>/dev/null \
-              | xargs -r stat -c '%s' | awk '{s+=$1} END {printf "%.0f", s/1024}'
-          }
           {
-            echo "## nilbooru 共享元素转场对比原型 compare-${{ env.BUILD_NUMBER }} (0.1.${{ env.BUILD_NUMBER }})"
+            echo "## nilbooru Danbooru 客户端 compare-${{ env.BUILD_NUMBER }} (0.2.${{ env.BUILD_NUMBER }})"
             echo
-            echo "ZoomImage 1.7.0 vs Telephoto 0.19.0：网格缩略图到全屏共享元素转场（官方hero接法: sharedElement+两端Crop+fitted节点）自动对比，手动模式判手感。Landscapist已淘汰。"
+            echo "danbooru.donmai.us 客户端 v1：瀑布流（最新/热门/我的收藏）、标签搜索与补全、分级筛选、"
+            echo "Telephoto 子采样查看器（共享元素转场）、视频/GIF 播放、详情标签、下载到相册、"
+            echo "登录后收藏。支持 Shizuku 自动更新（授权一次后静默安装，无 Shizuku 时回退系统安装器）。"
             echo
-            echo "用法：装 APK → 开始共享转场自动对比（约3分钟，勿碰屏幕）→ 复制全部结果发回。本版起支持 Shizuku 自动更新：启动自动检查 GitHub 最新 Release，授权一次后静默安装；无 Shizuku 时回退系统安装器。"
+            echo "未做：中文标签（Danbooru 无中文标签接口，标签保持英文原文）、ugoira 动图播放（显示静态样本）。"
             echo
-            echo "依赖体积近似（各 group 的 aar/jar 总和 KB，共享 Coil/Compose 不计）："
-            echo "- Telephoto (me.saket.telephoto): $(size_of me.saket.telephoto) KB"
-            echo "- ZoomImage (io.github.panpf.zoomimage): $(size_of io.github.panpf.zoomimage) KB"
-                        echo "- APK 总体积: $(stat -c '%s' dist/nilbooru-compare.apk | awk '{printf "%.1f", $1/1048576}') MB（含三张测试图）"
+            echo "APK 体积: $(stat -c '%s' dist/nilbooru.apk | awk '{printf "%.1f", $1/1048576}') MB"
           } > notes.md
           cat notes.md
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "compare-${{ env.BUILD_NUMBER }}" dist/nilbooru-compare.apk \
+          gh release create "compare-${{ env.BUILD_NUMBER }}" dist/nilbooru.apk dist/nilbooru-compare.apk \
             --target "$GITHUB_SHA" \
-            --title "共享转场对比原型 compare-${{ env.BUILD_NUMBER }} (0.1.${{ env.BUILD_NUMBER }})" \
+            --title "nilbooru Danbooru 客户端 compare-${{ env.BUILD_NUMBER }} (0.2.${{ env.BUILD_NUMBER }})" \
             --notes-file notes.md
       - name: Report failure as issue
         if: failure()
@@ -77,7 +74,8 @@ jobs:
           {
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo '```'
-            tail -c 25000 build.log 2>/dev/null || echo "(no build.log; failure before build step)"
+            tail -c 12000 test.log 2>/dev/null || true
+            tail -c 13000 build.log 2>/dev/null || echo "(no build.log; failure before build step)"
             echo '```'
           } > failure.md
           gh issue create --title "CI failed run ${{ github.run_number }}" --body-file failure.md || true

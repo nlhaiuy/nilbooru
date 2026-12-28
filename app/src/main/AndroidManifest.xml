@@ -4,7 +4,8 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <application
-        android:label="nilbooru 对比"
+        android:label="nilbooru"
+        android:name=".NilbooruApp"
         android:theme="@style/Theme.Nilbooru"
         android:allowBackup="false">
         <activity

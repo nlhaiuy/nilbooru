@@ -1,0 +1,306 @@
+package com.nlhaiuy.nilbooru
+
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import org.json.JSONArray
+import org.json.JSONObject
+
+const val DANBOORU_BASE = "https://danbooru.donmai.us"
+const val USER_AGENT = "nilbooru/0.2 (Android; Danbooru client)"
+
+data class Variant(val type: String, val url: String, val width: Int, val height: Int)
+
+data class Post(
+    val id: Long,
+    val rating: String,
+    val score: Int,
+    val favCount: Int,
+    val width: Int,
+    val height: Int,
+    val fileExt: String,
+    val fileSize: Long,
+    val previewUrl: String?,
+    val largeUrl: String?,
+    val fileUrl: String?,
+    val source: String?,
+    val createdAt: String,
+    val parentId: Long?,
+    val hasChildren: Boolean,
+    val isDeleted: Boolean,
+    val isBanned: Boolean,
+    val artistTags: List<String>,
+    val copyrightTags: List<String>,
+    val characterTags: List<String>,
+    val generalTags: List<String>,
+    val metaTags: List<String>,
+    val variants: List<Variant>,
+) {
+    val aspect: Float get() = if (width > 0 && height > 0) width.toFloat() / height else 1f
+    val isVideo: Boolean get() = fileExt == "mp4" || fileExt == "webm"
+    val isGif: Boolean get() = fileExt == "gif"
+    val isUgoira: Boolean get() = fileExt == "zip"
+    val pageUrl: String get() = "$DANBOORU_BASE/posts/$id"
+
+    fun variantUrl(type: String): String? =
+        variants.firstOrNull { it.type == type }?.url?.takeIf { it.isNotBlank() }
+
+    /** 瀑布流缩略图：360 等比 variant 优先。 */
+    val gridUrl: String? get() = variantUrl("360x360") ?: variantUrl("180x180") ?: previewUrl
+
+    /** 查看器占位：sample 先显，没有则退到 720 / large / 缩略图。 */
+    val placeholderUrl: String?
+        get() = variantUrl("sample") ?: variantUrl("720x720") ?: largeUrl ?: gridUrl
+
+    val originalUrl: String? get() = variantUrl("original") ?: fileUrl
+
+    /** 样本画质：sample variant 优先，没有样本时只能用原图。 */
+    val sampleUrl: String? get() = variantUrl("sample") ?: largeUrl ?: originalUrl
+}
+
+private fun JSONObject.optStringOrNull(key: String): String? {
+    if (!has(key) || isNull(key)) return null
+    return optString(key).takeIf { it.isNotBlank() }
+}
+
+private fun splitTags(value: String?): List<String> =
+    value?.split(' ')?.filter { it.isNotBlank() } ?: emptyList()
+
+fun parsePost(json: JSONObject): Post {
+    val variants = mutableListOf<Variant>()
+    val mediaAsset = if (json.has("media_asset") && !json.isNull("media_asset")) {
+        json.optJSONObject("media_asset")
+    } else {
+        null
+    }
+    val variantArray = mediaAsset?.optJSONArray("variants")
+    if (variantArray != null) {
+        for (i in 0 until variantArray.length()) {
+            val v = variantArray.optJSONObject(i) ?: continue
+            val url = v.optStringOrNull("url") ?: continue
+            variants.add(
+                Variant(
+                    type = v.optString("type"),
+                    url = url,
+                    width = v.optInt("width"),
+                    height = v.optInt("height"),
+                ),
+            )
+        }
+    }
+    return Post(
+        id = json.optLong("id"),
+        rating = json.optString("rating"),
+        score = json.optInt("score"),
+        favCount = json.optInt("fav_count"),
+        width = json.optInt("image_width"),
+        height = json.optInt("image_height"),
+        fileExt = json.optString("file_ext").lowercase(),
+        fileSize = json.optLong("file_size"),
+        previewUrl = json.optStringOrNull("preview_file_url"),
+        largeUrl = json.optStringOrNull("large_file_url"),
+        fileUrl = json.optStringOrNull("file_url"),
+        source = json.optStringOrNull("source"),
+        createdAt = json.optString("created_at"),
+        parentId = if (json.has("parent_id") && !json.isNull("parent_id")) {
+            json.optLong("parent_id")
+        } else {
+            null
+        },
+        hasChildren = json.optBoolean("has_children"),
+        isDeleted = json.optBoolean("is_deleted"),
+        isBanned = json.optBoolean("is_banned"),
+        artistTags = splitTags(json.optStringOrNull("tag_string_artist")),
+        copyrightTags = splitTags(json.optStringOrNull("tag_string_copyright")),
+        characterTags = splitTags(json.optStringOrNull("tag_string_character")),
+        generalTags = splitTags(json.optStringOrNull("tag_string_general")),
+        metaTags = splitTags(json.optStringOrNull("tag_string_meta")),
+        variants = variants,
+    )
+}
+
+fun parsePosts(body: String): List<Post> {
+    val array = JSONArray(body)
+    return (0 until array.length()).mapNotNull { i ->
+        array.optJSONObject(i)?.let { parsePost(it) }
+    }
+}
+
+data class TagSuggestion(
+    val value: String,
+    val label: String,
+    val category: Int,
+    val postCount: Int,
+)
+
+fun parseAutocomplete(body: String): List<TagSuggestion> {
+    val array = JSONArray(body)
+    return (0 until array.length()).mapNotNull { i ->
+        val item = array.optJSONObject(i) ?: return@mapNotNull null
+        val value = item.optStringOrNull("value") ?: return@mapNotNull null
+        TagSuggestion(
+            value = value,
+            label = item.optString("label", value),
+            category = item.optInt("category"),
+            postCount = item.optInt("post_count"),
+        )
+    }
+}
+
+/** Danbooru 标签分类：0 general / 1 artist / 3 copyright / 4 character / 5 meta。 */
+fun tagCategoryName(category: Int): String = when (category) {
+    1 -> "画师"
+    3 -> "作品"
+    4 -> "角色"
+    5 -> "元标签"
+    else -> "普通"
+}
+
+enum class RatingFilter(val label: String, val tag: String?) {
+    ALL("全部", null),
+    G("g", "rating:g"),
+    S("s", "rating:s"),
+    Q("q", "rating:q"),
+    E("e", "rating:e"),
+}
+
+/** 用户手输的单个标签：空白转下划线（Danbooru 标签用下划线连词）。 */
+fun normalizeTagInput(raw: String): String =
+    raw.trim().replace(Regex("\\s+"), "_")
+
+fun buildSearchTags(tags: List<String>, rating: RatingFilter): String =
+    (tags.filter { it.isNotBlank() } + listOfNotNull(rating.tag)).joinToString(" ")
+
+data class FeedQuery(val tagsQuery: String, val title: String, val isSearch: Boolean)
+
+fun latestQuery() = FeedQuery(tagsQuery = "", title = "最新", isSearch = false)
+fun hotQuery() = FeedQuery(tagsQuery = "order:rank", title = "热门", isSearch = false)
+fun favQuery(username: String) =
+    FeedQuery(tagsQuery = "fav:$username", title = "我的收藏", isSearch = false)
+
+fun searchQuery(tags: List<String>, rating: RatingFilter): FeedQuery {
+    val query = buildSearchTags(tags, rating)
+    return FeedQuery(tagsQuery = query, title = query.ifBlank { "搜索" }, isSearch = true)
+}
+
+class DanbooruException(message: String) : Exception(message)
+
+/**
+ * Danbooru API（HttpURLConnection + org.json）。
+ * 异常信息只带状态码与服务端 message，绝不带完整 URL（登录请求 URL 里有 API key）。
+ */
+object DanbooruApi {
+    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private fun request(
+        method: String,
+        path: String,
+        params: Map<String, String> = emptyMap(),
+    ): String {
+        val query = params.entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }
+        val url = DANBOORU_BASE + path + if (query.isEmpty()) "" else "?$query"
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method
+            conn.setRequestProperty("User-Agent", USER_AGENT)
+            conn.setRequestProperty("Accept", "application/json")
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            if (method == "POST") {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Length", "0")
+                conn.outputStream.use { }
+            }
+            val code = conn.responseCode
+            val body = try {
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                stream?.bufferedReader()?.readText() ?: ""
+            } catch (e: IOException) {
+                ""
+            }
+            if (code == 429) {
+                throw DanbooruException("请求太频繁（HTTP 429），稍后再试")
+            }
+            if (code !in 200..299) {
+                val serverMessage = runCatching {
+                    JSONObject(body).optString("message")
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                throw DanbooruException(serverMessage ?: "请求失败（HTTP $code）")
+            }
+            return body
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun fetchPosts(tagsQuery: String, page: Int, limit: Int = 40): List<Post> {
+        val body = request(
+            "GET",
+            "/posts.json",
+            mapOf(
+                "limit" to limit.toString(),
+                "page" to page.toString(),
+                "tags" to tagsQuery,
+            ),
+        )
+        return parsePosts(body)
+    }
+
+    fun autocomplete(query: String): List<TagSuggestion> {
+        val body = request(
+            "GET",
+            "/autocomplete.json",
+            mapOf(
+                "search[query]" to query,
+                "search[type]" to "tag_query",
+            ),
+        )
+        return parseAutocomplete(body)
+    }
+
+    /**
+     * 用 profile.json 验证登录。成功返回站点确认的用户名；
+     * 匿名响应（name=Anonymous / 无 id）视为验证失败。
+     */
+    fun verifyLogin(login: String, apiKey: String): String {
+        val body = request(
+            "GET",
+            "/profile.json",
+            mapOf("login" to login, "api_key" to apiKey),
+        )
+        val json = JSONObject(body)
+        val name = json.optStringOrNull("name")
+        val hasId = json.has("id") && !json.isNull("id")
+        if (name == null || name == "Anonymous" || !hasId) {
+            throw DanbooruException("登录验证失败：用户名或 API key 不正确")
+        }
+        return name
+    }
+
+    fun addFavorite(postId: Long, login: String, apiKey: String) {
+        request(
+            "POST",
+            "/favorites.json",
+            mapOf(
+                "post_id" to postId.toString(),
+                "login" to login,
+                "api_key" to apiKey,
+            ),
+        )
+    }
+
+    fun removeFavorite(postId: Long, login: String, apiKey: String) {
+        request(
+            "DELETE",
+            "/favorites/$postId.json",
+            mapOf("login" to login, "api_key" to apiKey),
+        )
+    }
+
+    /** fav:用户 + id:帖子 能查到即已收藏（匿名可查，不带 key）。 */
+    fun isFavorited(postId: Long, username: String): Boolean {
+        val posts = fetchPosts("fav:$username id:$postId", page = 1, limit = 1)
+        return posts.any { it.id == postId }
+    }
+}
