@@ -46,12 +46,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Hd
-import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Whatshot
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -420,13 +420,13 @@ private fun SharedTransitionScope.MainScaffold(
                 NavigationBarItem(
                     selected = activeSearch == null && tab == Tab.Latest,
                     onClick = { onTabChange(Tab.Latest) },
-                    icon = { Icon(Icons.Filled.NewReleases, contentDescription = null) },
+                    icon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
                     label = { Text(Tab.Latest.label) },
                 )
                 NavigationBarItem(
                     selected = activeSearch == null && tab == Tab.Hot,
                     onClick = { onTabChange(Tab.Hot) },
-                    icon = { Icon(Icons.Filled.Whatshot, contentDescription = null) },
+                    icon = { Icon(Icons.Filled.Star, contentDescription = null) },
                     label = { Text(Tab.Hot.label) },
                 )
                 NavigationBarItem(
@@ -965,7 +965,7 @@ fun PostDetailSheet(
             if (facts.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        Icons.Filled.Hd,
+                        Icons.Filled.Info,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,

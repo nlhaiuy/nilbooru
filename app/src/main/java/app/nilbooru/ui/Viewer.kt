@@ -29,14 +29,11 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +51,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -230,17 +230,10 @@ fun SharedTransitionScope.ViewerScreen(
                             }
                         },
                         label = { Text(if (showingOriginal) "原图" else "查看原图") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Filled.HighQuality,
-                                contentDescription = null,
-                                modifier = Modifier.size(AssistChipDefaults.IconSize),
-                            )
-                        },
                     )
                 }
                 IconButton(onClick = { onDownload(current) }) {
-                    Icon(Icons.Filled.Download, contentDescription = "下载原图", tint = Color.White)
+                    Icon(rememberDownloadIcon(), contentDescription = "下载原图", tint = Color.White)
                 }
                 IconButton(onClick = { onShare(current) }) {
                     Icon(Icons.Filled.Share, contentDescription = "分享", tint = Color.White)
@@ -452,4 +445,37 @@ private fun VideoPage(post: Post, isSettled: Boolean) {
             .fillMaxSize()
             .alpha(if (firstFrameRendered) 1f else 0f),
     )
+}
+
+/**
+ * Material "download" icon as a local vector: it is not in
+ * material-icons-core, and one icon is not worth the 35MB extended library.
+ */
+@Composable
+private fun rememberDownloadIcon(): ImageVector = remember {
+    ImageVector.Builder(
+        name = "Download",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(19f, 9f)
+            horizontalLineToRelative(-4f)
+            verticalLineTo(3f)
+            horizontalLineTo(9f)
+            verticalLineToRelative(6f)
+            horizontalLineTo(5f)
+            lineToRelative(7f, 7f)
+            lineToRelative(7f, -7f)
+            close()
+            moveTo(5f, 18f)
+            verticalLineToRelative(2f)
+            horizontalLineToRelative(14f)
+            verticalLineToRelative(-2f)
+            horizontalLineTo(5f)
+            close()
+        }
+    }.build()
 }
