@@ -4,9 +4,9 @@ plugins {
 }
 
 val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-val keystorePath = System.getenv("KEYSTORE_PATH")
-val keystorePassword = System.getenv("KEYSTORE_PASSWORD")
-val keyAlias = System.getenv("KEY_ALIAS")
+val ksPath = System.getenv("KEYSTORE_PATH")
+val ksPassword = System.getenv("KEYSTORE_PASSWORD")
+val ksAlias = System.getenv("KEY_ALIAS")
 
 android {
     namespace = "app.nilbooru"
@@ -22,12 +22,12 @@ android {
     }
 
     signingConfigs {
-        if (!keystorePath.isNullOrBlank() && !keystorePassword.isNullOrBlank() && !keyAlias.isNullOrBlank()) {
+        if (!ksPath.isNullOrBlank() && !ksPassword.isNullOrBlank() && !ksAlias.isNullOrBlank()) {
             create("ciRelease") {
-                storeFile = file(keystorePath)
-                storePassword = keystorePassword
-                this.keyAlias = keyAlias
-                keyPassword = keystorePassword
+                storeFile = java.io.File(ksPath)
+                storePassword = ksPassword
+                keyAlias = ksAlias
+                keyPassword = ksPassword
             }
         }
     }
