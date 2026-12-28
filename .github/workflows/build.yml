@@ -19,6 +19,7 @@ jobs:
           java-version: "17"
 
       - name: Prepare signing keystore
+        id: signing
         env:
           QIANMING: ${{ secrets.qianming }}
           MIMA: ${{ secrets.mima }}
@@ -38,13 +39,17 @@ jobs:
             exit 1
           fi
           echo "Signing alias: $ALIAS"
-          echo "KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
-          echo "KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+          echo "keystore_path=$KS" >> "$GITHUB_OUTPUT"
+          echo "key_alias=$ALIAS" >> "$GITHUB_OUTPUT"
 
       - name: Unit tests and assemble release
         env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          KEY_ALIAS: ${{ steps.signing.outputs.key_alias }}
           KEYSTORE_PASSWORD: ${{ secrets.mima }}
-        run: ./gradlew testDebugUnitTest assembleRelease --stacktrace
+        run: |
+          echo "KEYSTORE_PATH set: ${KEYSTORE_PATH:+yes} KEY_ALIAS set: ${KEY_ALIAS:+yes} KEYSTORE_PASSWORD set: ${KEYSTORE_PASSWORD:+yes}"
+          ./gradlew testDebugUnitTest assembleRelease --stacktrace
 
       - name: Verify signature and stage APK
         run: |

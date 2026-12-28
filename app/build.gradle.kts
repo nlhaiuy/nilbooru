@@ -23,7 +23,7 @@ android {
 
     signingConfigs {
         if (!keystorePath.isNullOrBlank() && !keystorePassword.isNullOrBlank() && !keyAlias.isNullOrBlank()) {
-            create("release") {
+            maybeCreate("release").apply {
                 storeFile = file(keystorePath)
                 storePassword = keystorePassword
                 this.keyAlias = keyAlias
