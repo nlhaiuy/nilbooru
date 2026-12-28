@@ -4,12 +4,11 @@ import android.app.Activity
 import android.graphics.RectF
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.SharedTransitionScope.ResizeMode.Companion.scaleToBounds
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -53,16 +52,24 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 /**
- * 共享元素转场：官方 SharedTransitionLayout + Modifier.sharedBounds。
- * compare-2 两段式叠层根源（真机指出：缩略图先展开、图片后展开）三层叠加：
- * 1) AnimatedContent 整屏 fadeIn/fadeOut 300ms 与形变同时跑；
- * 2) sharedBounds 默认 enter/exit 内容交叉淡化，两端图片两层互淡；
- * 3) 查看器 sharedBounds 挂 fillMaxSize 全屏节点，形变的是全屏容器，
- *    引擎 Fit 图片在容器内按另一条曲线长，容器与图片不同步。
- * compare-3 修法：一张图一个节点一段动画——整屏淡化删掉（根节点黑底两端共用），
- * sharedBounds enter/exit=None 不交叉淡化，resizeMode=scaleToBounds(Crop)
- * 内容按 Crop 缩放到形变边界（裁切量连续插值），查看器节点定为图片 fitted 矩形
- * 而非全屏，形变边界即图片边界。转场 300ms tween，两引擎同结构。
+ * 共享元素转场：官方 hero 接法（developer.android.com shared-elements 基本用法 +
+ * android/snippets SharedBoundsSnippets + API 参考示例对照后重做，compare-4）。
+ * 官方要点：
+ * 1) 同一张图两端呈现一致 = Modifier.sharedElement（hero），不是 sharedBounds。
+ *    sharedBounds 是容器形变（两端内容不同），转场中进入/退出两份内容同时渲染，
+ *    靠 enter/exit 交叉淡化衔接；sharedElement 只渲染目标一份。
+ * 2) 两端同一 ContentScale.Crop（官方示例 100dp→200dp 两端皆 Crop；
+ *    ContentScale 不参与动画、直接跳到目标值，官方明示为当前限制）。
+ *    查看器节点是 fitted 矩形（宽高比=图片宽高比），Crop 与 Fit 静止时等价。
+ * 3) modifier 顺序：尺寸类（padding/aspectRatio/size）在 sharedElement 左边，
+ *    共享的 clip 在右边（API 参考示例注释明示）。
+ * 4) AnimatedContent 用官方默认组织：非共享内容 fadeIn/fadeOut，共享元素在
+ *    overlay 渲染、不受父级 alpha 影响（API 参考明示）。
+ * compare-3 仍两段式的机制：sharedBounds 两份内容同时渲染 + enter/exit=None
+ * 两份全不透明叠加 + scaleToBounds(Crop) 图形缩放下两份稳定布局（方形缩略图 /
+ * fitted 查看器）缩放进同一动画边界时溢出量不同、查看器端无 clip 裁到边界，
+ * 于是先看到一份展开、再看到另一份。compare-4 改 sharedElement 只渲染一份。
+ * 转场 300ms tween，两引擎同结构。修没修好以真机为准。
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -83,7 +90,7 @@ fun SharedGallery(
             AnimatedContent(
                 targetState = open,
                 transitionSpec = {
-                    EnterTransition.None togetherWith ExitTransition.None
+                    fadeIn(tween(300)) togetherWith fadeOut(tween(300))
                 },
                 label = "shared-gallery",
             ) { isOpen ->
@@ -98,19 +105,16 @@ fun SharedGallery(
                             var modifier: Modifier = Modifier
                                 .padding(4.dp)
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(8.dp))
                             if (cell == targetIndex) {
                                 modifier = with(sharedScope) {
-                                    modifier.sharedBounds(
+                                    modifier.sharedElement(
                                         rememberSharedContentState("img-$idx"),
                                         animatedVisibilityScope = animatedScope,
-                                        enter = EnterTransition.None,
-                                        exit = ExitTransition.None,
                                         boundsTransform = { _, _ -> tween(300) },
-                                        resizeMode = scaleToBounds(ContentScale.Crop),
                                     )
                                 }
                             }
+                            modifier = modifier.clip(RoundedCornerShape(8.dp))
                             if (cell < files.size) {
                                 modifier = modifier.onGloballyPositioned { coords ->
                                     val pos = coords.positionInWindow()
@@ -163,17 +167,18 @@ fun SharedGallery(
                                     .size(fittedW, fittedH)
                                 if (page == pagerState.settledPage) {
                                     modifier = with(sharedScope) {
-                                        modifier.sharedBounds(
+                                        modifier.sharedElement(
                                             rememberSharedContentState("img-$page"),
                                             animatedVisibilityScope = animatedScope,
-                                            enter = EnterTransition.None,
-                                            exit = ExitTransition.None,
                                             boundsTransform = { _, _ -> tween(300) },
-                                            resizeMode = scaleToBounds(ContentScale.Crop),
                                         )
                                     }
                                 }
-                                EngineImage(engine, files[page], page, modifier, clipToBounds = false)
+                                EngineImage(
+                                    engine, files[page], page, modifier,
+                                    clipToBounds = false,
+                                    contentScale = ContentScale.Crop,
+                                )
                             }
                         }
                         Box(

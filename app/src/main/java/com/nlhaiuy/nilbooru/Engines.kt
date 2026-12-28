@@ -24,7 +24,7 @@ val TEST_IMAGES = listOf(
 
 /**
  * 两家都用各自官方的 Coil3 接法、默认缩放参数，ContentScale.Fit、本地 File 模型。
- * modifier 由调用方传入：共享转场版把 sharedBounds 挂在图片 fitted 矩形节点上。
+ * modifier 由调用方传入：共享转场版把 sharedElement 挂在图片 fitted 矩形节点上。
  * clipToBounds=false 时放大内容可溢出 fitted 矩形铺满全屏：
  * Telephoto 有此参数；ZoomImage CoilZoomAsyncImage 无对应参数，
  * 放大内容裁在 fitted 矩形内——这是两引擎接法差异，如实保留对比。
@@ -36,6 +36,7 @@ fun EngineImage(
     pageKey: Any,
     modifier: Modifier = Modifier.fillMaxSize(),
     clipToBounds: Boolean = true,
+    contentScale: ContentScale = ContentScale.Fit,
 ) {
     key(engine, pageKey, file.absolutePath) {
         when (engine) {
@@ -43,14 +44,14 @@ fun EngineImage(
                 model = file,
                 contentDescription = null,
                 modifier = modifier,
-                contentScale = ContentScale.Fit,
+                contentScale = contentScale,
                 clipToBounds = clipToBounds,
             )
             Engine.ZOOMIMAGE -> CoilZoomAsyncImage(
                 model = file,
                 contentDescription = null,
                 modifier = modifier,
-                contentScale = ContentScale.Fit,
+                contentScale = contentScale,
             )
         }
     }
