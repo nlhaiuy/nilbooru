@@ -85,7 +85,8 @@ fun SharedGallery(
     onThumbBounds: (Int, RectF) -> Unit,
 ) {
     key(session, engine) {
-        SharedTransitionLayout(Modifier.fillMaxSize().background(VIEWER_BACKGROUND)) // 网格与查看器同一转场面，共用白底避免转场中背景跳变 {
+        // 网格与查看器同一转场面，共用白底避免转场中背景跳变
+        SharedTransitionLayout(Modifier.fillMaxSize().background(VIEWER_BACKGROUND)) {
             val sharedScope = this
             AnimatedContent(
                 targetState = open,

@@ -14,8 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Compute build number
-        # run 5 构建失败消耗了编号，发布号 = run-1，保持 compare-N 与 versionCode 一致（自动更新按此比较）
-        run: echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER - 1))" >> "$GITHUB_ENV"
+        # run 5、7 构建失败消耗了编号，发布号 = run-2，保持 compare-N 与 versionCode 一致（自动更新按此比较）
+        run: echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER - 2))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with:
