@@ -4,6 +4,7 @@ import android.app.Activity
 import android.graphics.RectF
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
@@ -69,7 +70,10 @@ import kotlin.math.abs
  * 两份全不透明叠加 + scaleToBounds(Crop) 图形缩放下两份稳定布局（方形缩略图 /
  * fitted 查看器）缩放进同一动画边界时溢出量不同、查看器端无 clip 裁到边界，
  * 于是先看到一份展开、再看到另一份。compare-4 改 sharedElement 只渲染一份。
- * 转场 300ms tween，两引擎同结构。修没修好以真机为准。
+ * 时长分层错峰（同源对齐、错峰收尾，两引擎同参数）：
+ * 主轴 sharedElement 打开 320ms / 关闭 260ms（boundsTransform 按目标面积大小判方向）；
+ * 容器非共享淡化打开 300ms / 关闭 220ms（transitionSpec 按 targetState 方向）；
+ * 次要控件（关闭栏/手动顶栏）进入 200ms 延迟 60ms / 退出 140ms 无延迟。
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -91,7 +95,9 @@ fun SharedGallery(
             AnimatedContent(
                 targetState = open,
                 transitionSpec = {
-                    fadeIn(tween(300)) togetherWith fadeOut(tween(300))
+                    // 容器层：打开 300 / 关闭 220，进出淡化同方向时长，与主轴同窗口错峰收尾
+                    val containerMs = if (targetState) 300 else 220
+                    fadeIn(tween(containerMs)) togetherWith fadeOut(tween(containerMs))
                 },
                 label = "shared-gallery",
             ) { isOpen ->
@@ -111,7 +117,9 @@ fun SharedGallery(
                                     modifier.sharedElement(
                                         rememberSharedContentState("img-$idx"),
                                         animatedVisibilityScope = animatedScope,
-                                        boundsTransform = { _, _ -> tween(300) },
+                                        boundsTransform = { initial, target ->
+                                            tween(if (target.width * target.height > initial.width * initial.height) 320 else 260)
+                                        },
                                     )
                                 }
                             }
@@ -171,7 +179,9 @@ fun SharedGallery(
                                         modifier.sharedElement(
                                             rememberSharedContentState("img-$page"),
                                             animatedVisibilityScope = animatedScope,
-                                            boundsTransform = { _, _ -> tween(300) },
+                                            boundsTransform = { initial, target ->
+                                            tween(if (target.width * target.height > initial.width * initial.height) 320 else 260)
+                                        },
                                         )
                                     }
                                 }
@@ -184,6 +194,14 @@ fun SharedGallery(
                         }
                         Box(
                             Modifier.align(Alignment.TopStart).padding(16.dp)
+                                .then(
+                                    with(animatedScope) {
+                                        Modifier.animateEnterExit(
+                                            enter = fadeIn(tween(200, delayMillis = 60)),
+                                            exit = fadeOut(tween(140)),
+                                        )
+                                    },
+                                )
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(Color(0x99000000))
                                 .clickable { onOpenChange(false) }
@@ -218,9 +236,14 @@ fun ManualSharedScreen(engine: Engine, files: List<File>, onBack: () -> Unit) {
             onPageChanged = {},
             onThumbBounds = { _, _ -> },
         )
-        if (!open) {
+        AnimatedVisibility(
+            visible = !open,
+            enter = fadeIn(tween(200, delayMillis = 60)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
             Box(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                Modifier.fillMaxWidth()
                     .background(Color(0xCC000000)).padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 BasicText(

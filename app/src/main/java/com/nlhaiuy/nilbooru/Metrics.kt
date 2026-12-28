@@ -323,7 +323,7 @@ data class ScreenStats(
 
 /**
  * 逐帧 PixelCopy 全屏降采样（180x400），算相邻帧平均绝对差。
- * diff>25 记跳变帧（正常 300ms 形变逐帧变化远小于此，突变=闪/跳/内容替换）；
+ * diff>25 记跳变帧（正常 320ms 形变逐帧变化远小于此，突变=闪/跳/内容替换）；
  * 画面方差极低记空白/纯色帧。
  */
 class ScreenSampler(private val activity: Activity) {
@@ -421,10 +421,10 @@ fun fittedRect(screenW: Int, screenH: Int, image: TestImage): android.graphics.R
 }
 
 /**
- * 两段式指标：打开形变 300ms 内逐帧 PixelCopy，找与白色背景可区分像素的包围盒（图片内容边界），
+ * 两段式指标：打开形变 320ms 内逐帧 PixelCopy，找与白色背景可区分像素的包围盒（图片内容边界），
  * 与缩略图矩形→fitted 矩形线性插值的期望边界比，最大边差（px，屏幕坐标）。
  * 一段动画时内容边界应贴着期望曲线走，偏差小；两段式（容器先长、图片后长
- * 或交叉淡化）偏差大。采样约每 16ms 一帧，覆盖 450ms。
+ * 或交叉淡化）偏差大。采样约每 16ms 一帧，覆盖 500ms。
  */
 suspend fun measureMorphDeviation(
     activity: Activity,
@@ -438,7 +438,7 @@ suspend fun measureMorphDeviation(
     val scaleY = decor.height.toFloat() / sh
     var maxDev = 0.0
     val t0 = nowMs()
-    while (nowMs() - t0 < 450) {
+    while (nowMs() - t0 < 500) {
         val bitmap = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
         val ok = suspendCancellableCoroutine<Boolean> { cont ->
             try {
@@ -454,7 +454,7 @@ suspend fun measureMorphDeviation(
             }
         }
         val elapsed = nowMs() - t0
-        if (ok && elapsed in 40..380) {
+        if (ok && elapsed in 40..400) {
             val px = IntArray(sw * sh)
             bitmap.getPixels(px, 0, sw, 0, 0, sw, sh)
             // 宽度：中间横带扫描（避开关闭按钮/底部条）；高度：中间竖带扫描（避开底部条）
@@ -478,7 +478,7 @@ suspend fun measureMorphDeviation(
                 }
             }
             if (maxX >= 0 && maxY >= 0) {
-                val t = (elapsed / 300f).coerceIn(0f, 1f)
+                val t = (elapsed / 320f).coerceIn(0f, 1f)
                 fun lerp(a: Float, b: Float) = a + (b - a) * t
                 val dev = maxOf(
                     kotlin.math.abs(minX * scaleX - lerp(from.left, to.left)),

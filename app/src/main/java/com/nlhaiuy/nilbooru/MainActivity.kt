@@ -495,7 +495,7 @@ private fun SharedResultsScreen(
         "nilbooru 共享元素转场对比结果\n" +
             "设备: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
             "屏幕: ${decor.width}x${decor.height}px\n" +
-            "说明: compare-4 官方hero接法: sharedElement(只渲染目标一份)+两端Crop+非共享内容淡化, 查看器节点=fitted矩形, 转场300ms tween, 两引擎同结构; " +
+            "说明: compare-4 官方hero接法: sharedElement(只渲染目标一份)+两端Crop+非共享内容淡化, 查看器节点=fitted矩形, 时长分层: 主轴打开320/关闭260ms, 容器淡化打开300/关闭220ms, 次要控件进200延迟60/退140ms, 两引擎同结构; " +
             "路径=打开/放大2倍关闭/翻页后关闭/快速开-关-开, 程序注入, 每格3轮; 查看器背景白色.\n" +
             selfCheck
     }
