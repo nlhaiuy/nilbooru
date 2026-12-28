@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -22,9 +24,10 @@ android {
     }
 
     signingConfigs {
+        println("signing env: path=" + (ksPath != null) + " password=" + (ksPassword != null) + " alias=" + (ksAlias != null))
         if (!ksPath.isNullOrBlank() && !ksPassword.isNullOrBlank() && !ksAlias.isNullOrBlank()) {
             create("ciRelease") {
-                storeFile = java.io.File(ksPath)
+                storeFile = File(ksPath)
                 storePassword = ksPassword
                 keyAlias = ksAlias
                 keyPassword = ksPassword
