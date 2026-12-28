@@ -48,11 +48,11 @@ jobs:
               | xargs -r stat -c '%s' | awk '{s+=$1} END {printf "%.0f", s/1024}'
           }
           {
-            echo "## nilbooru 共享元素转场对比原型 compare-4 (0.1.${{ github.run_number }})"
+            echo "## nilbooru 共享元素转场对比原型 compare-${{ github.run_number }} (0.1.${{ github.run_number }})"
             echo
             echo "ZoomImage 1.7.0 vs Telephoto 0.19.0：网格缩略图到全屏共享元素转场（官方hero接法: sharedElement+两端Crop+fitted节点）自动对比，手动模式判手感。Landscapist已淘汰。"
             echo
-            echo "用法：装 APK → 开始共享转场自动对比（约3分钟，勿碰屏幕）→ 复制全部结果发回。"
+            echo "用法：装 APK → 开始共享转场自动对比（约3分钟，勿碰屏幕）→ 复制全部结果发回。本版起支持 Shizuku 自动更新：启动自动检查 GitHub 最新 Release，授权一次后静默安装；无 Shizuku 时回退系统安装器。"
             echo
             echo "依赖体积近似（各 group 的 aar/jar 总和 KB，共享 Coil/Compose 不计）："
             echo "- Telephoto (me.saket.telephoto): $(size_of me.saket.telephoto) KB"
@@ -64,9 +64,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "compare-4" dist/nilbooru-compare.apk \
+          gh release create "compare-${{ github.run_number }}" dist/nilbooru-compare.apk \
             --target "$GITHUB_SHA" \
-            --title "共享转场对比原型 compare-4 (0.1.${{ github.run_number }})" \
+            --title "共享转场对比原型 compare-${{ github.run_number }} (0.1.${{ github.run_number }})" \
             --notes-file notes.md
       - name: Report failure as issue
         if: failure()

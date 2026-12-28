@@ -32,6 +32,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +73,10 @@ private fun App(activity: Activity) {
     var results by remember { mutableStateOf<List<BenchResult>>(emptyList()) }
     var sharedResults by remember { mutableStateOf<List<SharedResult>>(emptyList()) }
     var sharedSelfCheck by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val updater = remember { UpdateController(activity, scope) { screen == Screen.Home } }
+
+    LaunchedEffect(Unit) { updater.autoCheck() }
 
     LaunchedEffect(Unit) {
         files = withContext(Dispatchers.IO) {
@@ -99,6 +104,7 @@ private fun App(activity: Activity) {
         }
         when (val s = screen) {
             Screen.Home -> HomeScreen(
+                updater = updater,
                 hasResults = results.isNotEmpty() || sharedResults.isNotEmpty(),
                 onBench = { screen = Screen.Bench },
                 onSharedBench = { screen = Screen.SharedBench },
@@ -154,6 +160,7 @@ private fun App(activity: Activity) {
 
 @Composable
 private fun HomeScreen(
+    updater: UpdateController,
     hasResults: Boolean,
     onBench: () -> Unit,
     onSharedBench: () -> Unit,
@@ -176,6 +183,16 @@ private fun HomeScreen(
                 "自动对比约 3 分钟，期间请保持应用在前台、不要碰屏幕。",
             style = TextStyle(color = Color(0xFFBBBBBB), fontSize = 15.sp, lineHeight = 22.sp),
         )
+        Spacer(Modifier.height(20.dp))
+        BasicText(
+            "当前版本 ${updater.versionName}（compare-${updater.versionCode}）\n${updater.status}",
+            style = TextStyle(color = Color(0xFFBBBBBB), fontSize = 14.sp, lineHeight = 20.sp),
+        )
+        Spacer(Modifier.height(10.dp))
+        BigButton(
+            if (updater.updateAvailable) "下载并安装新版（Shizuku 静默）" else "检查更新",
+            Color(0xFF2A2A2A),
+        ) { if (updater.updateAvailable) updater.updateNow() else updater.checkNow() }
         Spacer(Modifier.height(28.dp))
         BigButton("开始共享转场自动对比", Color(0xFF1565D8)) { onSharedBench() }
         Spacer(Modifier.height(10.dp))

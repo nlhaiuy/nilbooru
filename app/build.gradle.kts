@@ -48,6 +48,7 @@ android {
     }
     buildFeatures {
         compose = true
+        aidl = true
     }
     lint {
         abortOnError = false
@@ -65,4 +66,6 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.telephoto.coil3)
     implementation(libs.zoomimage.coil3)
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
 }
