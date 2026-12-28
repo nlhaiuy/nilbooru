@@ -56,6 +56,9 @@ class DanbooruTest {
             post.tagGroups.map { it.label },
         )
         assertTrue(posts[1].isVideo)
+        // Grid and viewer share these memory-cache keys across the transition.
+        assertEquals("post-123-sample", post.sampleCacheKey)
+        assertEquals("post-123-original", post.originalCacheKey)
     }
 
     @Test

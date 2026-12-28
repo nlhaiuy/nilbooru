@@ -4,8 +4,10 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
@@ -101,6 +103,8 @@ import app.nilbooru.data.Suggestion
 import app.nilbooru.update.UpdateInfo
 import app.nilbooru.update.Updater
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -277,7 +281,14 @@ fun NilbooruRoot() {
     SharedTransitionLayout {
         AnimatedContent(
             targetState = viewerOpen,
-            transitionSpec = { EnterTransition.None togetherWith ExitTransition.None },
+            // Non-shared content (grid / viewer background) cross-fades over the
+            // same duration as the shared-element flight. The shared element
+            // itself renders in the transition overlay, so it is not faded by
+            // this. With None/None the black viewer background replaced the
+            // grid in a single frame before the image expanded: the flash.
+            transitionSpec = {
+                fadeIn(tween(300)) togetherWith fadeOut(tween(300)) using null
+            },
             label = "viewer",
         ) { open ->
             if (open && viewerRequest != null) {
@@ -569,23 +580,36 @@ private fun SharedTransitionScope.PostCard(
     animatedVisibilityScope: AnimatedVisibilityScope,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(post.aspectRatio)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .sharedElement(
-                sharedContentState = rememberSharedContentState(key = "post-${post.id}"),
-                animatedVisibilityScope = animatedVisibilityScope,
-            )
             .clickable { onClick() },
     ) {
+        // The shared node contains only the image itself (badges stay outside
+        // it), matching the viewer end. The request writes/reads the sample
+        // under a stable memory-cache key so the viewer can use the already
+        // decoded bitmap as its placeholder on the first transition frame,
+        // and vice versa when returning.
         AsyncImage(
-            model = post.sampleUrl,
+            model = ImageRequest.Builder(context)
+                .data(post.sampleUrl)
+                .memoryCacheKey(post.sampleCacheKey)
+                .placeholderMemoryCacheKey(post.sampleCacheKey)
+                .crossfade(200)
+                .build(),
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .sharedElement(
+                    sharedContentState = rememberSharedContentState(key = "post-${post.id}"),
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = BoundsTransform { _, _ -> tween(300) },
+                )
+                .fillMaxSize(),
         )
         val badge = when {
             post.isVideo -> "视频"

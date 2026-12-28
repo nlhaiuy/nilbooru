@@ -55,6 +55,15 @@ data class Post(
     val originalUrl: String?
         get() = variants["original"]?.url ?: fileUrl
 
+    /**
+     * Memory-cache keys shared by the grid and viewer ends of the shared-element
+     * transition. The grid writes its decoded sample under [sampleCacheKey]; the
+     * viewer uses it as placeholderMemoryCacheKey so the flying node renders the
+     * already-decoded bitmap on the first frame instead of an empty box.
+     */
+    val sampleCacheKey: String get() = "post-$id-sample"
+    val originalCacheKey: String get() = "post-$id-original"
+
     val aspectRatio: Float
         get() {
             val w = width ?: variants["sample"]?.width

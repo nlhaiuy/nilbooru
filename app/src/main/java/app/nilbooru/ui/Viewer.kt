@@ -3,6 +3,8 @@ package app.nilbooru.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.BoundsTransform
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.fadeIn
@@ -50,17 +52,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import app.nilbooru.data.Post
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import me.saket.telephoto.zoomable.ZoomSpec
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
@@ -123,11 +128,22 @@ fun SharedTransitionScope.ViewerScreen(
             )
         }
 
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .then(
+                    with(animatedVisibilityScope) {
+                        Modifier.animateEnterExit(
+                            enter = fadeIn(tween(300)),
+                            exit = fadeOut(tween(200)),
+                        )
+                    },
+                ),
+        ) {
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter),
         ) {
             Row(
                 modifier = Modifier
@@ -160,12 +176,24 @@ fun SharedTransitionScope.ViewerScreen(
                 }
             }
         }
+        }
 
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .then(
+                    with(animatedVisibilityScope) {
+                        Modifier.animateEnterExit(
+                            enter = fadeIn(tween(300)),
+                            exit = fadeOut(tween(200)),
+                        )
+                    },
+                ),
+        ) {
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             Row(
                 modifier = Modifier
@@ -219,6 +247,7 @@ fun SharedTransitionScope.ViewerScreen(
                 }
             }
         }
+        }
     }
 
     detailPost?.let { post ->
@@ -259,31 +288,58 @@ private fun SharedTransitionScope.ViewerPage(
             fittedHeight = maxWidth / trueAspect
         }
 
-        val sharedState = rememberSharedContentState(key = "post-${post.id}")
+        val context = LocalContext.current
+        // The shared node is the image itself, matching the grid end. During
+        // the flight only this (target) content is rendered, so every request
+        // below uses the grid's decoded sample as placeholderMemoryCacheKey:
+        // the node shows that bitmap on the first frame while the viewer-size
+        // decode runs, instead of an empty box over the black background.
+        val sharedModifier = if (isSettled) {
+            Modifier.sharedElement(
+                sharedContentState = rememberSharedContentState(key = "post-${post.id}"),
+                animatedVisibilityScope = animatedVisibilityScope,
+                boundsTransform = BoundsTransform { _, _ -> tween(300) },
+            )
+        } else {
+            Modifier
+        }
+
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
                 .width(fittedWidth)
-                .height(fittedHeight)
-                .then(
-                    if (isSettled) {
-                        Modifier.sharedElement(
-                            sharedContentState = sharedState,
-                            animatedVisibilityScope = animatedVisibilityScope,
-                        )
-                    } else {
-                        Modifier
-                    },
-                ),
+                .height(fittedHeight),
         ) {
             when {
-                post.isVideo -> VideoPage(post = post, isSettled = isSettled)
-                post.isGif -> {
+                post.isVideo -> {
+                    // Poster flies in as the shared element; the PlayerView
+                    // (an AndroidView, which shared elements cannot animate)
+                    // is only mounted once the transition has finished.
                     AsyncImage(
-                        model = post.originalUrl ?: post.sampleUrl,
+                        model = ImageRequest.Builder(context)
+                            .data(post.sampleUrl)
+                            .memoryCacheKey(post.sampleCacheKey)
+                            .placeholderMemoryCacheKey(post.sampleCacheKey)
+                            .crossfade(200)
+                            .build(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier
+                        modifier = sharedModifier
+                            .fillMaxSize()
+                            .clickable { onClick() },
+                    )
+                }
+                post.isGif -> {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(post.originalUrl ?: post.sampleUrl)
+                            .memoryCacheKey(post.originalCacheKey)
+                            .placeholderMemoryCacheKey(post.sampleCacheKey)
+                            .crossfade(200)
+                            .build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = sharedModifier
                             .fillMaxSize()
                             .clickable { onClick() },
                     )
@@ -299,29 +355,55 @@ private fun SharedTransitionScope.ViewerPage(
                             }
                     }
                     ZoomableAsyncImage(
-                        model = if (showOriginal) post.originalUrl else post.sampleUrl,
+                        model = ImageRequest.Builder(context)
+                            .data(if (showOriginal) post.originalUrl else post.sampleUrl)
+                            .memoryCacheKey(
+                                if (showOriginal) post.originalCacheKey else post.sampleCacheKey,
+                            )
+                            .placeholderMemoryCacheKey(post.sampleCacheKey)
+                            .crossfade(200)
+                            .build(),
                         contentDescription = null,
                         state = rememberZoomableImageState(zoomableState),
                         contentScale = ContentScale.Crop,
                         onClick = { onClick() },
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = sharedModifier.fillMaxSize(),
                     )
-                    if (post.isUgoira) {
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.6f),
-                            contentColor = Color.White,
-                            shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(12.dp),
-                        ) {
-                            Text(
-                                text = "ugoira 静态图",
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
+                }
+            }
+        }
+
+        if (post.isVideo && isSettled && !isTransitionActive) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .width(fittedWidth)
+                    .height(fittedHeight),
+            ) {
+                VideoPage(post = post, isSettled = isSettled)
+            }
+        }
+
+        if (post.isUgoira) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .width(fittedWidth)
+                    .height(fittedHeight),
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.6f),
+                    contentColor = Color.White,
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = "ugoira 静态图",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                 }
             }
         }
@@ -331,6 +413,7 @@ private fun SharedTransitionScope.ViewerPage(
 @Composable
 private fun VideoPage(post: Post, isSettled: Boolean) {
     val context = LocalContext.current
+    var firstFrameRendered by remember(post.id) { mutableStateOf(false) }
     val player = remember(post.id) {
         ExoPlayer.Builder(context).build().apply {
             post.originalUrl?.let { url ->
@@ -344,8 +427,19 @@ private fun VideoPage(post: Post, isSettled: Boolean) {
         if (isSettled) player.play() else player.pause()
     }
     DisposableEffect(player) {
-        onDispose { player.release() }
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                firstFrameRendered = true
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
     }
+    // Stay transparent until the first frame so the poster underneath shows
+    // instead of the PlayerView's black surface.
     AndroidView(
         factory = { ctx ->
             PlayerView(ctx).apply {
@@ -356,6 +450,6 @@ private fun VideoPage(post: Post, isSettled: Boolean) {
         update = { view -> view.player = player },
         modifier = Modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(0.dp)),
+            .alpha(if (firstFrameRendered) 1f else 0f),
     )
 }
