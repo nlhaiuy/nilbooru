@@ -421,7 +421,7 @@ fun fittedRect(screenW: Int, screenH: Int, image: TestImage): android.graphics.R
 }
 
 /**
- * 两段式指标：打开形变 300ms 内逐帧 PixelCopy，找非黑像素包围盒（图片内容边界），
+ * 两段式指标：打开形变 300ms 内逐帧 PixelCopy，找与白色背景可区分像素的包围盒（图片内容边界），
  * 与缩略图矩形→fitted 矩形线性插值的期望边界比，最大边差（px，屏幕坐标）。
  * 一段动画时内容边界应贴着期望曲线走，偏差小；两段式（容器先长、图片后长
  * 或交叉淡化）偏差大。采样约每 16ms 一帧，覆盖 450ms。
@@ -460,8 +460,10 @@ suspend fun measureMorphDeviation(
             // 宽度：中间横带扫描（避开关闭按钮/底部条）；高度：中间竖带扫描（避开底部条）
             var minX = sw; var maxX = -1; var minY = sh; var maxY = -1
             fun bright(x: Int, y: Int): Boolean {
+                // 白底：与纯白的通道差之和 >40 判为图片内容（粉彩块差约95+，网格/文字更大）
                 val p = px[y * sw + x]
-                return ((p shr 16) and 0xFF) + ((p shr 8) and 0xFF) + (p and 0xFF) > 60
+                return (255 - ((p shr 16) and 0xFF)) + (255 - ((p shr 8) and 0xFF)) +
+                    (255 - (p and 0xFF)) > 40
             }
             for (y in (sh * 0.4).toInt() until (sh * 0.6).toInt()) {
                 for (x in 0 until sw) if (bright(x, y)) {

@@ -238,7 +238,7 @@ private fun BigButton(text: String, bg: Color, onClick: () -> Unit) {
 @Composable
 private fun ManualScreen(engine: Engine, files: List<File>, onBack: () -> Unit) {
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { files.size })
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().background(VIEWER_BACKGROUND)) {
         HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
             EngineImage(engine, files[page], page)
         }
@@ -294,7 +294,7 @@ private fun BenchScreen(
         return
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().background(VIEWER_BACKGROUND)) {
         key(task.engine, task.imageIndex, task.round) {
             BenchViewer(
                 activity = activity,
@@ -374,7 +374,7 @@ private fun BenchViewer(
             val deadline = t0 + 20_000
             while (nowMs() < deadline) {
                 val s = captureSharpness(activity)
-                if (s.luminance > 25.0 && s.sharpness > 5.0) {
+                if (s.sharpness > 5.0) { // 白底下亮度不判空，均匀空白锐度≈0，只看锐度
                     firstFrameMs = s.atMs - t0
                     break
                 }
@@ -455,7 +455,7 @@ private fun ResultsScreen(activity: Activity, results: List<BenchResult>, onBack
             "设备: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
             "屏幕: ${decor.width}x${decor.height}px\n" +
             "说明: 本地合成图; 第1轮清Coil内存缓存记为冷; " +
-            "捏合为程序注入同一序列(220->440px两次); 各引擎默认参数."
+            "捏合为程序注入同一序列(220->440px两次); 各引擎默认参数; 查看器背景白色."
     }
     val text = remember(results) { formatResults(results, header) }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -496,7 +496,7 @@ private fun SharedResultsScreen(
             "设备: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
             "屏幕: ${decor.width}x${decor.height}px\n" +
             "说明: compare-4 官方hero接法: sharedElement(只渲染目标一份)+两端Crop+非共享内容淡化, 查看器节点=fitted矩形, 转场300ms tween, 两引擎同结构; " +
-            "路径=打开/放大2倍关闭/翻页后关闭/快速开-关-开, 程序注入, 每格3轮.\n" +
+            "路径=打开/放大2倍关闭/翻页后关闭/快速开-关-开, 程序注入, 每格3轮; 查看器背景白色.\n" +
             selfCheck
     }
     val text = remember(results) { formatSharedResults(results, header) }

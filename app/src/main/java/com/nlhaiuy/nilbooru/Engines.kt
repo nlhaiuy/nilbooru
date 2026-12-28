@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import com.github.panpf.zoomimage.CoilZoomAsyncImage
 import java.io.File
@@ -13,6 +14,9 @@ enum class Engine(val label: String, val version: String) {
     TELEPHOTO("Telephoto", "0.19.0"),
     ZOOMIMAGE("ZoomImage", "1.7.0"),
 }
+
+/** 查看器背景：白色。测试图为浅色粉彩块，白底与图片内容色差最大，形变包围盒指标可分。 */
+val VIEWER_BACKGROUND = Color.White
 
 data class TestImage(val asset: String, val label: String, val width: Int, val height: Int)
 
