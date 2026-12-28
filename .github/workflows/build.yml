@@ -1,0 +1,83 @@
+name: Build compare APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.9.4"
+      - name: Generate test images
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 tools/gen_images.py app/src/main/assets
+          ls -lh app/src/main/assets
+      - name: Prepare signing
+        env:
+          QIANMING: ${{ secrets.qianming }}
+          MIMA: ${{ secrets.mima }}
+        run: bash tools/signing.sh
+      - name: Build release APK
+        run: |
+          set -o pipefail
+          gradle assembleRelease --stacktrace 2>&1 | tee build.log
+      - name: Package and measure
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/nilbooru-compare.apk
+          ls -lh dist
+          # 三家依赖体积近似：Gradle 缓存里各 group 的 aar/jar 总和（共享的 Coil/Compose 不计入任一家）
+          size_of() {
+            find "$HOME/.gradle/caches/modules-2/files-2.1/$1" -name '*.aar' -o -name '*.jar' 2>/dev/null \
+              | xargs -r stat -c '%s' | awk '{s+=$1} END {printf "%.0f", s/1024}'
+          }
+          {
+            echo "## nilbooru 查看器三引擎对比原型 0.1.${{ github.run_number }}"
+            echo
+            echo "Telephoto 0.19.0 / ZoomImage 1.7.0 / Landscapist 2.13.2，本地合成图自动注入操作测数据，手动模式判手感。"
+            echo
+            echo "用法：装 APK → 开始自动对比（约3-5分钟，勿碰屏幕）→ 复制全部结果发回。"
+            echo
+            echo "依赖体积近似（各 group 的 aar/jar 总和 KB，共享 Coil/Compose 不计）："
+            echo "- Telephoto (me.saket.telephoto): $(size_of me.saket.telephoto) KB"
+            echo "- ZoomImage (io.github.panpf.zoomimage): $(size_of io.github.panpf.zoomimage) KB"
+            echo "- Landscapist (com.github.skydoves): $(size_of com.github.skydoves) KB"
+            echo "- APK 总体积: $(stat -c '%s' dist/nilbooru-compare.apk | awk '{printf "%.1f", $1/1048576}') MB（含三张测试图）"
+          } > notes.md
+          cat notes.md
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "compare-${{ github.run_number }}" dist/nilbooru-compare.apk \
+            --target "$GITHUB_SHA" \
+            --title "查看器对比原型 0.1.${{ github.run_number }}" \
+            --notes-file notes.md
+      - name: Report failure as issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo '```'
+            tail -c 25000 build.log 2>/dev/null || echo "(no build.log; failure before build step)"
+            echo '```'
+          } > failure.md
+          gh issue create --title "CI failed run ${{ github.run_number }}" --body-file failure.md || true
