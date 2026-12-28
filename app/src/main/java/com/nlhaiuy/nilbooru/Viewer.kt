@@ -432,6 +432,8 @@ private fun ViewerAction(
 @Composable
 private fun StaticPage(
     post: Post,
+    originalRequested: Boolean,
+    onOriginalDisplayed: (Boolean) -> Unit,
     isCurrent: Boolean,
     isSettled: Boolean,
     onTap: () -> Unit,

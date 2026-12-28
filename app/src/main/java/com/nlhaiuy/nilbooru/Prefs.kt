@@ -19,6 +19,17 @@ class Prefs(context: Context) {
         }
 
 
+    /** 启动时自动检查更新（默认开，设置页开关）。 */
+    var autoUpdate: Boolean
+        get() = sp.getBoolean(KEY_AUTO_UPDATE, true)
+        set(value) {
+            sp.edit().putBoolean(KEY_AUTO_UPDATE, value).apply()
+        }
+
+    fun clearLogin() {
+        sp.edit().remove(KEY_LOGIN).remove(KEY_API_KEY).apply()
+    }
+
     init {
         // 旧「查看器画质」设置已删除（清晰度改为固定分工），清掉残留键
         if (sp.contains(KEY_QUALITY_SAMPLE)) {
