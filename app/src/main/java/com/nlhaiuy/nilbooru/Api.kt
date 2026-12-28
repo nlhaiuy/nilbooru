@@ -46,17 +46,26 @@ data class Post(
     fun variantUrl(type: String): String? =
         variants.firstOrNull { it.type == type }?.url?.takeIf { it.isNotBlank() }
 
-    /** 瀑布流缩略图：360 等比 variant 优先。 */
-    val gridUrl: String? get() = variantUrl("360x360") ?: variantUrl("180x180") ?: previewUrl
+    /**
+     * 瀑布流：sample 优先（林原分工）。无 sample（原图宽≤850 或视频）依次退
+     * 720/360/180/preview。视频/GIF/ugoira 网格静态图同此链。
+     * Coil 按格子布局尺寸下采样解码，不按 sample 原尺寸吃内存。
+     */
+    val gridUrl: String?
+        get() = variantUrl("sample") ?: variantUrl("720x720") ?: variantUrl("360x360")
+            ?: variantUrl("180x180") ?: previewUrl
 
-    /** 查看器占位：sample 先显，没有则退到 720 / large / 缩略图。 */
-    val placeholderUrl: String?
-        get() = variantUrl("sample") ?: variantUrl("720x720") ?: largeUrl ?: gridUrl
+    /** 查看器占位与网格同一张图（sample，同缓存键），共享转场不断。 */
+    val placeholderUrl: String? get() = gridUrl
+
+    /**
+     * 查看器静态图默认档：full 优先；full 很少有（原尺寸转 jpg），
+     * 无 full 退 sample；再无退 original（小图本身即原图）。
+     */
+    val viewerUrl: String?
+        get() = variantUrl("full") ?: variantUrl("sample") ?: originalUrl
 
     val originalUrl: String? get() = variantUrl("original") ?: fileUrl
-
-    /** 样本画质：sample variant 优先，没有样本时只能用原图。 */
-    val sampleUrl: String? get() = variantUrl("sample") ?: largeUrl ?: originalUrl
 }
 
 private fun JSONObject.optStringOrNull(key: String): String? {

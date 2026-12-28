@@ -38,7 +38,7 @@ class DanbooruTest {
             "variants": [
               {"type": "180x180", "url": "https://cdn.donmai.us/180x180/aa/bb/aabb.jpg", "width": 120, "height": 180},
               {"type": "360x360", "url": "https://cdn.donmai.us/360x360/aa/bb/aabb.jpg", "width": 240, "height": 360},
-              {"type": "720x720", "url": "https://cdn.donmai.us/720x720/aa/bb/aabb.jpg", "width": 480, "height": 720},
+              {"type": "720x720", "url": "https://cdn.donmai.us/720x720/aa/bb/aabb.webp", "width": 480, "height": 720},
               {"type": "sample", "url": "https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", "width": 850, "height": 1275},
               {"type": "original", "url": "https://cdn.donmai.us/original/aa/bb/aabb.jpg", "width": 2000, "height": 3000}
             ]
@@ -69,13 +69,63 @@ class DanbooruTest {
         assertEquals("https://danbooru.donmai.us/posts/9123456", post.pageUrl)
     }
 
+    private fun postWithVariants(vararg types: String): Post {
+        val variants = types.joinToString(",") { type ->
+            """{"type":"$type","url":"https://cdn.donmai.us/$type/aabb.jpg","width":100,"height":100}"""
+        }
+        return parsePost(
+            JSONObject(
+                """{"id":1,"file_ext":"jpg","preview_file_url":"https://cdn.donmai.us/preview.jpg",
+                    "large_file_url":"https://cdn.donmai.us/large.jpg",
+                    "file_url":"https://cdn.donmai.us/file.jpg",
+                    "media_asset":{"variants":[$variants]}}""",
+            ),
+        )
+    }
+
     @Test
     fun variantSelection() {
         val post = parsePost(JSONObject(postJson))
-        assertEquals("https://cdn.donmai.us/360x360/aa/bb/aabb.jpg", post.gridUrl)
-        assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.placeholderUrl)
+        // 瀑布流 sample 优先；查看器无 full 退 sample；占位与网格同图
+        assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.gridUrl)
+        assertEquals(post.gridUrl, post.placeholderUrl)
+        assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.viewerUrl)
         assertEquals("https://cdn.donmai.us/original/aa/bb/aabb.jpg", post.originalUrl)
-        assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.sampleUrl)
+    }
+
+    @Test
+    fun gridFallbackChain() {
+        // 无 sample 依次退 720/360/180/preview
+        assertEquals(
+            "https://cdn.donmai.us/720x720/aabb.jpg",
+            postWithVariants("720x720", "360x360", "original").gridUrl,
+        )
+        assertEquals(
+            "https://cdn.donmai.us/360x360/aabb.jpg",
+            postWithVariants("360x360", "180x180", "original").gridUrl,
+        )
+        assertEquals(
+            "https://cdn.donmai.us/180x180/aabb.jpg",
+            postWithVariants("180x180", "original").gridUrl,
+        )
+        assertEquals("https://cdn.donmai.us/preview.jpg", postWithVariants("original").gridUrl)
+    }
+
+    @Test
+    fun viewerFallbackChain() {
+        // 查看器 full 优先，无 full 退 sample，再无退 original
+        assertEquals(
+            "https://cdn.donmai.us/full/aabb.jpg",
+            postWithVariants("sample", "full", "original").viewerUrl,
+        )
+        assertEquals(
+            "https://cdn.donmai.us/sample/aabb.jpg",
+            postWithVariants("720x720", "sample", "original").viewerUrl,
+        )
+        assertEquals(
+            "https://cdn.donmai.us/original/aabb.jpg",
+            postWithVariants("720x720", "original").viewerUrl,
+        )
     }
 
     @Test
@@ -84,7 +134,9 @@ class DanbooruTest {
         json.remove("media_asset")
         val post = parsePost(json)
         assertEquals("https://cdn.donmai.us/180x180/aa/bb/aabb.jpg", post.gridUrl)
-        assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.placeholderUrl)
+        assertEquals(post.gridUrl, post.placeholderUrl)
+        // 无 variant 时查看器直接 original（file_url）
+        assertEquals("https://cdn.donmai.us/original/aa/bb/aabb.jpg", post.viewerUrl)
         assertEquals("https://cdn.donmai.us/original/aa/bb/aabb.jpg", post.originalUrl)
     }
 

@@ -49,9 +49,10 @@ jobs:
           {
             echo "## nilbooru Danbooru 客户端 compare-${{ env.BUILD_NUMBER }} (0.2.${{ env.BUILD_NUMBER }})"
             echo
-            echo "danbooru.donmai.us 客户端 v1：瀑布流（最新/热门/我的收藏）、标签搜索与补全、分级筛选、"
-            echo "Telephoto 子采样查看器（共享元素转场）、视频/GIF 播放、详情标签、下载到相册、"
-            echo "登录后收藏。支持 Shizuku 自动更新（授权一次后静默安装，无 Shizuku 时回退系统安装器）。"
+            echo "danbooru.donmai.us 客户端：浅色 iOS 风格界面（大标题/分段控件/底部标签栏/分组列表/sheet），"
+            echo "瀑布流用 sample、查看器用 full、点查看原图或下载用 original；标签搜索与补全、分级筛选、"
+            echo "Telephoto 子采样查看器（共享元素转场）、视频/GIF 播放、详情标签、下载到相册、登录后收藏。"
+            echo "支持 Shizuku 自动更新（授权一次后静默安装，无 Shizuku 时回退系统安装器）。"
             echo
             echo "未做：中文标签（Danbooru 无中文标签接口，标签保持英文原文）、ugoira 动图播放（显示静态样本）。"
             echo

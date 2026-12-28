@@ -2,7 +2,7 @@ package com.nlhaiuy.nilbooru
 
 import android.content.Context
 
-/** 应用私有存储：登录信息与查看器画质。API key 只存本机，不进日志。 */
+/** 应用私有存储：登录信息。API key 只存本机，不进日志。 */
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("nilbooru", Context.MODE_PRIVATE)
 
@@ -18,20 +18,18 @@ class Prefs(context: Context) {
             sp.edit().putString(KEY_API_KEY, value).apply()
         }
 
-    /** true = 查看器加载样本图；false（默认）= 原图。 */
-    var viewerQualitySample: Boolean
-        get() = sp.getBoolean(KEY_QUALITY_SAMPLE, false)
-        set(value) {
-            sp.edit().putBoolean(KEY_QUALITY_SAMPLE, value).apply()
-        }
 
-    fun clearLogin() {
-        sp.edit().remove(KEY_LOGIN).remove(KEY_API_KEY).apply()
+    init {
+        // 旧「查看器画质」设置已删除（清晰度改为固定分工），清掉残留键
+        if (sp.contains(KEY_QUALITY_SAMPLE)) {
+            sp.edit().remove(KEY_QUALITY_SAMPLE).apply()
+        }
     }
 
     private companion object {
         const val KEY_LOGIN = "login_name"
         const val KEY_API_KEY = "api_key"
         const val KEY_QUALITY_SAMPLE = "viewer_quality_sample"
+        const val KEY_AUTO_UPDATE = "auto_update"
     }
 }

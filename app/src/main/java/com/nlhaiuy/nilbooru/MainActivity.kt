@@ -17,10 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,36 +27,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            NilbooruTheme {
+            IosTheme {
                 AppRoot(this)
             }
         }
     }
-}
-
-@Composable
-private fun NilbooruTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Color(0xFF4DA3FF),
-            background = Color(0xFF0B0B0D),
-            onBackground = Color.White,
-            surface = Color(0xFF17171B),
-            onSurface = Color.White,
-            surfaceVariant = Color(0xFF232329),
-            onSurfaceVariant = Color(0xFFB0B0B8),
-            error = Color(0xFFFF8A80),
-        ),
-        content = content,
-    )
 }
 
 private fun queryForTab(tab: HomeTab, loginName: String?): FeedQuery = when (tab) {
@@ -83,12 +62,12 @@ private fun AppRoot(activity: MainActivity) {
     val prefs = remember { Prefs(activity) }
     val feed = remember { FeedController(scope) }
     val gridState = rememberLazyStaggeredGridState()
-    val snackbarHostState = remember { SnackbarHostState() }
+    var toastMessage by remember { mutableStateOf<String?>(null) }
 
     var tab by remember { mutableStateOf(HomeTab.LATEST) }
     var loginName by remember { mutableStateOf(prefs.loginName) }
     var apiKey by remember { mutableStateOf(prefs.apiKey) }
-    var qualitySample by remember { mutableStateOf(prefs.viewerQualitySample) }
+    var autoUpdate by remember { mutableStateOf(prefs.autoUpdate) }
     var settingsOpen by remember { mutableStateOf(false) }
 
     var viewerOpen by remember { mutableStateOf(false) }
@@ -104,11 +83,15 @@ private fun AppRoot(activity: MainActivity) {
 
     LaunchedEffect(Unit) {
         feed.load(latestQuery())
-        updater.autoCheck()
+        if (prefs.autoUpdate) updater.autoCheck()
     }
 
     val showMessage: (String) -> Unit = { message ->
-        scope.launch { snackbarHostState.showSnackbar(message) }
+        toastMessage = message
+        scope.launch {
+            delay(2600)
+            if (toastMessage == message) toastMessage = null
+        }
     }
 
     fun openPost(index: Int) {
@@ -159,8 +142,8 @@ private fun AppRoot(activity: MainActivity) {
     BackHandler(enabled = settingsOpen) { settingsOpen = false }
     BackHandler(enabled = !viewerOpen && !settingsOpen && feed.query.isSearch) { exitSearch() }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        SharedTransitionLayout(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
+        SharedTransitionLayout(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
             val sharedScope = this
             AnimatedContent(
                 targetState = viewerOpen,
@@ -196,7 +179,6 @@ private fun AppRoot(activity: MainActivity) {
                     ViewerScreen(
                         posts = feed.posts,
                         initialIndex = viewerInitialIndex,
-                        qualitySample = qualitySample,
                         loginName = loginName,
                         apiKey = apiKey,
                         sharedScope = sharedScope,
@@ -224,10 +206,10 @@ private fun AppRoot(activity: MainActivity) {
         if (settingsOpen) {
             SettingsScreen(
                 loginName = loginName,
-                qualitySample = qualitySample,
-                onQualityChange = { sample ->
-                    qualitySample = sample
-                    prefs.viewerQualitySample = sample
+                autoUpdate = autoUpdate,
+                onAutoUpdateChange = { enabled ->
+                    autoUpdate = enabled
+                    prefs.autoUpdate = enabled
                 },
                 onLogin = { name, key ->
                     loginName = name
@@ -252,11 +234,11 @@ private fun AppRoot(activity: MainActivity) {
             )
         }
 
-        SnackbarHost(
-            hostState = snackbarHostState,
+        IosToast(
+            message = toastMessage,
             modifier = Modifier.align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 72.dp),
+                .padding(bottom = 84.dp),
         )
     }
 }

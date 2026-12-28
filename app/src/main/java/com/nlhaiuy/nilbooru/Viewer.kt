@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -44,16 +45,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -91,12 +82,12 @@ import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
 import me.saket.telephoto.zoomable.rememberZoomableState
 
-// Danbooru 标签分类色（暗色下可读的近似站点色）
-val TagColorGeneral = Color(0xFF4DA3FF)
-val TagColorArtist = Color(0xFFFF6B6B)
-val TagColorCopyright = Color(0xFFD580FF)
-val TagColorCharacter = Color(0xFF51CF66)
-val TagColorMeta = Color(0xFFFFA94D)
+// Danbooru 标签分类色（浅色底可读的深色版站点色）
+val TagColorGeneral = Color(0xFF0066CC)
+val TagColorArtist = Color(0xFFCC0000)
+val TagColorCopyright = Color(0xFFAA00AA)
+val TagColorCharacter = Color(0xFF007700)
+val TagColorMeta = Color(0xFFB25F00)
 
 fun tagCategoryColor(category: Int): Color = when (category) {
     1 -> TagColorArtist
@@ -114,12 +105,11 @@ fun tagCategoryColor(category: Int): Color = when (category) {
  * 缩放与翻页仲裁按 Telephoto 官方状态读法：zoomFraction 判定是否放大，
  * 放大时禁用 pager 横滑（横滑先平移图片），未放大时翻页。
  */
-@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun ViewerScreen(
     posts: List<Post>,
     initialIndex: Int,
-    qualitySample: Boolean,
     loginName: String?,
     apiKey: String?,
     sharedScope: SharedTransitionScope,
@@ -142,10 +132,15 @@ fun ViewerScreen(
     var pagerScrollEnabled by remember { mutableStateOf(true) }
     var favStates by remember { mutableStateOf<Map<Long, Boolean>>(emptyMap()) }
     var favBusy by remember { mutableStateOf(false) }
+    // 「查看原图」只对当前 settled 页生效；翻页后回到 full 档
+    var originalPostId by remember { mutableStateOf<Long?>(null) }
+    var originalDisplayed by remember { mutableStateOf(false) }
 
     val settledPost = posts.getOrNull(pagerState.settledPage)
 
     LaunchedEffect(pagerState.settledPage) {
+        originalPostId = null
+        originalDisplayed = false
         onSettledPage(pagerState.settledPage)
         if (posts.getOrNull(pagerState.settledPage)?.isVideo == true) {
             chromeVisible = true
@@ -196,7 +191,7 @@ fun ViewerScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = pagerScrollEnabled,
@@ -250,7 +245,12 @@ fun ViewerScreen(
                         )
                         else -> StaticPage(
                             post = post,
-                            qualitySample = qualitySample,
+                            originalRequested = originalPostId == post.id,
+                            onOriginalDisplayed = { displayed ->
+                                if (page == pagerState.settledPage) {
+                                    originalDisplayed = displayed
+                                }
+                            },
                             isCurrent = page == pagerState.currentPage,
                             isSettled = page == pagerState.settledPage,
                             onTap = { chromeVisible = !chromeVisible },
@@ -278,24 +278,28 @@ fun ViewerScreen(
                                 )
                             },
                         )
-                        .background(Color(0x99000000))
+                        .background(IosColors.translucentBar)
                         .statusBarsPadding()
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
+                    IosIconButton(onClick = onClose) {
+                        IosIcon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "返回",
+                            tint = IosColors.blue,
+                        )
                     }
                     Column {
-                        Text(
+                        IosText(
                             settledPost?.let { "#${it.id}" } ?: "",
-                            color = Color.White,
+                            color = IosColors.label,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
                         )
-                        Text(
+                        IosText(
                             "${pagerState.currentPage + 1} / ${posts.size}",
-                            color = Color(0xFFBBBBBB),
+                            color = IosColors.secondaryLabel,
                             fontSize = 12.sp,
                         )
                     }
@@ -311,7 +315,7 @@ fun ViewerScreen(
                                 )
                             },
                         )
-                        .background(Color(0x99000000))
+                        .background(IosColors.translucentBar)
                         .navigationBarsPadding()
                         .padding(vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
@@ -321,9 +325,29 @@ fun ViewerScreen(
                     ViewerAction(
                         icon = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                         label = if (isFav) "已收藏" else "收藏",
-                        tint = if (isFav) Color(0xFFFF6B6B) else Color.White,
+                        tint = if (isFav) IosColors.red else IosColors.blue,
                         onClick = { post?.let { toggleFavorite(it) } },
                     )
+                    if (post != null && !post.isVideo && !post.isGif && !post.isUgoira) {
+                        val alreadyOriginal = post.viewerUrl == post.originalUrl
+                        val requested = originalPostId == post.id
+                        ViewerAction(
+                            icon = null,
+                            glyph = "⤢",
+                            label = when {
+                                alreadyOriginal || (requested && originalDisplayed) -> "已加载原图"
+                                requested -> "加载原图中"
+                                else -> "查看原图"
+                            },
+                            tint = if (alreadyOriginal || requested) {
+                                IosColors.secondaryLabel
+                            } else {
+                                IosColors.blue
+                            },
+                            enabled = !alreadyOriginal && !requested,
+                            onClick = { originalPostId = post.id },
+                        )
+                    }
                     ViewerAction(
                         icon = Icons.Filled.Info,
                         label = "详情",
@@ -357,22 +381,19 @@ fun ViewerScreen(
         }
     }
 
-    if (detailOpen && settledPost != null) {
-        ModalBottomSheet(
-            onDismissRequest = { detailOpen = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
+    IosSheet(visible = detailOpen && settledPost != null, onDismiss = { detailOpen = false }) {
+        settledPost?.let { post ->
             DetailContent(
-                post = settledPost,
+                post = post,
                 onTagClick = { tag ->
                     detailOpen = false
                     onTagSearch(tag)
                 },
                 onCopyLink = {
-                    copyToClipboard(context, settledPost.pageUrl)
+                    copyToClipboard(context, post.pageUrl)
                     showMessage("已复制原帖链接")
                 },
-                onShare = { sharePostLink(context, settledPost) },
+                onShare = { sharePostLink(context, post) },
             )
         }
     }
@@ -381,34 +402,36 @@ fun ViewerScreen(
 @Composable
 private fun ViewerAction(
     icon: ImageVector?,
+    glyph: String = "⬇",
     label: String,
-    tint: Color = Color.White,
+    tint: Color = IosColors.blue,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 6.dp),
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
+            IosIcon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
         } else {
-            Text("⬇", color = tint, fontSize = 20.sp)
+            IosText(glyph, color = tint, fontSize = 20.sp)
         }
-        Text(label, color = tint, fontSize = 12.sp)
+        IosText(label, color = tint, fontSize = 12.sp)
     }
 }
 
 /**
- * 静态图：Telephoto 子采样加载原图（或样本画质），
- * 缩略图（与网格同缓存键）+ sample 两层占位先显，原图就绪后撤掉占位。
+ * 静态图：默认 full 档（无 full 退 sample、再无退 original）；
+ * 点「查看原图」后当前页切 original，Telephoto 子采样。
+ * 占位用网格同图 sample（同缓存键），就绪后撤掉。
  */
 @Composable
 private fun StaticPage(
     post: Post,
-    qualitySample: Boolean,
     isCurrent: Boolean,
     isSettled: Boolean,
     onTap: () -> Unit,
@@ -427,21 +450,15 @@ private fun StaticPage(
         if (!isSettled) zoomableState.resetZoom(animationSpec = SnapSpec())
     }
 
-    val url = if (qualitySample) post.sampleUrl else post.originalUrl
+    val url = if (originalRequested) post.originalUrl else post.viewerUrl
+    LaunchedEffect(imageState.isImageDisplayed, originalRequested) {
+        if (originalRequested) onOriginalDisplayed(imageState.isImageDisplayed)
+    }
     Box(Modifier.fillMaxSize()) {
         if (!imageState.isImageDisplayed) {
             post.gridUrl?.let { thumb ->
                 AsyncImage(
                     model = thumb,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-            val placeholder = post.placeholderUrl
-            if (placeholder != null && placeholder != post.gridUrl) {
-                AsyncImage(
-                    model = placeholder,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -463,14 +480,12 @@ private fun StaticPage(
                 Modifier.fillMaxSize().clickable { onTap() },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("原图不可用（可能已删除或被封禁）", color = Color(0xFFBBBBBB), fontSize = 14.sp)
+                IosText("原图不可用（可能已删除或被封禁）", color = IosColors.secondaryLabel, fontSize = 14.sp)
             }
         }
         if (url != null && !imageState.isImageDisplayed) {
-            CircularProgressIndicator(
+            IosProgress(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(20.dp),
-                strokeWidth = 2.dp,
-                color = Color.White,
             )
         }
     }
@@ -487,7 +502,7 @@ private fun GifPage(
         if (isCurrent) onZoomedOutChange(true)
     }
     Box(Modifier.fillMaxSize().clickable { onTap() }) {
-        post.placeholderUrl?.let { placeholder ->
+        post.gridUrl?.let { placeholder ->
             AsyncImage(
                 model = placeholder,
                 contentDescription = null,
@@ -517,7 +532,7 @@ private fun UgoiraPage(
         if (isCurrent) onZoomedOutChange(true)
     }
     Box(Modifier.fillMaxSize().clickable { onTap() }) {
-        val image = post.placeholderUrl ?: post.gridUrl
+        val image = post.gridUrl
         if (image != null) {
             AsyncImage(
                 model = image,
@@ -532,7 +547,7 @@ private fun UgoiraPage(
                 .background(Color(0xCC000000))
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
-            Text("ugoira 动图（zip）暂不支持播放，显示静态样本", color = Color.White, fontSize = 13.sp)
+            IosText("ugoira 动图（zip）暂不支持播放，显示静态样本", color = Color.White, fontSize = 13.sp)
         }
     }
 }
@@ -601,7 +616,7 @@ private fun VideoPage(
     }
 
     Box(Modifier.fillMaxSize()) {
-        post.placeholderUrl?.let { poster ->
+        post.gridUrl?.let { poster ->
             AsyncImage(
                 model = poster,
                 contentDescription = null,
@@ -632,28 +647,24 @@ private fun VideoPage(
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Button(onClick = {
+                    IosButton(if (isPlaying) "暂停" else "播放", onClick = {
                         if (player.isPlaying) player.pause() else player.play()
-                    }) {
-                        Text(if (isPlaying) "暂停" else "播放")
-                    }
-                    Button(onClick = {
+                    })
+                    IosButton(if (muted) "取消静音" else "静音", onClick = {
                         muted = !muted
                         player.volume = if (muted) 0f else 1f
-                    }) {
-                        Text(if (muted) "取消静音" else "静音")
-                    }
+                    })
                 }
             }
         }
         error?.let { message ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(message, color = Color(0xFFFF8A80), fontSize = 14.sp)
+                IosText(message, color = IosColors.red, fontSize = 14.sp)
             }
         }
         if (post.originalUrl == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("视频不可用（可能已删除或被封禁）", color = Color(0xFFBBBBBB), fontSize = 14.sp)
+                IosText("视频不可用（可能已删除或被封禁）", color = IosColors.secondaryLabel, fontSize = 14.sp)
             }
         }
     }
@@ -674,7 +685,7 @@ private fun DetailContent(
             .padding(horizontal = 20.dp)
             .padding(bottom = 36.dp),
     ) {
-        Text("#${post.id}", style = MaterialTheme.typography.titleLarge)
+        IosText("#${post.id}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.size(8.dp))
         InfoRow("分数", post.score.toString())
         InfoRow("收藏数", post.favCount.toString())
@@ -696,7 +707,7 @@ private fun DetailContent(
         )
         for ((label, tags, color) in groups) {
             if (tags.isEmpty()) continue
-            Text(
+            IosText(
                 label,
                 color = color,
                 fontWeight = FontWeight.Bold,
@@ -710,11 +721,11 @@ private fun DetailContent(
                 for (tag in tags) {
                     Box(
                         Modifier.clip(RoundedCornerShape(50))
-                            .background(color.copy(alpha = 0.15f))
+                            .background(color.copy(alpha = 0.12f))
                             .clickable { onTagClick(tag) }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
-                        Text(tag, color = color, fontSize = 13.sp)
+                        IosText(tag, color = color, fontSize = 13.sp)
                     }
                 }
             }
@@ -722,13 +733,13 @@ private fun DetailContent(
 
         Spacer(Modifier.size(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { openUrl(context, post.pageUrl) }) { Text("原帖链接") }
+            IosTextButton("原帖链接", onClick = { openUrl(context, post.pageUrl) })
             val source = post.source
             if (source != null && source.startsWith("http")) {
-                TextButton(onClick = { openUrl(context, source) }) { Text("来源链接") }
+                IosTextButton("来源链接", onClick = { openUrl(context, source) })
             }
-            TextButton(onClick = onCopyLink) { Text("复制链接") }
-            TextButton(onClick = onShare) { Text("分享") }
+            IosTextButton("复制链接", onClick = onCopyLink)
+            IosTextButton("分享", onClick = onShare)
         }
         if (post.source != null && !post.source.startsWith("http")) {
             InfoRow("来源", post.source)
@@ -739,8 +750,8 @@ private fun DetailContent(
 @Composable
 private fun InfoRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-        Text(label, color = Color(0xFF9E9E9E), fontSize = 14.sp, modifier = Modifier.size(width = 84.dp, height = 20.dp))
-        Text(value, fontSize = 14.sp)
+        IosText(label, color = IosColors.secondaryLabel, fontSize = 14.sp, modifier = Modifier.size(width = 84.dp, height = 20.dp))
+        IosText(value, fontSize = 14.sp)
     }
 }
 

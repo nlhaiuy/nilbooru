@@ -60,7 +60,6 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation(libs.compose.animation)
-    implementation(libs.compose.material3)
     implementation(libs.compose.icons.core)
     implementation(libs.activity.compose)
     implementation(libs.core.ktx)

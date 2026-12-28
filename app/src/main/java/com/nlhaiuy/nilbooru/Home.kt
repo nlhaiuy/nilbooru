@@ -31,28 +31,13 @@ import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,7 +53,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -163,13 +147,16 @@ class FeedController(private val scope: CoroutineScope) {
     }
 }
 
+
 enum class HomeTab(val label: String) {
     LATEST("最新"),
     HOT("热门"),
     FAV("我的收藏"),
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
+private enum class BottomTab { GALLERY, SEARCH, SETTINGS }
+
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun HomeScreen(
     feed: FeedController,
@@ -192,7 +179,6 @@ fun HomeScreen(
     var rating by remember { mutableStateOf(RatingFilter.ALL) }
     val isSearch = feed.query.isSearch
 
-    // 可见范围上报（查看器关闭落点判定）+ 接近底部自动加载下一页
     LaunchedEffect(gridState) {
         snapshotFlow {
             val visible = gridState.layoutInfo.visibleItemsInfo
@@ -207,37 +193,40 @@ fun HomeScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Column(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
+        // iOS 大标题导航栏
         Row(
             Modifier.fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (isSearch) {
-                IconButton(onClick = onExitSearch) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "退出搜索")
+                IosIconButton(onClick = onExitSearch) {
+                    IosIcon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "退出搜索",
+                        tint = IosColors.blue,
+                    )
                 }
-                Text(
+                IosText(
                     feed.query.title,
-                    style = MaterialTheme.typography.titleMedium,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
             } else {
-                Text(
+                IosText(
                     "nilbooru",
-                    style = MaterialTheme.typography.titleLarge,
+                    fontSize = 32.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f).padding(start = 8.dp),
+                    modifier = Modifier.weight(1f),
                 )
             }
-            IconButton(onClick = { searchPanelOpen = !searchPanelOpen }) {
-                Icon(Icons.Filled.Search, contentDescription = "搜索")
-            }
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Filled.Settings, contentDescription = "设置")
+            IosIconButton(onClick = onOpenSettings) {
+                IosIcon(Icons.Filled.Settings, contentDescription = "设置", tint = IosColors.blue)
             }
         }
 
@@ -247,15 +236,13 @@ fun HomeScreen(
             } else {
                 listOf(HomeTab.LATEST, HomeTab.HOT)
             }
-            PrimaryTabRow(selectedTabIndex = tabs.indexOf(tab).coerceAtLeast(0)) {
-                for (item in tabs) {
-                    Tab(
-                        selected = tab == item,
-                        onClick = { onTabChange(item) },
-                        text = { Text(item.label) },
-                    )
-                }
-            }
+            IosSegmentedControl(
+                items = tabs,
+                selected = tab,
+                label = { it.label },
+                onSelect = onTabChange,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            )
         }
 
         AnimatedVisibility(visible = searchPanelOpen) {
@@ -272,15 +259,19 @@ fun HomeScreen(
         }
 
         Box(Modifier.weight(1f)) {
-            PullToRefreshBox(
-                isRefreshing = feed.loading && feed.posts.isNotEmpty(),
+            IosPullRefresh(
+                refreshing = feed.loading && feed.posts.isNotEmpty(),
+                canPull = {
+                    gridState.firstVisibleItemIndex == 0 &&
+                        gridState.firstVisibleItemScrollOffset == 0
+                },
                 onRefresh = { feed.refresh() },
                 modifier = Modifier.fillMaxSize(),
             ) {
                 when {
                     feed.posts.isEmpty() && feed.loading -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
+                            IosProgress()
                         }
                     }
                     feed.posts.isEmpty() && feed.error != null -> {
@@ -289,20 +280,16 @@ fun HomeScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
-                            Text("加载失败", style = MaterialTheme.typography.titleMedium)
+                            IosText("加载失败", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.size(8.dp))
-                            Text(
-                                feed.error ?: "",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 14.sp,
-                            )
+                            IosText(feed.error ?: "", color = IosColors.secondaryLabel, fontSize = 14.sp)
                             Spacer(Modifier.size(16.dp))
-                            Button(onClick = { feed.retry() }) { Text("重试") }
+                            IosButton("重试", onClick = { feed.retry() })
                         }
                     }
                     feed.posts.isEmpty() -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("没有结果", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            IosText("没有结果", color = IosColors.secondaryLabel)
                         }
                     }
                     else -> {
@@ -334,23 +321,20 @@ fun HomeScreen(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     when {
-                                        feed.loadingMore -> CircularProgressIndicator(
-                                            modifier = Modifier.size(24.dp),
-                                            strokeWidth = 2.dp,
-                                        )
+                                        feed.loadingMore -> IosProgress(Modifier.size(22.dp))
                                         feed.error != null -> Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                         ) {
-                                            Text(
+                                            IosText(
                                                 "加载更多失败：${feed.error}",
-                                                color = MaterialTheme.colorScheme.error,
+                                                color = IosColors.red,
                                                 fontSize = 13.sp,
                                             )
-                                            TextButton(onClick = { feed.retry() }) { Text("重试") }
+                                            IosTextButton("重试", onClick = { feed.retry() })
                                         }
-                                        feed.endReached -> Text(
+                                        feed.endReached -> IosText(
                                             "到底了",
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = IosColors.secondaryLabel,
                                             fontSize = 13.sp,
                                         )
                                     }
@@ -361,13 +345,28 @@ fun HomeScreen(
                 }
             }
         }
+
+        IosTabBar(
+            items = listOf(
+                IosTabItem(BottomTab.GALLERY, "图库", Icons.Filled.Home),
+                IosTabItem(BottomTab.SEARCH, "搜索", Icons.Filled.Search),
+                IosTabItem(BottomTab.SETTINGS, "设置", Icons.Filled.Settings),
+            ),
+            selected = if (searchPanelOpen) BottomTab.SEARCH else BottomTab.GALLERY,
+            onSelect = { item ->
+                when (item) {
+                    BottomTab.GALLERY -> searchPanelOpen = false
+                    BottomTab.SEARCH -> searchPanelOpen = !searchPanelOpen
+                    BottomTab.SETTINGS -> onOpenSettings()
+                }
+            },
+        )
     }
 }
 
 /**
- * 瀑布流卡片。共享转场按 compare-8：尺寸类 modifier 在 sharedElement 左边，
- * 共享的 clip 在右边；两端同一 ContentScale.Crop。
- * 极端宽高比钳制显示比例（形变时 Crop 衔接）。
+ * 瀑布流卡片（sample 档）。共享转场按 compare-8：尺寸类 modifier 在
+ * sharedElement 左边，共享的 clip 在右边；两端同一 ContentScale.Crop。
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -399,8 +398,8 @@ private fun PostCard(
         }
     }
     modifier = modifier
-        .clip(RoundedCornerShape(10.dp))
-        .background(MaterialTheme.colorScheme.surface)
+        .clip(RoundedCornerShape(12.dp))
+        .background(Color.White)
         .clickable(onClick = onClick)
 
     Box(modifier) {
@@ -414,13 +413,13 @@ private fun PostCard(
             )
         } else {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
+                IosText(
                     when {
                         post.isBanned -> "已封禁"
                         post.isDeleted -> "已删除"
                         else -> "无预览"
                     },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = IosColors.secondaryLabel,
                     fontSize = 13.sp,
                 )
             }
@@ -438,13 +437,13 @@ private fun PostCard(
                     .background(Color(0xAA000000))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
-                Text(badge, color = Color.White, fontSize = 11.sp)
+                IosText(badge, color = Color.White, fontSize = 11.sp)
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchPanel(
     tags: List<String>,
@@ -457,7 +456,6 @@ private fun SearchPanel(
     var suggestions by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
     var suggestError by remember { mutableStateOf<String?>(null) }
 
-    // 标签补全：300ms 防抖；输入变化会取消上一次请求
     LaunchedEffect(input) {
         val query = input.trim()
         if (query.isEmpty()) {
@@ -487,8 +485,10 @@ private fun SearchPanel(
 
     Column(
         Modifier.fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White)
+            .padding(12.dp),
     ) {
         if (tags.isNotEmpty()) {
             FlowRow(
@@ -497,34 +497,36 @@ private fun SearchPanel(
                 modifier = Modifier.padding(bottom = 8.dp),
             ) {
                 for (tag in tags) {
-                    InputChip(
-                        selected = true,
-                        onClick = { onTagsChange(tags - tag) },
-                        label = { Text(tag) },
-                        trailingIcon = {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = "删除标签 $tag",
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                    )
+                    Row(
+                        Modifier.clip(RoundedCornerShape(50))
+                            .background(IosColors.blue)
+                            .clickable { onTagsChange(tags - tag) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IosText(tag, color = Color.White, fontSize = 14.sp)
+                        Spacer(Modifier.size(4.dp))
+                        IosIcon(
+                            Icons.Filled.Close,
+                            contentDescription = "删除标签 $tag",
+                            modifier = Modifier.size(14.dp),
+                            tint = Color.White,
+                        )
+                    }
                 }
             }
         }
-        OutlinedTextField(
+        IosSearchField(
             value = input,
             onValueChange = { input = it },
-            placeholder = { Text("输入标签，如 hatsune_miku") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { execute() }),
+            placeholder = "输入标签，如 hatsune_miku",
+            onSearch = { execute() },
             modifier = Modifier.fillMaxWidth(),
         )
         suggestError?.let { message ->
-            Text(
+            IosText(
                 message,
-                color = MaterialTheme.colorScheme.error,
+                color = IosColors.red,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 6.dp),
             )
@@ -536,7 +538,8 @@ private fun SearchPanel(
                     .verticalScroll(rememberScrollState())
                     .padding(top = 4.dp),
             ) {
-                for (suggestion in suggestions) {
+                for ((index, suggestion) in suggestions.withIndex()) {
+                    if (index > 0) IosDivider(Modifier.padding(start = 20.dp))
                     Row(
                         Modifier.fillMaxWidth()
                             .clickable {
@@ -555,16 +558,16 @@ private fun SearchPanel(
                                 .background(tagCategoryColor(suggestion.category)),
                         )
                         Spacer(Modifier.size(10.dp))
-                        Text(
+                        IosText(
                             suggestion.value,
                             fontSize = 15.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
+                        IosText(
                             formatCount(suggestion.postCount),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = IosColors.secondaryLabel,
                             fontSize = 13.sp,
                         )
                     }
@@ -572,18 +575,18 @@ private fun SearchPanel(
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(top = 10.dp),
+            Modifier.fillMaxWidth().padding(top = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("分级", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            for (item in RatingFilter.entries) {
-                FilterChip(
-                    selected = rating == item,
-                    onClick = { onRatingChange(item) },
-                    label = { Text(item.label) },
-                )
-            }
+            IosText("分级", fontSize = 14.sp, color = IosColors.secondaryLabel)
+            Spacer(Modifier.size(10.dp))
+            IosSegmentedControl(
+                items = RatingFilter.entries,
+                selected = rating,
+                label = { it.label },
+                onSelect = onRatingChange,
+                modifier = Modifier.weight(1f),
+            )
         }
         Row(
             Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -591,12 +594,13 @@ private fun SearchPanel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (tags.isNotEmpty() || rating != RatingFilter.ALL) {
-                TextButton(onClick = {
+                IosTextButton("清空", onClick = {
                     onTagsChange(emptyList())
                     onRatingChange(RatingFilter.ALL)
-                }) { Text("清空") }
+                })
+                Spacer(Modifier.size(8.dp))
             }
-            Button(onClick = { execute() }) { Text("搜索") }
+            IosButton("搜索", onClick = { execute() })
         }
     }
 }
@@ -607,12 +611,11 @@ fun formatCount(count: Int): String = when {
     else -> count.toString()
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     loginName: String?,
-    qualitySample: Boolean,
-    onQualityChange: (Boolean) -> Unit,
+    autoUpdate: Boolean,
+    onAutoUpdateChange: (Boolean) -> Unit,
     onLogin: (String, String) -> Unit,
     onLogout: () -> Unit,
     updater: UpdateController,
@@ -628,7 +631,7 @@ fun SettingsScreen(
 
     Column(
         Modifier.fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(IosColors.groupedBackground)
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(bottom = 32.dp),
@@ -636,57 +639,44 @@ fun SettingsScreen(
         Row(
             Modifier.fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(start = 8.dp, end = 16.dp, top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            IosIconButton(onClick = onBack) {
+                IosIcon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                    tint = IosColors.blue,
+                )
             }
-            Text("设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            IosText("设置", fontSize = 32.sp, fontWeight = FontWeight.Bold)
         }
 
-        SettingsSection("Danbooru 账号")
-        Column(Modifier.padding(horizontal = 20.dp)) {
+        IosGroupedSection("Danbooru 账号") {
             if (loginName != null) {
-                Text("已登录：$loginName", fontSize = 15.sp)
-                Spacer(Modifier.size(10.dp))
-                Button(onClick = onLogout) { Text("退出登录") }
+                IosListRow("已登录", value = loginName)
+                IosDivider(Modifier.padding(start = 16.dp))
+                IosListRow("退出登录", titleColor = IosColors.red, onClick = onLogout)
             } else {
-                OutlinedTextField(
-                    value = usernameInput,
-                    onValueChange = { usernameInput = it },
-                    label = { Text("用户名") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.size(10.dp))
-                OutlinedTextField(
-                    value = apiKeyInput,
-                    onValueChange = { apiKeyInput = it },
-                    label = { Text("API key") },
-                    singleLine = true,
+                IosFormField("用户名", usernameInput, { usernameInput = it })
+                IosDivider(Modifier.padding(start = 16.dp))
+                IosFormField(
+                    "API key",
+                    apiKeyInput,
+                    { apiKeyInput = it },
                     visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    "在 danbooru.donmai.us 登录后于个人资料页生成 API key，填到这里。" +
-                        "只保存在本机应用私有存储，用于收藏与查看我的收藏。",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                )
-                loginError?.let { message ->
-                    Spacer(Modifier.size(8.dp))
-                    Text(message, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
-                }
-                Spacer(Modifier.size(12.dp))
-                Button(
+                IosDivider(Modifier.padding(start = 16.dp))
+                IosListRow(
+                    if (verifying) "验证中…" else "登录",
+                    titleColor = IosColors.blue,
                     onClick = {
+                        if (verifying) return@IosListRow
                         val name = usernameInput.trim()
                         val key = apiKeyInput.trim()
                         if (name.isEmpty() || key.isEmpty()) {
                             loginError = "用户名和 API key 都要填"
-                            return@Button
+                            return@IosListRow
                         }
                         verifying = true
                         loginError = null
@@ -705,39 +695,27 @@ fun SettingsScreen(
                             }
                         }
                     },
-                    enabled = !verifying,
-                ) {
-                    Text(if (verifying) "验证中…" else "登录")
-                }
+                )
             }
         }
-
-        SettingsSection("查看器画质")
-        Row(
-            Modifier.padding(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FilterChip(
-                selected = !qualitySample,
-                onClick = { onQualityChange(false) },
-                label = { Text("原图") },
-            )
-            FilterChip(
-                selected = qualitySample,
-                onClick = { onQualityChange(true) },
-                label = { Text("样本") },
-            )
-        }
-        Text(
-            "样本画质省流量；视频与 GIF 始终加载原文件。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        IosText(
+            "在 danbooru.donmai.us 登录后于个人资料页生成 API key，填到这里。" +
+                "只保存在本机应用私有存储，用于收藏与查看我的收藏。",
+            color = IosColors.secondaryLabel,
             fontSize = 13.sp,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
         )
+        loginError?.let { message ->
+            IosText(
+                message,
+                color = IosColors.red,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
+        }
 
-        SettingsSection("图片缓存")
-        Column(Modifier.padding(horizontal = 20.dp)) {
-            Button(onClick = {
+        IosGroupedSection("图片缓存") {
+            IosListRow("清除图片缓存", titleColor = IosColors.blue, onClick = {
                 scope.launch {
                     withContext(Dispatchers.IO) {
                         val loader = SingletonImageLoader.get(context)
@@ -746,42 +724,38 @@ fun SettingsScreen(
                     }
                     showMessage("图片缓存已清除")
                 }
-            }) { Text("清除图片缓存") }
+            })
         }
 
-        SettingsSection("更新")
-        Column(Modifier.padding(horizontal = 20.dp)) {
-            Text("当前版本 ${updater.versionName}（${updater.versionCode}）", fontSize = 15.sp)
-            Spacer(Modifier.size(6.dp))
-            Text(
-                updater.status,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
+        IosGroupedSection("更新") {
+            IosListRow("当前版本", value = "${updater.versionName} (${updater.versionCode})")
+            IosDivider(Modifier.padding(start = 16.dp))
+            IosListRow("启动时自动检查更新") {
+                IosSwitch(checked = autoUpdate, onCheckedChange = onAutoUpdateChange)
+            }
+            IosDivider(Modifier.padding(start = 16.dp))
+            IosListRow(
+                "检查更新",
+                titleColor = if (updater.busy) IosColors.tertiaryLabel else IosColors.blue,
+                onClick = { if (!updater.busy) updater.updateNow() },
             )
-            Spacer(Modifier.size(10.dp))
-            Button(
-                onClick = { updater.updateNow() },
-                enabled = !updater.busy,
-            ) { Text("检查更新") }
         }
-
-        SettingsSection("关于")
-        Text(
-            "nilbooru 是 danbooru.donmai.us 的第三方客户端，内容来自该站点。" +
-                "标签保持英文原文：Danbooru 没有中文标签接口。",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        IosText(
+            updater.status,
+            color = IosColors.secondaryLabel,
             fontSize = 13.sp,
-            modifier = Modifier.padding(horizontal = 20.dp),
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
         )
-    }
-}
 
-@Composable
-private fun SettingsSection(title: String) {
-    Text(
-        title,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 10.dp),
-    )
+        IosGroupedSection("关于") {
+            IosText(
+                "nilbooru 是 danbooru.donmai.us 的第三方客户端，内容来自该站点。" +
+                    "标签保持英文原文：Danbooru 没有中文标签接口。" +
+                    "瀑布流用 sample、查看器用 full、查看原图与下载用 original。",
+                color = IosColors.secondaryLabel,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(16.dp),
+            )
+        }
+    }
 }

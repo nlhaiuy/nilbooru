@@ -1,0 +1,594 @@
+package com.nlhaiuy.nilbooru
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.ColorFilter
+import kotlin.math.roundToInt
+
+/**
+ * iOS 风格组件层（自建，基于 Compose foundation）。
+ *
+ * 为什么不用 compose-cupertino 库：活跃 fork RobinPcrd/compose-cupertino 最新 3.3.1
+ * 以 Kotlin 2.2.10 / Compose Multiplatform 1.9.3 构建且传递依赖 material3，
+ * 本仓是 Kotlin 2.5.0 + compose-bom-alpha 2026.12.01，兼容性未经验证；
+ * 为用库降级工具链或把未验证二进制带进正式版都不划算。
+ * 这里按 iOS Human Interface 观感自建：系统分组背景、白色分组卡、
+ * iOS 蓝强调、分段控件、底部标签栏、搜索框、分组列表、开关、sheet。
+ * 命名用 Ios* 前缀，如实标注自建，不冒充库组件。
+ */
+object IosColors {
+    val groupedBackground = Color(0xFFF2F2F7)
+    val card = Color.White
+    val label = Color(0xFF000000)
+    val secondaryLabel = Color(0xFF6D6D72)
+    val tertiaryLabel = Color(0xFFAEAEB2)
+    val separator = Color(0xFFE5E5EA)
+    val blue = Color(0xFF007AFF)
+    val red = Color(0xFFFF3B30)
+    val green = Color(0xFF34C759)
+    val searchFieldBackground = Color(0xFFE9E9EB)
+    val segmentedTrack = Color(0xFFE9E9EB)
+    val chipBackground = Color(0xFFE9E9EB)
+    val translucentBar = Color(0xD9FFFFFF)
+}
+
+val LocalIosContentColor = compositionLocalOf { IosColors.label }
+
+@Composable
+fun IosTheme(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalIosContentColor provides IosColors.label) {
+        Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
+            content()
+        }
+    }
+}
+
+@Composable
+fun IosText(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = LocalIosContentColor.current,
+    fontSize: androidx.compose.ui.unit.TextUnit = 16.sp,
+    fontWeight: FontWeight = FontWeight.Normal,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+) {
+    androidx.compose.foundation.text.BasicText(
+        text = text,
+        modifier = modifier,
+        style = TextStyle(color = color, fontSize = fontSize, fontWeight = fontWeight),
+        maxLines = maxLines,
+        overflow = overflow,
+    )
+}
+
+@Composable
+fun IosIcon(
+    icon: ImageVector,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalIosContentColor.current,
+) {
+    Image(
+        imageVector = icon,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        colorFilter = ColorFilter.tint(tint),
+    )
+}
+
+@Composable
+fun IosIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+/** iOS 填充按钮：蓝色圆角矩形白字。 */
+@Composable
+fun IosButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (enabled) IosColors.blue else IosColors.tertiaryLabel)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        IosText(text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+fun IosTextButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    color: Color = IosColors.blue,
+) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        IosText(text, color = color, fontSize = 16.sp)
+    }
+}
+
+/** iOS 分段控件：浅灰轨道、选中白底小阴影块。 */
+@Composable
+fun <T> IosSegmentedControl(
+    items: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(IosColors.segmentedTrack)
+            .padding(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        for (item in items) {
+            val isSelected = item == selected
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (isSelected) Color.White else Color.Transparent)
+                    .clickable(role = Role.Tab) { onSelect(item) }
+                    .padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                IosText(
+                    label(item),
+                    color = IosColors.label,
+                    fontSize = 14.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+data class IosTabItem<T>(val value: T, val label: String, val icon: ImageVector)
+
+/** iOS 底部标签栏：半透明白底、顶部分隔线、选中蓝未选灰。 */
+@Composable
+fun <T> IosTabBar(
+    items: List<IosTabItem<T>>,
+    selected: T?,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier.fillMaxWidth().background(IosColors.translucentBar)) {
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(IosColors.separator))
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(top = 6.dp, bottom = 4.dp),
+        ) {
+            for (item in items) {
+                val isSelected = item.value == selected
+                val tint = if (isSelected) IosColors.blue else IosColors.secondaryLabel
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                        ) { onSelect(item.value) }
+                        .padding(vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    IosIcon(item.icon, item.label, Modifier.size(24.dp), tint = tint)
+                    IosText(item.label, color = tint, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+/** iOS 搜索框：圆角浅灰底、放大镜图标、占位文字。 */
+@Composable
+fun IosSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    onSearch: () -> Unit = {},
+) {
+    Row(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(IosColors.searchFieldBackground)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IosIcon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = IosColors.secondaryLabel)
+        Spacer(Modifier.size(6.dp))
+        Box(Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                IosText(placeholder, color = IosColors.secondaryLabel, fontSize = 16.sp, maxLines = 1)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(color = IosColors.label, fontSize = 16.sp),
+                cursorBrush = SolidColor(IosColors.blue),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+/** 设置页文本输入：白卡内一行，左侧标签、右侧输入。 */
+@Composable
+fun IosFormField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+) {
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IosText(label, fontSize = 16.sp, modifier = Modifier.size(width = 84.dp, height = 22.dp))
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(color = IosColors.label, fontSize = 16.sp),
+            cursorBrush = SolidColor(IosColors.blue),
+            visualTransformation = visualTransformation,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+fun IosDivider(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().height(0.5.dp).background(IosColors.separator))
+}
+
+/** iOS 分组列表卡：白色圆角卡 + 组标题（灰色小字）。 */
+@Composable
+fun IosGroupedSection(
+    title: String? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        if (title != null) {
+            IosText(
+                title,
+                color = IosColors.secondaryLabel,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp, top = 22.dp),
+            )
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(IosColors.card),
+        ) { content() }
+    }
+}
+
+@Composable
+fun IosListRow(
+    title: String,
+    modifier: Modifier = Modifier,
+    value: String? = null,
+    titleColor: Color = IosColors.label,
+    onClick: (() -> Unit)? = null,
+    trailing: @Composable (() -> Unit)? = null,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IosText(title, color = titleColor, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        if (value != null) {
+            IosText(value, color = IosColors.secondaryLabel, fontSize = 16.sp)
+        }
+        if (trailing != null) trailing()
+    }
+}
+
+/** iOS 开关：绿色轨道、白滑块。 */
+@Composable
+fun IosSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .size(width = 51.dp, height = 31.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (checked) IosColors.green else Color(0xFFE9E9EB))
+            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(2.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(Modifier.size(27.dp).clip(CircleShape).background(Color.White))
+    }
+}
+
+/** iOS 活动指示器：旋转弧线。 */
+@Composable
+fun IosProgress(modifier: Modifier = Modifier, color: Color = IosColors.secondaryLabel) {
+    val transition = rememberInfiniteTransition(label = "ios-progress")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "ios-progress-angle",
+    )
+    Canvas(modifier.size(24.dp)) {
+        drawArc(
+            color = color,
+            startAngle = angle,
+            sweepAngle = 270f,
+            useCenter = false,
+            style = Stroke(width = size.minDimension / 10f, cap = StrokeCap.Round),
+        )
+    }
+}
+
+/** iOS chip：浅灰胶囊，选中蓝底白字。 */
+@Composable
+fun IosChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) IosColors.blue else IosColors.chipBackground)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        IosText(
+            text,
+            color = if (selected) Color.White else IosColors.label,
+            fontSize = 14.sp,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * iOS sheet：底部圆角白卡 + 抓手 + 半透明遮罩，点遮罩或下滑关闭。
+ */
+@Composable
+fun IosSheet(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(200)),
+        exit = fadeOut(tween(200)),
+    ) {
+        var dragOffset by remember { mutableFloatStateOf(0f) }
+        Box(
+            Modifier.fillMaxSize()
+                .background(Color(0x66000000))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        ) {
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .heightIn(max = 640.dp)
+                    .offset { IntOffset(0, dragOffset.roundToInt().coerceAtLeast(0)) }
+                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                    .background(Color.White)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (dragOffset > 120f) onDismiss()
+                                dragOffset = 0f
+                            },
+                            onDragCancel = { dragOffset = 0f },
+                        ) { _, dragAmount ->
+                            dragOffset = (dragOffset + dragAmount).coerceAtLeast(0f)
+                        }
+                    }
+                    .navigationBarsPadding(),
+            ) {
+                Box(
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(width = 36.dp, height = 5.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0xFFD1D1D6)),
+                    )
+                }
+                content()
+            }
+        }
+    }
+}
+
+/** 底部 toast（替代 Material Snackbar）：深色胶囊。 */
+@Composable
+fun IosToast(message: String?, modifier: Modifier = Modifier) {
+    AnimatedVisibility(
+        visible = message != null,
+        enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 2 },
+        exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 },
+        modifier = modifier,
+    ) {
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xE62C2C2E))
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            IosText(message ?: "", color = Color.White, fontSize = 14.sp)
+        }
+    }
+}
+
+/**
+ * 下拉刷新（替代 Material PullToRefreshBox）：列表在顶部时下拉，
+ * 内容跟随下移、顶部显活动指示器，松手超过阈值触发刷新。
+ */
+@Composable
+fun IosPullRefresh(
+    refreshing: Boolean,
+    canPull: () -> Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    var pull by remember { mutableFloatStateOf(0f) }
+    val connection = remember(canPull, onRefresh) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.Drag) return Offset.Zero
+                if (available.y > 0 && canPull()) {
+                    pull = (pull + available.y * 0.5f).coerceAtMost(160f)
+                    return Offset(0f, available.y)
+                }
+                if (available.y < 0 && pull > 0f) {
+                    pull = (pull + available.y * 0.5f).coerceAtLeast(0f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+                if (pull > 72f) onRefresh()
+                pull = 0f
+                return androidx.compose.ui.unit.Velocity.Zero
+            }
+        }
+    }
+    Box(modifier.nestedScroll(connection)) {
+        Box(Modifier.fillMaxSize().graphicsLayer { translationY = pull }) {
+            content()
+        }
+        if (pull > 8f || refreshing) {
+            Box(
+                Modifier.align(Alignment.TopCenter)
+                    .padding(top = 10.dp)
+                    .alpha(if (refreshing) 1f else (pull / 72f).coerceIn(0f, 1f)),
+            ) {
+                IosProgress()
+            }
+        }
+    }
+}
