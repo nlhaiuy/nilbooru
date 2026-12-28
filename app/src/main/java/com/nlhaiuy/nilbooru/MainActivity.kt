@@ -58,8 +58,11 @@ class MainActivity : ComponentActivity() {
 private sealed interface Screen {
     data object Home : Screen
     data class Manual(val engine: Engine) : Screen
+    data class ManualShared(val engine: Engine) : Screen
     data object Bench : Screen
+    data object SharedBench : Screen
     data object Results : Screen
+    data object SharedResults : Screen
 }
 
 @Composable
@@ -67,6 +70,8 @@ private fun App(activity: Activity) {
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     var files by remember { mutableStateOf<List<File>?>(null) }
     var results by remember { mutableStateOf<List<BenchResult>>(emptyList()) }
+    var sharedResults by remember { mutableStateOf<List<SharedResult>>(emptyList()) }
+    var sharedSelfCheck by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         files = withContext(Dispatchers.IO) {
@@ -94,10 +99,14 @@ private fun App(activity: Activity) {
         }
         when (val s = screen) {
             Screen.Home -> HomeScreen(
-                hasResults = results.isNotEmpty(),
+                hasResults = results.isNotEmpty() || sharedResults.isNotEmpty(),
                 onBench = { screen = Screen.Bench },
+                onSharedBench = { screen = Screen.SharedBench },
                 onManual = { screen = Screen.Manual(it) },
-                onResults = { screen = Screen.Results },
+                onManualShared = { screen = Screen.ManualShared(it) },
+                onResults = {
+                    screen = if (sharedResults.isNotEmpty()) Screen.SharedResults else Screen.Results
+                },
             )
             is Screen.Manual -> ManualScreen(
                 engine = s.engine,
@@ -113,6 +122,27 @@ private fun App(activity: Activity) {
                 },
                 onCancel = { screen = Screen.Home },
             )
+            is Screen.ManualShared -> ManualSharedScreen(
+                engine = s.engine,
+                files = readyFiles,
+                onBack = { screen = Screen.Home },
+            )
+            Screen.SharedBench -> SharedBenchScreen(
+                activity = activity,
+                files = readyFiles,
+                onDone = { list, check ->
+                    sharedResults = list
+                    sharedSelfCheck = check
+                    screen = Screen.SharedResults
+                },
+                onCancel = { screen = Screen.Home },
+            )
+            Screen.SharedResults -> SharedResultsScreen(
+                activity = activity,
+                results = sharedResults,
+                selfCheck = sharedSelfCheck,
+                onBack = { screen = Screen.Home },
+            )
             Screen.Results -> ResultsScreen(
                 activity = activity,
                 results = results,
@@ -126,7 +156,9 @@ private fun App(activity: Activity) {
 private fun HomeScreen(
     hasResults: Boolean,
     onBench: () -> Unit,
+    onSharedBench: () -> Unit,
     onManual: (Engine) -> Unit,
+    onManualShared: (Engine) -> Unit,
     onResults: () -> Unit,
 ) {
     Column(
@@ -134,21 +166,33 @@ private fun HomeScreen(
     ) {
         Spacer(Modifier.height(32.dp))
         BasicText(
-            "图片查看器三引擎对比",
+            "图片查看器对比原型",
             style = TextStyle(color = Color.White, fontSize = 26.sp),
         )
         Spacer(Modifier.height(8.dp))
         BasicText(
-            "Telephoto 0.19.0 / ZoomImage 1.7.0 / Landscapist 2.13.2\n" +
-                "本地合成图（超大/长图/普通），同一套程序注入操作，3 轮取中位数。\n" +
-                "自动对比约 3-5 分钟，期间请保持应用在前台、不要碰屏幕。",
+            "Telephoto 0.19.0 / ZoomImage 1.7.0（Landscapist 已淘汰）\n" +
+                "本轮：网格缩略图→全屏共享元素转场自动对比（打开/放大关闭/翻页关闭/快速重开）。\n" +
+                "自动对比约 3 分钟，期间请保持应用在前台、不要碰屏幕。",
             style = TextStyle(color = Color(0xFFBBBBBB), fontSize = 15.sp, lineHeight = 22.sp),
         )
         Spacer(Modifier.height(28.dp))
-        BigButton("开始自动对比", Color(0xFF1565D8)) { onBench() }
+        BigButton("开始共享转场自动对比", Color(0xFF1565D8)) { onSharedBench() }
+        Spacer(Modifier.height(10.dp))
+        BigButton("开始上一轮引擎自动对比", Color(0xFF2A2A2A)) { onBench() }
         Spacer(Modifier.height(28.dp))
         BasicText(
-            "手动模式（判手感：捏合、平移、双击、翻页）",
+            "手动模式·共享转场（点缩略图打开，判转场手感）",
+            style = TextStyle(color = Color.White, fontSize = 16.sp),
+        )
+        Spacer(Modifier.height(12.dp))
+        for (engine in Engine.entries) {
+            BigButton("${engine.label} ${engine.version} 共享转场", Color(0xFF2A2A2A)) { onManualShared(engine) }
+            Spacer(Modifier.height(10.dp))
+        }
+        Spacer(Modifier.height(18.dp))
+        BasicText(
+            "手动模式·纯查看器（判手感：捏合、平移、双击、翻页）",
             style = TextStyle(color = Color.White, fontSize = 16.sp),
         )
         Spacer(Modifier.height(12.dp))
@@ -393,8 +437,8 @@ private fun ResultsScreen(activity: Activity, results: List<BenchResult>, onBack
         "nilbooru 查看器对比结果\n" +
             "设备: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
             "屏幕: ${decor.width}x${decor.height}px\n" +
-            "说明: 本地合成图; 第1轮清Coil内存缓存记为冷(Landscapist自有缓存未清); " +
-            "捏合为程序注入同一序列(220->440px两次); 各引擎默认参数(Landscapist显式开子采样,maxZoom=8)."
+            "说明: 本地合成图; 第1轮清Coil内存缓存记为冷; " +
+            "捏合为程序注入同一序列(220->440px两次); 各引擎默认参数."
     }
     val text = remember(results) { formatResults(results, header) }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -402,6 +446,48 @@ private fun ResultsScreen(activity: Activity, results: List<BenchResult>, onBack
         BigButton("复制全部结果（发回给 Muse）", Color(0xFF1565D8)) {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("nilbooru-compare", text))
+            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+        }
+        Spacer(Modifier.height(10.dp))
+        BigButton("返回首页", Color(0xFF2A2A2A)) { onBack() }
+        Spacer(Modifier.height(16.dp))
+        Box(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            BasicText(
+                text,
+                style = TextStyle(
+                    color = Color(0xFFDDDDDD),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    fontFamily = FontFamily.Monospace,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SharedResultsScreen(
+    activity: Activity,
+    results: List<SharedResult>,
+    selfCheck: String,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val decor = activity.window.decorView
+    val header = remember {
+        "nilbooru 共享元素转场对比结果\n" +
+            "设备: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
+            "屏幕: ${decor.width}x${decor.height}px\n" +
+            "说明: 网格缩略图->全屏, 官方SharedTransitionLayout+sharedBounds裸套引擎外层, 转场300ms tween, 两引擎同结构; " +
+            "路径=打开/放大2倍关闭/翻页后关闭/快速开-关-开, 程序注入, 每格3轮.\n" +
+            selfCheck
+    }
+    val text = remember(results) { formatSharedResults(results, header) }
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Spacer(Modifier.height(16.dp))
+        BigButton("复制全部结果（发回给 Muse）", Color(0xFF1565D8)) {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("nilbooru-shared-compare", text))
             Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
         }
         Spacer(Modifier.height(10.dp))

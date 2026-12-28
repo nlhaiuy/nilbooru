@@ -58,12 +58,11 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
+    implementation(libs.compose.animation)
     implementation(libs.activity.compose)
     implementation(libs.core.ktx)
     implementation(libs.coroutines.android)
     implementation(libs.coil.compose)
     implementation(libs.telephoto.coil3)
     implementation(libs.zoomimage.coil3)
-    implementation(libs.landscapist.coil3)
-    implementation(libs.landscapist.zoomable)
 }

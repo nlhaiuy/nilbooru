@@ -14,7 +14,7 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 
-fun nowMs(): Long = SystemClock.elapsedRealtime()
+fun nowMs(): Long = SystemClock.uptimeMillis() // 与 Choreographer frameTimeNanos 同钟，上轮全0即两钟混用
 
 /** Choreographer 帧时间采样，按时间段切分统计。 */
 class FrameSampler {
@@ -307,6 +307,158 @@ fun formatResults(results: List<BenchResult>, header: String): String {
                 "p95=${"%.1f".format(r.pinchFrames.p95Ms)}/${"%.1f".format(r.panFrames.p95Ms)}/${"%.1f".format(r.pagerFrames.p95Ms)} " +
                 "掉帧=${r.pinchFrames.jank + r.panFrames.jank + r.pagerFrames.jank} " +
                 "翻页=${if (r.pagerMoved) "成" else "败"} 内存峰=${"%.0f".format(r.peakPssMb)}MB",
+        )
+    }
+    return sb.toString()
+}
+
+// ---------- 共享转场逐帧画面采样 ----------
+
+data class ScreenStats(
+    val samples: Int,
+    val jumpFrames: Int,
+    val blankFrames: Int,
+    val maxDiff: Double,
+)
+
+/**
+ * 逐帧 PixelCopy 全屏降采样（180x400），算相邻帧平均绝对差。
+ * diff>25 记跳变帧（正常 300ms 形变逐帧变化远小于此，突变=闪/跳/内容替换）；
+ * 画面方差极低记空白/纯色帧。
+ */
+class ScreenSampler(private val activity: Activity) {
+    @Volatile var running = false
+        private set
+    private var prev: IntArray? = null
+    private var samples = 0
+    private var jumps = 0
+    private var blanks = 0
+    private var maxDiff = 0.0
+
+    suspend fun run() {
+        running = true
+        val decor = activity.window.decorView
+        val w = 180
+        val h = 400
+        while (running) {
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val ok = suspendCancellableCoroutine<Boolean> { cont ->
+                try {
+                    PixelCopy.request(
+                        activity.window,
+                        Rect(0, 0, decor.width, decor.height),
+                        bitmap,
+                        { r -> if (cont.isActive) cont.resume(r == PixelCopy.SUCCESS) },
+                        Handler(Looper.getMainLooper()),
+                    )
+                } catch (e: Exception) {
+                    if (cont.isActive) cont.resume(false)
+                }
+            }
+            if (ok) {
+                val px = IntArray(w * h)
+                bitmap.getPixels(px, 0, w, 0, 0, w, h)
+                var mean = 0.0
+                for (p in px) mean += ((p shr 16) and 0xFF) + ((p shr 8) and 0xFF) + (p and 0xFF)
+                mean /= px.size * 3
+                var variance = 0.0
+                for (p in px) {
+                    val g = (((p shr 16) and 0xFF) + ((p shr 8) and 0xFF) + (p and 0xFF)) / 3.0
+                    variance += (g - mean) * (g - mean)
+                }
+                variance /= px.size
+                if (variance < 4.0) blanks++
+                val previous = prev
+                if (previous != null && previous.size == px.size) {
+                    var diff = 0.0
+                    for (i in px.indices) {
+                        val a = px[i]
+                        val b = previous[i]
+                        diff += kotlin.math.abs(((a shr 16) and 0xFF) - ((b shr 16) and 0xFF)) +
+                            kotlin.math.abs(((a shr 8) and 0xFF) - ((b shr 8) and 0xFF)) +
+                            kotlin.math.abs((a and 0xFF) - (b and 0xFF))
+                    }
+                    diff /= px.size * 3
+                    if (diff > maxDiff) maxDiff = diff
+                    if (diff > 25.0) jumps++
+                }
+                prev = px
+                samples++
+            }
+            bitmap.recycle()
+            delay(8)
+        }
+    }
+
+    fun stop(): ScreenStats {
+        running = false
+        return ScreenStats(samples, jumps, blanks, maxDiff)
+    }
+}
+
+suspend fun injectTap(activity: Activity, x: Float, y: Float) {
+    val downTime = nowMs()
+    dispatch(activity, singleEvent(downTime, MotionEvent.ACTION_DOWN, x, y))
+    delay(60)
+    dispatch(activity, singleEvent(downTime, MotionEvent.ACTION_UP, x, y))
+}
+
+// ---------- 共享转场结果 ----------
+
+enum class SharedPath(val label: String) {
+    OPEN("打开"),
+    ZOOM_CLOSE("放大2倍关闭"),
+    PAGE_CLOSE("翻页后关闭"),
+    RAPID("快速开-关-开"),
+}
+
+data class SharedResult(
+    val engine: Engine,
+    val image: TestImage,
+    val path: SharedPath,
+    val round: Int,
+    val success: Boolean,
+    val frames: FrameStats,
+    val screen: ScreenStats,
+    val landingDevPx: Double,
+    val openSharpness: Double,
+)
+
+fun formatSharedResults(results: List<SharedResult>, header: String): String {
+    val sb = StringBuilder()
+    sb.appendLine(header)
+    sb.appendLine("指标说明: 帧p95/最差/掉帧(>20ms)=转场全程Choreographer帧间隔; 跳变帧=逐帧画面平均差>25的帧数;")
+    sb.appendLine("空白帧=画面近纯色的采样帧数; 落点偏差=关闭后源缩略图边界与关闭前边界最大边差(px,测网格落点稳定性;overlay绘制落点由跳变/空白帧反映);")
+    sb.appendLine("打开锐度=打开后中心区拉普拉斯方差(子采样变清晰后); 每格3轮中位数, 成功为成功轮数/3.")
+    sb.appendLine()
+    for (image in TEST_IMAGES.filter { it.asset != "long.jpg" }) {
+        sb.appendLine("== ${image.label} ==")
+        for (engine in Engine.entries) {
+            for (path in SharedPath.entries) {
+                val rows = results.filter { it.engine == engine && it.image == image && it.path == path }
+                if (rows.isEmpty()) continue
+                sb.appendLine(
+                    "${engine.label} ${engine.version} ${path.label}: 成功=${rows.count { it.success }}/${rows.size} | " +
+                        "帧p95=${"%.1f".format(medianDouble(rows.map { it.frames.p95Ms }))}ms " +
+                        "最差=${"%.0f".format(medianDouble(rows.map { it.frames.maxMs }))}ms " +
+                        "掉帧=${medianLong(rows.map { it.frames.jank.toLong() })} 采样帧=${medianLong(rows.map { it.frames.frames.toLong() })} | " +
+                        "跳变帧=${medianLong(rows.map { it.screen.jumpFrames.toLong() })} " +
+                        "空白帧=${medianLong(rows.map { it.screen.blankFrames.toLong() })} " +
+                        "最大帧差=${"%.1f".format(medianDouble(rows.map { it.screen.maxDiff }))} | " +
+                        "落点偏差=${"%.0f".format(medianDouble(rows.map { it.landingDevPx }))}px | " +
+                        "打开锐度=${"%.0f".format(medianDouble(rows.map { it.openSharpness }))}",
+                )
+            }
+        }
+        sb.appendLine()
+    }
+    sb.appendLine("原始轮次:")
+    for (r in results) {
+        sb.appendLine(
+            "${r.engine.label} ${r.image.label} ${r.path.label} 第${r.round}轮: " +
+                "${if (r.success) "成" else "败"} p95=${"%.1f".format(r.frames.p95Ms)} 最差=${"%.0f".format(r.frames.maxMs)} " +
+                "掉帧=${r.frames.jank} 跳变=${r.screen.jumpFrames} 空白=${r.screen.blankFrames} " +
+                "落点=${"%.0f".format(r.landingDevPx)}px 锐度=${"%.0f".format(r.openSharpness)}",
         )
     }
     return sb.toString()

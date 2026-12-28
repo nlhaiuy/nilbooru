@@ -48,26 +48,25 @@ jobs:
               | xargs -r stat -c '%s' | awk '{s+=$1} END {printf "%.0f", s/1024}'
           }
           {
-            echo "## nilbooru 查看器三引擎对比原型 0.1.${{ github.run_number }}"
+            echo "## nilbooru 共享元素转场对比原型 compare-2 (0.1.${{ github.run_number }})"
             echo
-            echo "Telephoto 0.19.0 / ZoomImage 1.7.0 / Landscapist 2.13.2，本地合成图自动注入操作测数据，手动模式判手感。"
+            echo "ZoomImage 1.7.0 vs Telephoto 0.19.0：网格缩略图到全屏共享元素转场（sharedBounds裸套）自动对比，手动模式判手感。Landscapist已淘汰。"
             echo
-            echo "用法：装 APK → 开始自动对比（约3-5分钟，勿碰屏幕）→ 复制全部结果发回。"
+            echo "用法：装 APK → 开始共享转场自动对比（约3分钟，勿碰屏幕）→ 复制全部结果发回。"
             echo
             echo "依赖体积近似（各 group 的 aar/jar 总和 KB，共享 Coil/Compose 不计）："
             echo "- Telephoto (me.saket.telephoto): $(size_of me.saket.telephoto) KB"
             echo "- ZoomImage (io.github.panpf.zoomimage): $(size_of io.github.panpf.zoomimage) KB"
-            echo "- Landscapist (com.github.skydoves): $(size_of com.github.skydoves) KB"
-            echo "- APK 总体积: $(stat -c '%s' dist/nilbooru-compare.apk | awk '{printf "%.1f", $1/1048576}') MB（含三张测试图）"
+                        echo "- APK 总体积: $(stat -c '%s' dist/nilbooru-compare.apk | awk '{printf "%.1f", $1/1048576}') MB（含三张测试图）"
           } > notes.md
           cat notes.md
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "compare-${{ github.run_number }}" dist/nilbooru-compare.apk \
+          gh release create "compare-2" dist/nilbooru-compare.apk \
             --target "$GITHUB_SHA" \
-            --title "查看器对比原型 0.1.${{ github.run_number }}" \
+            --title "共享转场对比原型 compare-2 (0.1.${{ github.run_number }})" \
             --notes-file notes.md
       - name: Report failure as issue
         if: failure()

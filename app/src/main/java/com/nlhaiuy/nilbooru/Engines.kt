@@ -6,19 +6,12 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import com.github.panpf.zoomimage.CoilZoomAsyncImage
-import com.skydoves.landscapist.ImageOptions
-import com.skydoves.landscapist.coil3.CoilImage
-import com.skydoves.landscapist.components.rememberImageComponent
-import com.skydoves.landscapist.zoomable.ZoomableConfig
-import com.skydoves.landscapist.zoomable.ZoomablePlugin
-import com.skydoves.landscapist.zoomable.rememberZoomableState
 import java.io.File
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 
 enum class Engine(val label: String, val version: String) {
     TELEPHOTO("Telephoto", "0.19.0"),
     ZOOMIMAGE("ZoomImage", "1.7.0"),
-    LANDSCAPIST("Landscapist", "2.13.2"),
 }
 
 data class TestImage(val asset: String, val label: String, val width: Int, val height: Int)
@@ -30,42 +23,31 @@ val TEST_IMAGES = listOf(
 )
 
 /**
- * 三家都用各自官方的 Coil3 接法、默认缩放参数（Landscapist 子采样默认关，
- * 按官方文档显式打开并把 maxZoom 提到 8 以便测到 4 倍，其余默认）。
- * 全部 ContentScale.Fit、本地 File 模型。
+ * 两家都用各自官方的 Coil3 接法、默认缩放参数，ContentScale.Fit、本地 File 模型。
+ * modifier 由调用方传入：共享转场版把 sharedBounds 挂在这里（引擎外层），
+ * 引擎内部不做任何特殊接法——这正是本轮要测的裸套官方修饰符形态。
  */
 @Composable
-fun EngineImage(engine: Engine, file: File, pageKey: Any) {
+fun EngineImage(
+    engine: Engine,
+    file: File,
+    pageKey: Any,
+    modifier: Modifier = Modifier.fillMaxSize(),
+) {
     key(engine, pageKey, file.absolutePath) {
         when (engine) {
             Engine.TELEPHOTO -> ZoomableAsyncImage(
                 model = file,
                 contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
+                modifier = modifier,
                 contentScale = ContentScale.Fit,
             )
             Engine.ZOOMIMAGE -> CoilZoomAsyncImage(
                 model = file,
                 contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
+                modifier = modifier,
                 contentScale = ContentScale.Fit,
             )
-            Engine.LANDSCAPIST -> {
-                val state = rememberZoomableState(
-                    config = ZoomableConfig(
-                        maxZoom = 8f,
-                        enableSubSampling = true,
-                    ),
-                )
-                CoilImage(
-                    imageModel = { file },
-                    modifier = Modifier.fillMaxSize(),
-                    imageOptions = ImageOptions(contentScale = ContentScale.Fit),
-                    component = rememberImageComponent {
-                        +ZoomablePlugin(state = state)
-                    },
-                )
-            }
         }
     }
 }
