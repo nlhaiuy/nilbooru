@@ -142,19 +142,42 @@ class UpdateController(
             }
             install(apk)
         } catch (e: Exception) {
-            status = if (manual || forceInstall) "检查更新失败：${e.message}" else "自动检查更新失败（可手动检查）"
+            status = "${if (manual || forceInstall) "检查" else "自动检查"}更新失败：${e.javaClass.simpleName} ${e.message}"
         } finally {
             busy = false
         }
     }
 
+    /**
+     * 首选 api.github.com（有 asset 大小可做完整性校验）；失败回退 github.com
+     * releases/latest 重定向解析 tag（api 域名国内常被墙/限流，github.com 相对可达），
+     * asset 直链按固定命名构造，大小未知（-1）时下载跳过大小校验、保留 tmp+rename。
+     * 两条都失败时把两个原因都带出来，不吞异常。
+     */
     private fun fetchLatest(): ReleaseInfo {
+        val apiError = try {
+            return fetchLatestViaApi()
+        } catch (e: Exception) {
+            e
+        }
+        return try {
+            fetchLatestViaRedirect()
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "API: ${apiError.javaClass.simpleName} ${apiError.message}; " +
+                    "重定向: ${e.javaClass.simpleName} ${e.message}",
+            )
+        }
+    }
+
+    private fun fetchLatestViaApi(): ReleaseInfo {
         val conn = URL("https://api.github.com/repos/nlhaiuy/nilbooru/releases/latest")
             .openConnection() as HttpURLConnection
         conn.setRequestProperty("Accept", "application/vnd.github+json")
         conn.setRequestProperty("User-Agent", "nilbooru-updater")
         conn.connectTimeout = 15_000
         conn.readTimeout = 15_000
+        if (conn.responseCode != 200) throw IllegalStateException("API HTTP ${conn.responseCode}")
         val body = conn.inputStream.bufferedReader().readText()
         val json = JSONObject(body)
         val tag = json.getString("tag_name")
@@ -173,6 +196,28 @@ class UpdateController(
             }
         }
         throw IllegalStateException("最新 Release 没有 APK")
+    }
+
+    private fun fetchLatestViaRedirect(): ReleaseInfo {
+        val conn = URL("https://github.com/nlhaiuy/nilbooru/releases/latest")
+            .openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = false
+        conn.setRequestProperty("User-Agent", "nilbooru-updater")
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 15_000
+        val code = conn.responseCode
+        val location = conn.getHeaderField("Location")
+            ?: throw IllegalStateException("重定向 HTTP $code 无 Location")
+        val tag = location.substringAfter("/releases/tag/", "")
+            .substringBefore('/').substringBefore('?')
+        val number = tag.removePrefix("compare-").toIntOrNull()
+            ?: throw IllegalStateException("无法解析版本标签 $tag（$location）")
+        return ReleaseInfo(
+            tag = tag,
+            number = number,
+            apkUrl = "https://github.com/nlhaiuy/nilbooru/releases/download/$tag/nilbooru-compare.apk",
+            apkSize = -1,
+        )
     }
 
     private suspend fun download(release: ReleaseInfo): File {
@@ -205,7 +250,8 @@ class UpdateController(
         if (release.apkSize > 0 && tmp.length() != release.apkSize) {
             throw IllegalStateException("下载不完整 ${tmp.length()}/${release.apkSize}")
         }
-        tmp.renameTo(out)
+        out.delete()
+        if (!tmp.renameTo(out)) throw IllegalStateException("下载文件落盘失败")
         return out
     }
 
