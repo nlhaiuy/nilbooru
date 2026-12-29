@@ -75,7 +75,9 @@ class UpdateController(
 
     private var latest: ReleaseInfo? = null
     private var downloaded: File? = null
-    private var started = false
+    private var listenerAdded = false
+    private var autoPending = false
+    private var autoInstallAttemptedVersion = -1
 
     init {
         val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
@@ -96,12 +98,17 @@ class UpdateController(
         }
     }
 
+    /** 冷启动与每次回到前台都调用，不节流；busy/autoPending 只防并发重复。 */
     fun autoCheck() {
-        if (started) return
-        started = true
-        Shizuku.addRequestPermissionResultListener(permissionListener)
+        if (busy || autoPending) return
+        autoPending = true
+        if (!listenerAdded) {
+            listenerAdded = true
+            Shizuku.addRequestPermissionResultListener(permissionListener)
+        }
         scope.launch {
             delay(800)
+            autoPending = false
             check(manual = false)
         }
     }
@@ -135,6 +142,11 @@ class UpdateController(
                 return
             }
             updateAvailable = true
+            // 同一版本自动安装只尝试一次：用户取消系统安装器后回前台不再反复弹
+            if (!manual && release.number == autoInstallAttemptedVersion) {
+                status = "发现新版 ${release.tag}，可在设置页手动更新"
+                return
+            }
             status = "发现新版 ${release.tag}，正在下载…"
             if (!manual) downloadProgress = if (release.apkSize > 0) 0f else -1f
             val apk = withContext(Dispatchers.IO) { download(release, showProgress = !manual) }
@@ -145,6 +157,7 @@ class UpdateController(
                 status = "新版 ${release.tag} 已下载，退出查看器后自动安装"
                 delay(1_000)
             }
+            if (!manual) autoInstallAttemptedVersion = release.number
             install(apk)
         } catch (e: Exception) {
             status = "${if (manual || forceInstall) "检查" else "自动检查"}更新失败：${e.javaClass.simpleName} ${e.message}"
