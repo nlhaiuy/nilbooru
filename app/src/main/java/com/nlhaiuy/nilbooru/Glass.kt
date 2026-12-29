@@ -217,7 +217,7 @@ fun LiquidTabs(
                     dragging = true
                     // 整条胶囊可拖（iOS tab bar 手感）：按下位置映射为选中块中心
                     val paddingPx = with(density) { 4.dp.toPx() }
-                    updateValue(
+                    snapValue(
                         ((offset.x - paddingPx) / tabWidth - 0.5f)
                             .fastCoerceIn(0f, (tabsCount - 1).toFloat()),
                     )
@@ -237,7 +237,7 @@ fun LiquidTabs(
                     }
                 },
                 onDrag = { _, dragAmount ->
-                    updateValue(
+                    snapValue(
                         (targetValue + dragAmount.x / tabWidth * if (isLtr) 1f else -1f)
                             .fastCoerceIn(0f, (tabsCount - 1).toFloat()),
                     )
@@ -585,7 +585,7 @@ fun LiquidToggle(
     LaunchedEffect(dampedDragAnimation) {
         snapshotFlow { fraction }
             .collectLatest { value ->
-                dampedDragAnimation.updateValue(value)
+                dampedDragAnimation.snapValue(value)
             }
     }
     LaunchedEffect(selected) {
@@ -781,6 +781,15 @@ class DampedDragAnimation(
         val targetValue = value.coerceIn(valueRange)
         animationScope.launch {
             launch { valueAnimation.animateTo(targetValue, valueAnimationSpec) { updateVelocity() } }
+        }
+    }
+
+    /** 拖动中直接定位跟手（弹簧追赶必然滞后）；松手落位仍走 animateToValue 弹簧。 */
+    fun snapValue(value: Float) {
+        val targetValue = value.coerceIn(valueRange)
+        animationScope.launch {
+            valueAnimation.snapTo(targetValue)
+            updateVelocity()
         }
     }
 
