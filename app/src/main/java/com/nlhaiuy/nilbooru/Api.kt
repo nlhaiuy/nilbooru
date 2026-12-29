@@ -198,7 +198,7 @@ data class SavedSearch(val id: Long, val query: String)
 data class Pool(val id: Long, val name: String, val postCount: Int)
 data class PostComment(val id: Long, val creatorName: String, val body: String, val score: Int, val createdAt: String)
 
-data class FavoriteGroup(val id: Long, val name: String, val postCount: Int)
+data class FavoriteGroup(val id: Long, val name: String, val postCount: Int, val postIds: List<Long> = emptyList())
 
 data class FeedQuery(val tagsQuery: String, val title: String, val isSearch: Boolean)
 
@@ -252,8 +252,12 @@ object DanbooruApi {
             }
             if (code !in 200..299) {
                 val serverMessage = runCatching {
-                    JSONObject(body).optString("message")
-                }.getOrNull()?.takeIf { it.isNotBlank() }
+                    val json = JSONObject(body)
+                    json.optString("message").takeIf { it.isNotBlank() }
+                        ?: json.optJSONArray("errors")?.let { arr ->
+                            (0 until arr.length()).joinToString("；") { arr.optString(it) }
+                        }?.takeIf { it.isNotBlank() }
+                }.getOrNull()
                 throw DanbooruException(serverMessage ?: "请求失败（HTTP $code）")
             }
             return body
@@ -394,10 +398,12 @@ object DanbooruApi {
         val array = org.json.JSONArray(body)
         return (0 until array.length()).map { i ->
             val json = array.getJSONObject(i)
+            val ids = json.optJSONArray("post_ids")
             FavoriteGroup(
                 id = json.optLong("id"),
                 name = json.optString("name"),
                 postCount = json.optInt("post_count"),
+                postIds = if (ids == null) emptyList() else (0 until ids.length()).map { ids.optLong(it) },
             )
         }
     }
@@ -436,6 +442,14 @@ object DanbooruApi {
         request(
             "PUT",
             "/favorite_groups/$groupId/add_post.json",
+            mapOf("post_id" to postId.toString(), "login" to login, "api_key" to apiKey),
+        )
+    }
+
+    fun removePostFromFavoriteGroup(groupId: Long, postId: Long, login: String, apiKey: String) {
+        request(
+            "PUT",
+            "/favorite_groups/$groupId/remove_post.json",
             mapOf("post_id" to postId.toString(), "login" to login, "api_key" to apiKey),
         )
     }

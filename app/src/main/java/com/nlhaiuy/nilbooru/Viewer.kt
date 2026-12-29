@@ -1540,6 +1540,7 @@ private fun FavoriteGroupSection(
         IosText("暂无分组，在下面新建", color = IosColors.secondaryLabel, fontSize = 14.sp)
     } else {
         for (group in groups) {
+            val joined = post.id in group.postIds
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1547,17 +1548,29 @@ private fun FavoriteGroupSection(
                 IosText(group.name, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
                 IosText("${group.postCount} 张", color = IosColors.secondaryLabel, fontSize = 13.sp)
                 Spacer(Modifier.size(8.dp))
-                IosTextButton("加入", onClick = {
+                IosTextButton(if (joined) "已加入 · 移出" else "加入", onClick = {
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
-                                DanbooruApi.addPostToFavoriteGroup(group.id, post.id, loginName, apiKey)
+                                if (joined) {
+                                    DanbooruApi.removePostFromFavoriteGroup(group.id, post.id, loginName, apiKey)
+                                } else {
+                                    DanbooruApi.addPostToFavoriteGroup(group.id, post.id, loginName, apiKey)
+                                }
                             }
-                            showMessage("已加入分组「${group.name}」")
+                            groups = groups.map {
+                                if (it.id == group.id) {
+                                    it.copy(
+                                        postIds = if (joined) it.postIds - post.id else it.postIds + post.id,
+                                        postCount = it.postCount + if (joined) -1 else 1,
+                                    )
+                                } else it
+                            }
+                            showMessage(if (joined) "已移出分组「${group.name}」" else "已加入分组「${group.name}」")
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            showMessage("加入失败：${e.message ?: e.javaClass.simpleName}")
+                            showMessage("操作失败：${e.message ?: e.javaClass.simpleName}")
                         }
                     }
                 })
@@ -1587,12 +1600,23 @@ private fun FavoriteGroupSection(
             if (name.isEmpty()) return@IosTextButton
             scope.launch {
                 try {
+                    val existing = groups.firstOrNull { it.name.equals(name, ignoreCase = true) }
                     val group = withContext(Dispatchers.IO) {
-                        val created = DanbooruApi.createFavoriteGroup(name, loginName, apiKey)
-                        DanbooruApi.addPostToFavoriteGroup(created.id, post.id, loginName, apiKey)
-                        created
+                        val target = existing ?: DanbooruApi.createFavoriteGroup(name, loginName, apiKey)
+                        if (post.id !in target.postIds) {
+                            DanbooruApi.addPostToFavoriteGroup(target.id, post.id, loginName, apiKey)
+                        }
+                        target
                     }
-                    groups = groups + group
+                    groups = if (existing == null) {
+                        groups + group.copy(postIds = listOf(post.id), postCount = 1)
+                    } else {
+                        groups.map {
+                            if (it.id == group.id && post.id !in it.postIds) {
+                                it.copy(postIds = it.postIds + post.id, postCount = it.postCount + 1)
+                            } else it
+                        }
+                    }
                     newName = ""
                     showMessage("已新建分组「$name」并加入")
                 } catch (e: CancellationException) {
