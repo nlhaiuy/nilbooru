@@ -30,6 +30,9 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.animation.core.spring
+import kotlin.math.roundToInt
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -87,7 +90,6 @@ import androidx.compose.ui.graphics.vector.PathData
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -1103,24 +1105,28 @@ private fun VideoScrubber(
 ) {
     val density = LocalDensity.current
     BoxWithConstraints(
-        modifier.height(28.dp).pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) {
-                    val down = awaitPointerEvent().changes.firstOrNull { it.pressed }
-                        ?: continue
-                    var current = (down.position.x / size.width).coerceIn(0f, 1f)
-                    onScrub(current)
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: break
-                        current = (change.position.x / size.width).coerceIn(0f, 1f)
-                        onScrub(current)
-                        if (!change.pressed) break
-                    }
-                    onScrubEnd(current)
+        modifier.height(28.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val f = (offset.x / size.width).coerceIn(0f, 1f)
+                    onScrub(f)
+                    onScrubEnd(f)
                 }
             }
-        },
+            .pointerInput(Unit) {
+                var current = fraction
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        current = (offset.x / size.width).coerceIn(0f, 1f)
+                        onScrub(current)
+                    },
+                    onDragEnd = { onScrubEnd(current) },
+                    onDragCancel = { onScrubEnd(current) },
+                ) { change, _ ->
+                    current = (change.position.x / size.width).coerceIn(0f, 1f)
+                    onScrub(current)
+                }
+            },
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
