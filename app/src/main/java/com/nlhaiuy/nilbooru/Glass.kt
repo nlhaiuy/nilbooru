@@ -529,6 +529,7 @@ fun LiquidToggle(
     val animationScope = rememberCoroutineScope()
     var didDrag by remember { mutableStateOf(false) }
     var fraction by remember { mutableStateOf(if (selected()) 1f else 0f) }
+    val haptics = rememberIosHaptics()
     val dampedDragAnimation = remember(animationScope) {
         DampedDragAnimation(
             animationScope = animationScope,
@@ -578,7 +579,6 @@ fun LiquidToggle(
             }
     }
 
-    val haptics = rememberIosHaptics()
     val trackBackdrop = rememberLayerBackdrop()
     val thumbBackdrop = rememberBackdrop(trackBackdrop) { drawBackdrop ->
         val progress = dampedDragAnimation.pressProgress
