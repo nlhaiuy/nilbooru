@@ -15,6 +15,7 @@ ksp = "2.3.16"
 telephoto = "0.19.0"
 shizuku = "13.1.5"
 backdrop = "2.0.2"
+glasmio = "0.1.7"
 kyant-shapes = "1.2.1"
 junit = "4.13.2"
 org-json = "20240303"
@@ -41,6 +42,9 @@ room3-compiler = { module = "androidx.room3:room3-compiler", version.ref = "room
 sqlite-framework = { module = "androidx.sqlite:sqlite-framework", version.ref = "sqlite" }
 sqlite-async = { module = "androidx.sqlite:sqlite-async", version.ref = "sqlite" }
 backdrop = { module = "io.github.kyant0:backdrop", version.ref = "backdrop" }
+glasmio-scaffold = { module = "io.github.neoruaa.glasmio:glasmio-scaffold", version.ref = "glasmio" }
+glasmio-preference = { module = "io.github.neoruaa.glasmio:glasmio-preference", version.ref = "glasmio" }
+glasmio-icons = { module = "io.github.neoruaa.glasmio:glasmio-icons", version.ref = "glasmio" }
 kyant-shapes = { module = "io.github.kyant0:shapes", version.ref = "kyant-shapes" }
 shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
 shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }

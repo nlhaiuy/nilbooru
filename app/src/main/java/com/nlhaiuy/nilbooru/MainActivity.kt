@@ -40,6 +40,19 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.text.input.TextFieldValue
+import io.github.neoruaa.glasmio.core.GlasmioTheme
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
+import io.github.neoruaa.glasmio.icons.SfSymbol
+import io.github.neoruaa.glasmio.ui.GlasmioNavigationBarWithTrailingItem
+import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
+import io.github.neoruaa.glasmio.ui.GlasmioSearchToken
+import io.github.neoruaa.glasmio.ui.GlasmioTabItem
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -50,8 +63,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            IosTheme {
-                AppRoot(this)
+            GlasmioTheme(isDark = isSystemInDarkTheme()) {
+                IosTheme {
+                    AppRoot(this)
+                }
             }
         }
     }
@@ -99,6 +114,7 @@ private fun AppRoot(activity: MainActivity) {
     var settingsOpen by remember { mutableStateOf(false) }
     var searchPanelOpen by remember { mutableStateOf(false) }
     var searchInput by remember { mutableStateOf("") }
+    var searchField by remember { mutableStateOf(TextFieldValue()) }
     var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var searchRating by remember { mutableStateOf(RatingFilter.ALL) }
 
@@ -239,6 +255,7 @@ private fun AppRoot(activity: MainActivity) {
         }
         if (finalTags.isEmpty() && searchRating == RatingFilter.ALL) return
         searchInput = ""
+        searchField = TextFieldValue()
         searchPanelOpen = false
         startSearch(finalTags, searchRating)
     }
@@ -285,6 +302,9 @@ private fun AppRoot(activity: MainActivity) {
 
     // 键盘高度只在根容器消费一次：页面与底栏一起让位，任何输入法都走同一机制
     Box(Modifier.fillMaxSize().imePadding().background(IosColors.groupedBackground)) {
+      GlasmioBackdropHost(
+        modifier = Modifier.fillMaxSize(),
+        sampledContent = {
         SharedTransitionLayout(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
             val sharedScope = this
             AnimatedContent(
@@ -321,7 +341,7 @@ private fun AppRoot(activity: MainActivity) {
                         searchPanelOpen = searchPanelOpen,
                         onSearchPanelOpenChange = { searchPanelOpen = it },
                         searchInput = searchInput,
-                        onSearchInputChange = { searchInput = it },
+                        onSearchInputChange = { searchInput = it; if (it.isEmpty()) searchField = TextFieldValue() },
                         searchTags = searchTags,
                         onSearchTagsChange = { searchTags = it },
                         searchRating = searchRating,
@@ -456,48 +476,89 @@ private fun AppRoot(activity: MainActivity) {
             )
         }
 
+        },
+        overlayContent = {
         val activeBackdrop = when {
             settingsOpen -> settingsBackdrop
             viewerOpen -> viewerBackdrop
             else -> homeBackdrop
         }
 
-        // 全 app 单实例底栏：切页选中块连续滑动（每页一个实例时切页无滑动反馈）
+        // Glasmio 底栏：图库/收藏/设置 + 分离搜索圆钮（融合接触面）
+        val navCompact = remember { mutableFloatStateOf(0f) }
         AnimatedVisibility(
-            visible = !viewerOpen,
+            visible = !viewerOpen && !searchPanelOpen,
             enter = fadeIn(tween(150)),
             exit = fadeOut(tween(100)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            GlassBottomBar(
-                selectedIndex = when {
-                    settingsOpen -> 2
-                    tab == HomeTab.FAV -> 1
-                    else -> 0
+            GlasmioNavigationBarWithTrailingItem(
+                items = listOf(
+                    GlasmioTabItem("gallery", "图库", SfSymbol.House),
+                    GlasmioTabItem("favorites", "收藏", SfSymbol.Heart),
+                    GlasmioTabItem("settings", "设置", SfSymbol.Gearshape),
+                ),
+                trailingItem = GlasmioTabItem("search", "搜索", SfSymbol.Search),
+                selectedKey = when {
+                    settingsOpen -> "settings"
+                    tab == HomeTab.FAV -> "favorites"
+                    else -> "gallery"
                 },
-                searchPanelOpen = searchPanelOpen && !settingsOpen,
-                backdrop = if (settingsOpen) settingsBackdrop else homeBackdrop,
-                onGallery = {
-                    settingsOpen = false
-                    searchPanelOpen = false
-                    if (tab == HomeTab.FAV) {
-                        tab = HomeTab.LATEST
-                        feed.load(queryForTab(HomeTab.LATEST, loginName))
-                        pendingGridScroll = 0
+                onSelected = { key ->
+                    when (key) {
+                        "gallery" -> {
+                            settingsOpen = false
+                            searchPanelOpen = false
+                            if (tab == HomeTab.FAV) {
+                                tab = HomeTab.LATEST
+                                feed.load(queryForTab(HomeTab.LATEST, loginName))
+                                pendingGridScroll = 0
+                            }
+                        }
+                        "favorites" -> openFavorites()
+                        "settings" -> settingsOpen = true
+                        "search" -> {
+                            settingsOpen = false
+                            searchPanelOpen = true
+                        }
                     }
-                    true
                 },
-                onFavorites = { openFavorites() },
-                onSettings = { settingsOpen = true; true },
-                onSearchOpen = {
-                    settingsOpen = false
-                    searchPanelOpen = true
-                },
-                onSearchClose = { searchPanelOpen = false },
-                searchInput = searchInput,
-                onSearchInputChange = { searchInput = it },
-                onSearchSubmit = { executeSearch() },
-                canSearch = searchInput.isNotBlank() || searchTags.isNotEmpty(),
+                onReselect = {},
+                onExpand = {},
+                compactProgress = navCompact,
+                detachTrailingItem = true,
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp)
+                    .windowInsetsPadding(WindowInsets.navigationBars),
+            )
+        }
+        // 搜索打开：GlasmioSearchBar 在页底，已选标签作 tokens
+        AnimatedVisibility(
+            visible = !viewerOpen && searchPanelOpen,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            GlasmioSearchBar(
+                query = searchField,
+                onQueryChange = { searchField = it; searchInput = it.text },
+                active = true,
+                onActiveChange = {},
+                onClose = { searchPanelOpen = false },
+                onSearch = { executeSearch() },
+                placeholder = "搜索标签",
+                closeContentDescription = "关闭搜索",
+                clearLabel = "清除",
+                tokens = if (searchTags.isEmpty()) null else ({
+                    for (tag in searchTags) {
+                        GlasmioSearchToken(tag, onRemove = { searchTags = searchTags - tag })
+                    }
+                }),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 8.dp)
+                    .windowInsetsPadding(WindowInsets.navigationBars),
             )
         }
         CompositionLocalProvider(LocalGlassBackdrop provides activeBackdrop) {
@@ -514,9 +575,10 @@ private fun AppRoot(activity: MainActivity) {
             IosToast(
                 message = toastMessage,
                 modifier = Modifier.align(Alignment.BottomCenter)
-                    // 底栏上方：底距 21 + 胶囊 62 + 间隔 12（iOS 26 标签栏实测规格）
                     .padding(bottom = 95.dp),
             )
         }
+        },
+      )
     }
 }

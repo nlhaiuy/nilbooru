@@ -23,7 +23,7 @@ android {
 
     defaultConfig {
         applicationId = "com.nlhaiuy.nilbooru"
-        minSdk = 26
+        minSdk = 31 // Glasmio 库要求 API 31+（折射 API 33+）
         targetSdk = 37
         versionCode = buildNumber
         versionName = "0.2.$buildNumber"
@@ -82,6 +82,9 @@ dependencies {
     implementation(libs.sqlite.framework)
     implementation(libs.sqlite.async)
     ksp(libs.room3.compiler)
+    implementation(libs.glasmio.scaffold)
+    implementation(libs.glasmio.preference)
+    implementation(libs.glasmio.icons)
     implementation(libs.backdrop)
     implementation(libs.kyant.shapes)
     implementation(libs.shizuku.api)
