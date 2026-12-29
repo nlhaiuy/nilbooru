@@ -6,7 +6,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathData
+import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
@@ -23,7 +23,7 @@ private fun sfIcon(name: String, block: ImageVector.Builder.() -> Unit): ImageVe
         viewportHeight = 24f,
     ).apply(block).build()
 
-private fun ImageVector.Builder.strokePath(data: PathData.() -> Unit) {
+private fun ImageVector.Builder.strokePath(data: PathBuilder.() -> Unit) {
     path(
         fill = null,
         stroke = SolidColor(Color.Black),
