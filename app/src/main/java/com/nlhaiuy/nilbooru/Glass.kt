@@ -186,6 +186,7 @@ fun LiquidTabs(
         modifier,
         contentAlignment = Alignment.CenterStart,
     ) {
+        // 手势挂整条胶囊而非选中块：未选中位置按下也能拖动选中块
         val density = LocalDensity.current
         val tabWidth = with(density) {
             (constraints.maxWidth.toFloat() - 8f.dp.toPx()) / tabsCount
@@ -212,7 +213,15 @@ fun LiquidTabs(
                 visibilityThreshold = 0.001f,
                 initialScale = 1f,
                 pressedScale = 78f / 56f,
-                onDragStarted = { dragging = true },
+                onDragStarted = { offset ->
+                    dragging = true
+                    // 整条胶囊可拖（iOS tab bar 手感）：按下位置映射为选中块中心
+                    val paddingPx = with(density) { 4.dp.toPx() }
+                    updateValue(
+                        ((offset.x - paddingPx) / tabWidth - 0.5f)
+                            .fastCoerceIn(0f, (tabsCount - 1).toFloat()),
+                    )
+                },
                 onDragStopped = {
                     dragging = false
                     val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
@@ -352,8 +361,6 @@ fun LiquidTabs(
                         if (isLtr) dampedDragAnimation.value * tabWidth + panelOffset
                         else size.width - (dampedDragAnimation.value + 1f) * tabWidth + panelOffset
                 }
-                .then(interactiveHighlight.gestureModifier)
-                .then(dampedDragAnimation.modifier)
                 .drawBackdrop(
                     backdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop),
                     shape = { Capsule() },
@@ -398,6 +405,14 @@ fun LiquidTabs(
                 )
                 .height(pillHeight)
                 .fillMaxWidth(1f / tabsCount),
+        )
+
+        // 整条胶囊手势层（透明，不消费点按）：任意位置按下拖动选中块跟手
+        Box(
+            Modifier
+                .matchParentSize()
+                .then(interactiveHighlight.gestureModifier)
+                .then(dampedDragAnimation.modifier),
         )
     }
 }
