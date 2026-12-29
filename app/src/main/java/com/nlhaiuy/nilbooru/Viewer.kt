@@ -288,28 +288,54 @@ fun ViewerScreen(
     CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
     Box(
         Modifier.fillMaxSize().background(IosColors.groupedBackground)
-            // 上滑显示详情：只观察不消费，缩放状态（pagerScrollEnabled=false）不触发
-            .pointerInput(pagerScrollEnabled) {
-                if (!pagerScrollEnabled) return@pointerInput
+            // 上滑详情/下滑关闭：先判方向，横向占优立刻放弃（归翻页），
+            // 纵向锁定后才消费事件；缩放状态不触发
+            .pointerInput(pagerScrollEnabled, detailOpen) {
+                if (!pagerScrollEnabled || detailOpen) return@pointerInput
                 awaitPointerEventScope {
                     while (true) {
                         val down = awaitPointerEvent(
                             androidx.compose.ui.input.pointer.PointerEventPass.Initial,
                         ).changes.firstOrNull { it.changedToDown() } ?: continue
                         val start = down.position
-                        var opened = false
+                        var locked = false
+                        var abandoned = false
+                        var fired = false
                         while (true) {
                             val event = awaitPointerEvent(
                                 androidx.compose.ui.input.pointer.PointerEventPass.Initial,
                             )
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            if (abandoned || fired) continue
                             val dy = change.position.y - start.y
                             val dx = change.position.x - start.x
-                            if (!opened && dy < -120f && kotlin.math.abs(dx) < 80f) {
-                                opened = true
-                                detailOpen = true
+                            if (!locked) {
+                                if (kotlin.math.abs(dx) > 24f &&
+                                    kotlin.math.abs(dx) >= kotlin.math.abs(dy)
+                                ) {
+                                    abandoned = true
+                                    continue
+                                }
+                                if (kotlin.math.abs(dy) > 24f &&
+                                    kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.5f
+                                ) {
+                                    locked = true
+                                }
                             }
-                            if (!change.pressed) break
+                            if (locked) {
+                                change.consume()
+                                when {
+                                    dy < -120f -> {
+                                        fired = true
+                                        detailOpen = true
+                                    }
+                                    dy > 160f -> {
+                                        fired = true
+                                        onClose()
+                                    }
+                                }
+                            }
                         }
                     }
                 }
