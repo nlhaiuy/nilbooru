@@ -25,6 +25,7 @@ import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -219,47 +220,84 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
                         "标签中文数据未下载"
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 status = "标签数据更新失败：${e.message ?: e.javaClass.simpleName}"
             } finally {
                 busy = false
-                if (downloadedAny || manual) {
-                    if (progress == null) progress = 1f
-                    delay(3_000)
+                try {
+                    if (downloadedAny || manual) {
+                        if (progress == null) progress = 1f
+                        delay(3_000)
+                    }
+                } finally {
+                    progress = null
                 }
-                progress = null
             }
         }
     }
 
-    /** 返回该分类是否有更新。ETag 未变 304 跳过；raw 失败走 HF 镜像。 */
-    private suspend fun updateCategory(name: String, onProgress: (Float) -> Unit): Boolean {
-        val etag = dao.meta("etag_$name")
-        try {
-            val conn = open("$RAW_BASE/$name.csv")
-            if (etag != null) conn.setRequestProperty("If-None-Match", etag)
-            when (conn.responseCode) {
-                304 -> return false
-                200 -> {
-                    val bytes = withContext(Dispatchers.IO) { readBytes(conn, onProgress) }
-                    val newEtag = conn.getHeaderField("ETag")
-                    replaceCategory(bytes)
-                    if (newEtag != null) dao.putMeta(MetaEntity("etag_$name", newEtag))
-                    refreshMeta()
-                    return true
+    /**
+     * 返回该分类是否有更新。ETag 未变 304 跳过；raw 失败走 HF 镜像。
+     *
+     * 整段在 IO：调用方的 scope 是主线程，`responseCode` 触发连接、读 body、
+     * CSV 解析（约 10 万行）与入库都不能留在主线程——compare-25 只把读 body
+     * 切了 IO，连接那步在主线程直接抛 NetworkOnMainThreadException。
+     * onProgress 写的是 Compose snapshot 状态，跨线程写安全。
+     */
+    private suspend fun updateCategory(name: String, onProgress: (Float) -> Unit): Boolean =
+        withContext(Dispatchers.IO) {
+            val etag = dao.meta("etag_$name")
+            val rawError = try {
+                val conn = open("$RAW_BASE/$name.csv")
+                try {
+                    if (etag != null) conn.setRequestProperty("If-None-Match", etag)
+                    when (val code = conn.responseCode) {
+                        304 -> return@withContext false
+                        200 -> {
+                            val bytes = readBytes(conn, onProgress)
+                            val newEtag = conn.getHeaderField("ETag")
+                            replaceCategory(bytes)
+                            if (newEtag != null) {
+                                dao.putMeta(MetaEntity("etag_$name", newEtag))
+                            }
+                            refreshMeta()
+                            return@withContext true
+                        }
+                        else -> throw IllegalStateException("GitHub HTTP $code")
+                    }
+                } finally {
+                    conn.disconnect()
                 }
-                else -> throw IllegalStateException("GitHub HTTP ${conn.responseCode}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e
             }
-        } catch (e: Exception) {
-            // raw 不可达时走官方 HF 镜像全量拉该分类
-            val conn = open("$HF_BASE/$name.csv")
-            if (conn.responseCode != 200) throw e
-            val bytes = withContext(Dispatchers.IO) { readBytes(conn, onProgress) }
-            replaceCategory(bytes)
-            refreshMeta()
-            return true
+            // raw 不可达时走官方 HF 镜像全量拉该分类；两边都失败时两个原因都报
+            try {
+                val conn = open("$HF_BASE/$name.csv")
+                try {
+                    val code = conn.responseCode
+                    if (code != 200) throw IllegalStateException("HF HTTP $code")
+                    val bytes = readBytes(conn, onProgress)
+                    replaceCategory(bytes)
+                    refreshMeta()
+                    true
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "GitHub raw 失败（${rawError.message ?: rawError.javaClass.simpleName}），" +
+                        "HF 镜像也失败（${e.message ?: e.javaClass.simpleName}）",
+                    e,
+                )
+            }
         }
-    }
 
     private fun open(url: String): HttpURLConnection =
         (URL(url).openConnection() as HttpURLConnection).apply {
