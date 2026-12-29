@@ -1,13 +1,23 @@
 package com.nlhaiuy.nilbooru
 
-import android.content.ContentValues
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.room3.Dao
+import androidx.room3.Database
+import androidx.room3.Entity
+import androidx.room3.Index
+import androidx.room3.Insert
+import androidx.room3.OnConflictStrategy
+import androidx.room3.PrimaryKey
+import androidx.room3.Query
+import androidx.room3.Room
+import androidx.room3.RoomDatabase
+import androidx.room3.immediateTransaction
+import androidx.room3.useWriterConnection
+import androidx.sqlite.driver.AndroidSQLiteDriver
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -23,7 +33,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * 标签中文数据（amenorira/danbooru-tags-data-zh，MITNC-1.0）：
- * 运行时下载全量 CSV（译名/别名/注释全保留）进本地 SQLite，
+ * 运行时下载全量 CSV（译名/别名/注释全保留）进 Room 3 本地库，
  * 回前台 ETag 条件检查、按分类增量更新；GitHub raw 为主、HuggingFace 镜像兜底。
  */
 data class TagInfo(
@@ -42,11 +52,105 @@ data class TagSearchHit(
     val count: Int,
 )
 
+@Entity(tableName = "tags", indices = [Index(value = ["category"])])
+data class TagEntity(
+    @PrimaryKey val tag: String,
+    val category: Int,
+    val zh: String,
+    val count: Int,
+    val notes: String,
+)
+
+@Entity(
+    tableName = "aliases",
+    primaryKeys = ["alias_norm", "tag"],
+    indices = [Index(value = ["alias_norm"])],
+)
+data class AliasEntity(
+    val alias_norm: String,
+    val alias: String,
+    val tag: String,
+)
+
+@Entity(tableName = "meta")
+data class MetaEntity(
+    @PrimaryKey val key: String,
+    val value: String,
+)
+
+data class TagSearchRow(
+    val tag: String,
+    val zh: String,
+    val category: Int,
+    val count: Int,
+    val rank: Int,
+)
+
+@Dao
+interface TagDao {
+    @Query("SELECT COUNT(*) FROM tags")
+    suspend fun count(): Int
+
+    @Query("SELECT value FROM meta WHERE key = :key")
+    suspend fun meta(key: String): String?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putMeta(meta: MetaEntity)
+
+    @Query("DELETE FROM aliases WHERE tag IN (SELECT tag FROM tags WHERE category = :category)")
+    suspend fun deleteAliasesOfCategory(category: Int)
+
+    @Query("DELETE FROM tags WHERE category = :category")
+    suspend fun deleteCategory(category: Int)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTags(tags: List<TagEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAliases(aliases: List<AliasEntity>)
+
+    @Query("SELECT * FROM tags WHERE tag IN (:tags)")
+    suspend fun lookup(tags: List<String>): List<TagEntity>
+
+    @Query("SELECT alias FROM aliases WHERE tag = :tag ORDER BY alias")
+    suspend fun aliasesOf(tag: String): List<String>
+
+    @Query(
+        """
+        SELECT t.tag AS tag, t.zh AS zh, t.category AS category, t.count AS count,
+          MIN(CASE WHEN a.alias_norm = :exact THEN 0
+                   WHEN a.alias_norm LIKE :prefix ESCAPE '\' THEN 1
+                   ELSE 2 END) AS rank
+        FROM aliases a JOIN tags t ON t.tag = a.tag
+        WHERE a.alias_norm LIKE :contains ESCAPE '\'
+        GROUP BY t.tag
+        ORDER BY rank, t.count DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun search(
+        exact: String,
+        prefix: String,
+        contains: String,
+        limit: Int,
+    ): List<TagSearchRow>
+}
+
+@Database(
+    entities = [TagEntity::class, AliasEntity::class, MetaEntity::class],
+    version = 1,
+    exportSchema = true,
+)
+abstract class TagDatabase : RoomDatabase() {
+    abstract fun tagDao(): TagDao
+}
+
 private val TAG_FILES = listOf("artist", "character", "copyright", "general", "meta")
 private const val RAW_BASE =
     "https://raw.githubusercontent.com/amenorira/danbooru-tags-data-zh/main/tags"
 private const val HF_BASE =
     "https://huggingface.co/datasets/ame-la/danbooru-tags-data-zh/resolve/main/tags"
+private const val DB_NAME = "tags-zh-room.db"
 
 /** 归一化：NFKC + 小写 + 下划线/空白统一，译名/别名/原名同一套匹配。 */
 fun normalizeTagKey(raw: String): String =
@@ -58,23 +162,15 @@ fun normalizeTagKey(raw: String): String =
 
 class TagDataController(context: Context, private val scope: CoroutineScope) {
     private val appContext = context.applicationContext
-    private val helper = object : SQLiteOpenHelper(appContext, "tags-zh.db", null, 1) {
-        override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL(
-                "CREATE TABLE tags(tag TEXT PRIMARY KEY, category INTEGER, zh TEXT, " +
-                    "count INTEGER, notes TEXT)",
-            )
-            db.execSQL("CREATE INDEX idx_tags_category ON tags(category)")
-            db.execSQL(
-                "CREATE TABLE aliases(alias_norm TEXT, alias TEXT, tag TEXT, " +
-                    "PRIMARY KEY(alias_norm, tag))",
-            )
-            db.execSQL("CREATE INDEX idx_aliases_norm ON aliases(alias_norm)")
-            db.execSQL("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
-        }
-
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
-    }
+    private val db: TagDatabase = Room.databaseBuilder(
+        appContext,
+        TagDatabase::class.java,
+        DB_NAME,
+    )
+        // Room 3 官方接法：显式给 SQLiteDriver，AndroidSQLiteDriver 走系统 SQLite。
+        .setDriver(AndroidSQLiteDriver())
+        .build()
+    private val dao: TagDao = db.tagDao()
 
     var status by mutableStateOf("尚未检查标签数据")
         private set
@@ -91,7 +187,9 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
         private set
 
     init {
-        scope.launch(Dispatchers.IO) { refreshMeta() }
+        // 旧原生 SQLite 库（compare-24 一版）数据可重下，直接清掉不留双份
+        appContext.deleteDatabase("tags-zh.db")
+        scope.launch { refreshMeta() }
     }
 
     fun checkAndUpdate(manual: Boolean = false) {
@@ -102,15 +200,13 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
             var downloadedAny = false
             try {
                 status = "正在检查标签中文数据…"
-                withContext(Dispatchers.IO) {
-                    for ((index, name) in TAG_FILES.withIndex()) {
-                        val result = updateCategory(name) { fraction ->
-                            progress = (index + fraction) / TAG_FILES.size
-                        }
-                        if (result) {
-                            changed = true
-                            downloadedAny = true
-                        }
+                for ((index, name) in TAG_FILES.withIndex()) {
+                    val result = updateCategory(name) { fraction ->
+                        progress = (index + fraction) / TAG_FILES.size
+                    }
+                    if (result) {
+                        changed = true
+                        downloadedAny = true
                     }
                 }
                 if (changed) {
@@ -137,19 +233,18 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
     }
 
     /** 返回该分类是否有更新。ETag 未变 304 跳过；raw 失败走 HF 镜像。 */
-    private fun updateCategory(name: String, onProgress: (Float) -> Unit): Boolean {
-        val db = helper.writableDatabase
-        val etag = meta(db, "etag_$name")
+    private suspend fun updateCategory(name: String, onProgress: (Float) -> Unit): Boolean {
+        val etag = dao.meta("etag_$name")
         try {
             val conn = open("$RAW_BASE/$name.csv")
             if (etag != null) conn.setRequestProperty("If-None-Match", etag)
             when (conn.responseCode) {
                 304 -> return false
                 200 -> {
-                    val bytes = readBytes(conn, onProgress)
+                    val bytes = withContext(Dispatchers.IO) { readBytes(conn, onProgress) }
                     val newEtag = conn.getHeaderField("ETag")
-                    replaceCategory(db, bytes)
-                    if (newEtag != null) putMeta(db, "etag_$name", newEtag)
+                    replaceCategory(bytes)
+                    if (newEtag != null) dao.putMeta(MetaEntity("etag_$name", newEtag))
                     refreshMeta()
                     return true
                 }
@@ -159,8 +254,8 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
             // raw 不可达时走官方 HF 镜像全量拉该分类
             val conn = open("$HF_BASE/$name.csv")
             if (conn.responseCode != 200) throw e
-            val bytes = readBytes(conn, onProgress)
-            replaceCategory(db, bytes)
+            val bytes = withContext(Dispatchers.IO) { readBytes(conn, onProgress) }
+            replaceCategory(bytes)
             refreshMeta()
             return true
         }
@@ -191,60 +286,50 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
         return out.toByteArray()
     }
 
-    private fun replaceCategory(db: SQLiteDatabase, csvBytes: ByteArray) {
+    private suspend fun replaceCategory(csvBytes: ByteArray) {
         val text = csvBytes.toString(Charsets.UTF_8).trimStart('﻿')
         val rows = parseCsv(text)
         require(rows.size > 1 && rows[0].firstOrNull() == "tag") { "标签数据格式异常" }
         val category = rows[1].getOrNull(1)?.toIntOrNull()
             ?: throw IllegalStateException("标签数据分类异常")
-        db.beginTransaction()
-        try {
-            db.execSQL(
-                "DELETE FROM aliases WHERE tag IN (SELECT tag FROM tags WHERE category = ?)",
-                arrayOf(category),
+        val tags = mutableListOf<TagEntity>()
+        val aliases = mutableListOf<AliasEntity>()
+        for (row in rows.drop(1)) {
+            if (row.size < 6) continue
+            val tag = row[0]
+            if (tag.isBlank()) continue
+            val zh = row[3]
+            tags.add(
+                TagEntity(
+                    tag = tag,
+                    category = row[1].toIntOrNull() ?: category,
+                    zh = zh,
+                    count = row[4].toIntOrNull() ?: 0,
+                    notes = row[5],
+                ),
             )
-            db.delete("tags", "category = ?", arrayOf(category.toString()))
-            val tagStmt = db.compileStatement(
-                "INSERT OR REPLACE INTO tags(tag, category, zh, count, notes) VALUES(?,?,?,?,?)",
-            )
-            val aliasStmt = db.compileStatement(
-                "INSERT OR IGNORE INTO aliases(alias_norm, alias, tag) VALUES(?,?,?)",
-            )
-            for (row in rows.drop(1)) {
-                if (row.size < 6) continue
-                val tag = row[0]
-                if (tag.isBlank()) continue
-                val aliases = row[2].split('|').map { it.trim() }.filter { it.isNotEmpty() }
-                val zh = row[3]
-                tagStmt.bindString(1, tag)
-                tagStmt.bindLong(2, row[1].toLongOrNull() ?: category.toLong())
-                tagStmt.bindString(3, zh)
-                tagStmt.bindLong(4, row[4].toLongOrNull() ?: 0L)
-                tagStmt.bindString(5, row[5])
-                tagStmt.executeInsert()
-                // 原名、译名、别名全部进索引，中文/英文/昵称都能搜
-                for (alias in (listOf(tag, zh) + aliases).distinct()) {
-                    val norm = normalizeTagKey(alias)
-                    if (norm.isEmpty()) continue
-                    aliasStmt.bindString(1, norm)
-                    aliasStmt.bindString(2, alias)
-                    aliasStmt.bindString(3, tag)
-                    aliasStmt.executeInsert()
-                }
+            // 原名、译名、别名全部进索引，中文/英文/昵称都能搜
+            val names = (listOf(tag, zh) +
+                row[2].split('|').map { it.trim() }.filter { it.isNotEmpty() }).distinct()
+            for (alias in names) {
+                val norm = normalizeTagKey(alias)
+                if (norm.isNotEmpty()) aliases.add(AliasEntity(norm, alias, tag))
             }
-            putMeta(db, "updated_at", System.currentTimeMillis().toString())
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+        }
+        db.useWriterConnection { connection ->
+            connection.immediateTransaction {
+                dao.deleteAliasesOfCategory(category)
+                dao.deleteCategory(category)
+                tags.chunked(500).forEach { dao.insertTags(it) }
+                aliases.chunked(500).forEach { dao.insertAliases(it) }
+                dao.putMeta(MetaEntity("updated_at", System.currentTimeMillis().toString()))
+            }
         }
     }
 
-    private fun refreshMeta() {
-        val db = helper.readableDatabase
-        db.rawQuery("SELECT COUNT(*) FROM tags", null).use { cursor ->
-            if (cursor.moveToFirst()) entryCount = cursor.getInt(0)
-        }
-        val updatedAt = meta(db, "updated_at")?.toLongOrNull()
+    private suspend fun refreshMeta() {
+        entryCount = dao.count()
+        val updatedAt = dao.meta("updated_at")?.toLongOrNull()
         updatedAtText = if (updatedAt == null) {
             "未下载"
         } else {
@@ -253,101 +338,40 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
     }
 
     fun databaseSizeText(): String {
-        val file: File = appContext.getDatabasePath("tags-zh.db")
+        val file: File = appContext.getDatabasePath(DB_NAME)
         return if (file.exists()) formatBytes(file.length()) else "0 B"
     }
 
     /** 批量查译名（详情页用）。 */
-    fun lookup(tags: List<String>): Map<String, TagInfo> {
+    suspend fun lookup(tags: List<String>): Map<String, TagInfo> {
         if (tags.isEmpty()) return emptyMap()
-        val db = helper.readableDatabase
-        val placeholders = tags.joinToString(",") { "?" }
-        val result = mutableMapOf<String, TagInfo>()
-        db.rawQuery(
-            "SELECT tag, category, zh, count, notes FROM tags WHERE tag IN ($placeholders)",
-            tags.toTypedArray(),
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                result[cursor.getString(0)] = TagInfo(
-                    tag = cursor.getString(0),
-                    category = cursor.getInt(1),
-                    zh = cursor.getString(2) ?: "",
-                    count = cursor.getInt(3),
-                    notes = cursor.getString(4) ?: "",
-                    aliases = emptyList(),
-                )
-            }
+        return dao.lookup(tags).associate { entity ->
+            entity.tag to TagInfo(
+                tag = entity.tag,
+                category = entity.category,
+                zh = entity.zh,
+                count = entity.count,
+                notes = entity.notes,
+                aliases = emptyList(),
+            )
         }
-        return result
     }
 
     /** 单标签完整信息（含别名，信息页用）。 */
-    fun info(tag: String): TagInfo? {
+    suspend fun info(tag: String): TagInfo? {
         val base = lookup(listOf(tag))[tag] ?: return null
-        val db = helper.readableDatabase
-        val aliases = mutableListOf<String>()
-        db.rawQuery(
-            "SELECT alias FROM aliases WHERE tag = ? ORDER BY alias",
-            arrayOf(tag),
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                val alias = cursor.getString(0)
-                if (alias != tag && alias != base.zh) aliases.add(alias)
-            }
-        }
+        val aliases = dao.aliasesOf(tag).filter { it != tag && it != base.zh }
         return base.copy(aliases = aliases)
     }
 
     /** 中文/别名/原名本地搜索：精确 > 前缀 > 包含，同级按图数。 */
-    fun search(query: String, limit: Int = 20): List<TagSearchHit> {
+    suspend fun search(query: String, limit: Int = 20): List<TagSearchHit> {
         val q = normalizeTagKey(query)
         if (q.isEmpty()) return emptyList()
         val escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        val db = helper.readableDatabase
-        val result = mutableListOf<TagSearchHit>()
-        db.rawQuery(
-            """
-            SELECT t.tag, t.zh, t.category, t.count,
-              MIN(CASE WHEN a.alias_norm = ? THEN 0
-                       WHEN a.alias_norm LIKE ? ESCAPE '\' THEN 1
-                       ELSE 2 END) AS rank
-            FROM aliases a JOIN tags t ON t.tag = a.tag
-            WHERE a.alias_norm LIKE ? ESCAPE '\'
-            GROUP BY t.tag
-            ORDER BY rank, t.count DESC
-            LIMIT ?
-            """.trimIndent(),
-            arrayOf(q, "$escaped%", "%$escaped%", limit.toString()),
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                result.add(
-                    TagSearchHit(
-                        tag = cursor.getString(0),
-                        zh = cursor.getString(1) ?: "",
-                        category = cursor.getInt(2),
-                        count = cursor.getInt(3),
-                    ),
-                )
-            }
+        return dao.search(q, "$escaped%", "%$escaped%", limit).map { row ->
+            TagSearchHit(tag = row.tag, zh = row.zh, category = row.category, count = row.count)
         }
-        return result
-    }
-
-    private fun meta(db: SQLiteDatabase, key: String): String? =
-        db.rawQuery("SELECT value FROM meta WHERE key = ?", arrayOf(key)).use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
-        }
-
-    private fun putMeta(db: SQLiteDatabase, key: String, value: String) {
-        db.insertWithOnConflict(
-            "meta",
-            null,
-            ContentValues().apply {
-                put("key", key)
-                put("value", value)
-            },
-            SQLiteDatabase.CONFLICT_REPLACE,
-        )
     }
 }
 

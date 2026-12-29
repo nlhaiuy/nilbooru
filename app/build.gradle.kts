@@ -1,6 +1,12 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.room3)
+}
+
+room3 {
+    schemaDirectory("$projectDir/schemas")
 }
 
 val buildNumber = System.getenv("BUILD_NUMBER")?.toIntOrNull() ?: 1
@@ -71,6 +77,10 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui.compose)
     implementation(libs.telephoto.coil3)
+    implementation(libs.room3.runtime)
+    implementation(libs.sqlite.framework)
+    implementation(libs.sqlite.async)
+    ksp(libs.room3.compiler)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     testImplementation(libs.junit)
