@@ -446,7 +446,6 @@ fun HomeScreen(
                     GlassSurface(
                         modifier = Modifier.weight(1f).height(44.dp),
                         backdrop = emptyBackdrop(),
-                        backdrop = emptyBackdrop(),
                         shape = RoundedCornerShape(50),
                     ) {
                         Box(
