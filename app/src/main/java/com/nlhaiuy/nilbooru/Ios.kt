@@ -7,6 +7,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -112,6 +113,8 @@ object IosColors {
     var glassSurface by mutableStateOf(Color(0xFFFAFAFA).copy(alpha = 0.4f)); private set
     var glassPanel by mutableStateOf(Color.White.copy(alpha = 0.62f)); private set
     var solidPanel by mutableStateOf(Color.White.copy(alpha = 0.92f)); private set
+    // 内容型 sheet 材质：接近不透明，边缘保留折射（iOS 26）
+    var sheetPanel by mutableStateOf(Color.White.copy(alpha = 0.85f)); private set
 
     fun apply(darkMode: Boolean) {
         dark = darkMode
@@ -131,6 +134,7 @@ object IosColors {
             glassSurface = Color(0xFF1C1C1E).copy(alpha = 0.45f)
             glassPanel = Color(0xFF2C2C2E).copy(alpha = 0.62f)
             solidPanel = Color(0xFF2C2C2E).copy(alpha = 0.94f)
+            sheetPanel = Color(0xFF2C2C2E).copy(alpha = 0.85f)
         } else {
             groupedBackground = Color(0xFFF2F2F7)
             card = Color.White
@@ -147,6 +151,7 @@ object IosColors {
             glassSurface = Color(0xFFFAFAFA).copy(alpha = 0.4f)
             glassPanel = Color.White.copy(alpha = 0.62f)
             solidPanel = Color.White.copy(alpha = 0.92f)
+            sheetPanel = Color.White.copy(alpha = 0.85f)
         }
     }
 }
@@ -621,8 +626,9 @@ fun IosSheet(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(200)),
-        exit = fadeOut(tween(200)),
+        enter = slideInVertically(spring(dampingRatio = 0.9f, stiffness = 300f)) { it } +
+            fadeIn(tween(150)),
+        exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(180)),
     ) {
         var dragOffset by remember { mutableFloatStateOf(0f) }
         // 两档位：半屏 0.62 / 全屏 0.92，上滑展开、下滑收起或关闭
@@ -655,7 +661,7 @@ fun IosSheet(
                             Modifier.glassPanel(
                                 backdrop,
                                 cornerRadius = 34.dp,
-                                surfaceColor = IosColors.glassPanel,
+                                surfaceColor = IosColors.sheetPanel,
                             )
                         } else {
                             Modifier
@@ -667,31 +673,33 @@ fun IosSheet(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {},
-                    )
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onDragEnd = {
-                                when {
-                                    dragOffset < -80f -> expanded = true
-                                    dragOffset > 160f && !expanded -> onDismiss()
-                                    dragOffset > 80f -> expanded = false
-                                }
-                                dragOffset = 0f
-                            },
-                            onDragCancel = { dragOffset = 0f },
-                        ) { _, dragAmount ->
-                            dragOffset = (dragOffset + dragAmount).coerceIn(-240f, 480f)
-                        }
-                    },
+                    ),
             ) {
+                // 拖拽只在顶部条区域，内容区滚动不抢手势（iOS sheet）
                 Box(
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    Modifier.fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    when {
+                                        dragOffset < -80f -> expanded = true
+                                        dragOffset > 160f && !expanded -> onDismiss()
+                                        dragOffset > 80f -> expanded = false
+                                    }
+                                    dragOffset = 0f
+                                },
+                                onDragCancel = { dragOffset = 0f },
+                            ) { _, dragAmount ->
+                                dragOffset = (dragOffset + dragAmount).coerceIn(-240f, 480f)
+                            }
+                        }
+                        .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
                         Modifier.size(width = 36.dp, height = 5.dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(Color(0xFFD1D1D6)),
+                            .background(IosColors.separator),
                     )
                 }
                 content()
