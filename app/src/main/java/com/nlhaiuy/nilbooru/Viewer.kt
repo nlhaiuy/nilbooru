@@ -1,5 +1,6 @@
 package com.nlhaiuy.nilbooru
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -8,6 +9,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
@@ -64,14 +66,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.PlayerView
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.compose.PlayerSurface
+import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -588,9 +591,11 @@ private fun UgoiraPage(
 }
 
 /**
- * 视频：Media3 ExoPlayer + PlayerView 官方接法。
+ * 视频：Media3 ExoPlayer + 官方 Compose PlayerSurface（TextureView）。
  * 只给当前页建播放器，静音起播、循环、点按暂停/继续，离页释放。
+ * 海报兜底首帧并承担打开转场，返回时视频本身缩回缩略图。
  */
+@OptIn(UnstableApi::class)
 @Composable
 private fun VideoPage(
     post: Post,
@@ -602,6 +607,7 @@ private fun VideoPage(
     var error by remember(post.id) { mutableStateOf<String?>(null) }
     var isPlaying by remember(post.id) { mutableStateOf(false) }
     var muted by remember(post.id) { mutableStateOf(true) }
+    var firstFrameRendered by remember(post.id, isCurrent) { mutableStateOf(false) }
 
     LaunchedEffect(isCurrent) {
         if (isCurrent) onZoomedOutChange(true)
@@ -638,6 +644,10 @@ private fun VideoPage(
                     isPlaying = playing
                 }
 
+                override fun onRenderedFirstFrame() {
+                    firstFrameRendered = true
+                }
+
                 override fun onPlayerError(e: PlaybackException) {
                     error = "视频播放失败：${e.errorCodeName}"
                 }
@@ -650,28 +660,44 @@ private fun VideoPage(
         }
     }
 
+    DisposableEffect(player) {
+        val window = (context as? Activity)?.window
+        if (player != null) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+
     Box(Modifier.fillMaxSize()) {
-        post.gridUrl?.let { poster ->
-            AsyncImage(
-                model = poster,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+        if (player != null) {
+            // TextureView 走正常绘制管线，共享转场形变/裁剪/透明度都作用得到，
+            // 返回时正在播的视频缩回缩略图；SurfaceView 是独立硬件层，做不到。
+            PlayerSurface(
+                player = player,
                 modifier = Modifier.fillMaxSize(),
+                surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
             )
         }
+        // 海报盖在上层兜底首帧：网格同缓存键、无交叉淡化，转场飞行不断；
+        // 首帧渲染后淡出。播放器飞行期间已在预加载。
+        AnimatedVisibility(
+            visible = !firstFrameRendered,
+            exit = fadeOut(tween(150)),
+        ) {
+            post.gridUrl?.let { poster ->
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(poster)
+                        .memoryCacheKey("post-${post.id}-viewer-placeholder")
+                        .placeholderMemoryCacheKey("post-${post.id}-grid")
+                        .crossfade(false)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
         if (player != null) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        keepScreenOn = true
-                        this.player = player
-                    }
-                },
-                update = { it.player = player },
-                modifier = Modifier.fillMaxSize(),
-            )
-            // 点按层：暂停/继续（PlayerView 自身会吃触摸，盖一层透明点按区）
+            // 点按层：暂停/继续
             Box(
                 Modifier.fillMaxSize().clickable {
                     if (player.isPlaying) player.pause() else player.play()

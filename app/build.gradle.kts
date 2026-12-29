@@ -69,7 +69,7 @@ dependencies {
     implementation(libs.coil.gif)
     implementation(libs.okhttp)
     implementation(libs.media3.exoplayer)
-    implementation(libs.media3.ui)
+    implementation(libs.media3.ui.compose)
     implementation(libs.telephoto.coil3)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
