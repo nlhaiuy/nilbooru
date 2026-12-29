@@ -604,7 +604,7 @@ private val ExpandIcon: ImageVector = ImageVector.Builder(
         moveTo(15f, 20f); horizontalLineTo(20f); verticalLineTo(15f)
         moveTo(20f, 20f); lineTo(14f, 14f)
     },
-    pathFill = null, pathStroke = SolidColor(Color.Black),
+    fill = null, stroke = SolidColor(Color.Black),
     strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
 ).build()
 
@@ -617,7 +617,7 @@ private val DownloadIcon: ImageVector = ImageVector.Builder(
         moveTo(7f, 10f); lineTo(12f, 15f); lineTo(17f, 10f)
         moveTo(5f, 17f); verticalLineTo(20f); horizontalLineTo(19f); verticalLineTo(17f)
     },
-    pathFill = null, pathStroke = SolidColor(Color.Black),
+    fill = null, stroke = SolidColor(Color.Black),
     strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
 ).build()
 
