@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -477,15 +478,12 @@ fun HomeScreen(
             }
         }
 
-        // 搜索面板：悬浮玻璃卡压在网格上、底栏上方，不推挤网格
+        // 专用搜索页（iOS 26）：整屏实色页，底栏搜索框形变在页底
         AnimatedVisibility(
             visible = searchPanelOpen,
-            enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 3 },
-            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 3 },
-            modifier = Modifier.align(Alignment.BottomCenter)
-                .then(chromeModifier)
-                .padding(horizontal = 12.dp)
-                .padding(bottom = bottomBarGap + 70.dp),
+            enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 6 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 6 },
+            modifier = Modifier.fillMaxSize().then(chromeModifier),
         ) {
             SearchPanel(
                 loginName = loginName,
@@ -556,6 +554,7 @@ fun GlassBottomBar(
     Row(
         modifier
             .fillMaxWidth()
+            .imePadding()
             .padding(horizontal = 21.dp)
             .padding(bottom = bottomBarGap),
         verticalAlignment = Alignment.CenterVertically,
@@ -887,19 +886,14 @@ private fun SearchPanel(
         onExecute(finalTags)
     }
 
-    val backdrop = LocalGlassBackdrop.current
+    CompositionLocalProvider(LocalGlassBackdrop provides null) {
     Column(
-        Modifier.fillMaxWidth()
-            .then(
-                if (backdrop != null) {
-                    Modifier.glassPanel(backdrop, cornerRadius = 28.dp, surfaceColor = IosColors.solidPanel)
-                } else {
-                    Modifier
-                        .clip(RoundedRectangle(28.dp))
-                        .background(IosColors.solidPanel)
-                },
-            )
-            .padding(16.dp),
+        Modifier.fillMaxSize()
+            .background(IosColors.groupedBackground)
+            .statusBarsPadding()
+            .imePadding()
+            .padding(horizontal = 16.dp)
+            .padding(top = 12.dp, bottom = 86.dp),
     ) {
         if (tags.isNotEmpty()) {
             FlowRow(
@@ -935,10 +929,9 @@ private fun SearchPanel(
                 modifier = Modifier.padding(top = 6.dp),
             )
         }
-        if (suggestions.isNotEmpty()) {
+        if (input.isNotBlank() && suggestions.isNotEmpty()) {
             Column(
-                Modifier.fillMaxWidth()
-                    .heightIn(max = 200.dp)
+                Modifier.weight(1f).fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(top = 4.dp),
             ) {
@@ -988,7 +981,7 @@ private fun SearchPanel(
                 }
             }
         }
-        if (savedSearches.isNotEmpty()) {
+        if (input.isBlank() && savedSearches.isNotEmpty()) {
             IosText(
                 "保存的搜索",
                 fontSize = 13.sp,
@@ -1027,6 +1020,9 @@ private fun SearchPanel(
                 }
             }
         }
+        if (input.isBlank() || suggestions.isEmpty()) {
+            Spacer(Modifier.weight(1f))
+        }
         Row(
             Modifier.fillMaxWidth().padding(top = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1060,6 +1056,7 @@ private fun SearchPanel(
             }
             IosButton("搜索", onClick = { execute() })
         }
+    }
     }
 }
 
