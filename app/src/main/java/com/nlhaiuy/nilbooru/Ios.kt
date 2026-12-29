@@ -1,6 +1,7 @@
 package com.nlhaiuy.nilbooru
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -88,22 +90,65 @@ import kotlin.math.roundToInt
  * 为用库降级工具链或把未验证二进制带进正式版都不划算。
  * 这里按 iOS 26 Liquid Glass 观感自建：内容铺到悬浮玻璃 chrome 下面、
  * 玻璃胶囊/面板采样内容折射（见 Glass.kt，Backdrop 原语）、
- * 液态分段/标签胶囊、玻璃开关、浮动内嵌 sheet。浅色固定，无深色模式。
+ * 液态分段/标签胶囊、玻璃开关、浮动内嵌 sheet。跟随系统深色模式。
  * 命名用 Ios* 前缀，如实标注自建，不冒充库组件。
  */
 object IosColors {
-    val groupedBackground = Color(0xFFF2F2F7)
-    val card = Color.White
-    val label = Color(0xFF000000)
-    val secondaryLabel = Color(0xFF6D6D72)
-    val tertiaryLabel = Color(0xFFAEAEB2)
-    val separator = Color(0xFFE5E5EA)
-    val blue = Color(0xFF0088FF)
-    val red = Color(0xFFFF3B30)
-    val green = Color(0xFF34C759)
-    val searchFieldBackground = Color(0xFFE9E9EB)
-    val segmentedTrack = Color(0xFFE9E9EB)
-    val chipBackground = Color(0xFFE9E9EB)
+    var dark by mutableStateOf(false)
+        private set
+    var groupedBackground by mutableStateOf(Color(0xFFF2F2F7)); private set
+    var card by mutableStateOf(Color.White); private set
+    var label by mutableStateOf(Color(0xFF000000)); private set
+    var secondaryLabel by mutableStateOf(Color(0xFF6D6D72)); private set
+    var tertiaryLabel by mutableStateOf(Color(0xFFAEAEB2)); private set
+    var separator by mutableStateOf(Color(0xFFE5E5EA)); private set
+    var blue by mutableStateOf(Color(0xFF0088FF)); private set
+    var red by mutableStateOf(Color(0xFFFF3B30)); private set
+    var green by mutableStateOf(Color(0xFF34C759)); private set
+    var searchFieldBackground by mutableStateOf(Color(0xFFE9E9EB)); private set
+    var segmentedTrack by mutableStateOf(Color(0xFFE9E9EB)); private set
+    var chipBackground by mutableStateOf(Color(0xFFE9E9EB)); private set
+    /** 玻璃表面色（胶囊/面板底色） */
+    var glassSurface by mutableStateOf(Color(0xFFFAFAFA).copy(alpha = 0.4f)); private set
+    var glassPanel by mutableStateOf(Color.White.copy(alpha = 0.62f)); private set
+    var solidPanel by mutableStateOf(Color.White.copy(alpha = 0.92f)); private set
+
+    fun apply(darkMode: Boolean) {
+        dark = darkMode
+        if (darkMode) {
+            groupedBackground = Color(0xFF000000)
+            card = Color(0xFF1C1C1E)
+            label = Color.White
+            secondaryLabel = Color(0xFF98989F)
+            tertiaryLabel = Color(0xFF636366)
+            separator = Color(0xFF38383A)
+            blue = Color(0xFF0091FF)
+            red = Color(0xFFFF453A)
+            green = Color(0xFF30D158)
+            searchFieldBackground = Color(0xFF2C2C2E)
+            segmentedTrack = Color(0xFF2C2C2E)
+            chipBackground = Color(0xFF2C2C2E)
+            glassSurface = Color(0xFF1C1C1E).copy(alpha = 0.45f)
+            glassPanel = Color(0xFF2C2C2E).copy(alpha = 0.62f)
+            solidPanel = Color(0xFF2C2C2E).copy(alpha = 0.94f)
+        } else {
+            groupedBackground = Color(0xFFF2F2F7)
+            card = Color.White
+            label = Color(0xFF000000)
+            secondaryLabel = Color(0xFF6D6D72)
+            tertiaryLabel = Color(0xFFAEAEB2)
+            separator = Color(0xFFE5E5EA)
+            blue = Color(0xFF0088FF)
+            red = Color(0xFFFF3B30)
+            green = Color(0xFF34C759)
+            searchFieldBackground = Color(0xFFE9E9EB)
+            segmentedTrack = Color(0xFFE9E9EB)
+            chipBackground = Color(0xFFE9E9EB)
+            glassSurface = Color(0xFFFAFAFA).copy(alpha = 0.4f)
+            glassPanel = Color.White.copy(alpha = 0.62f)
+            solidPanel = Color.White.copy(alpha = 0.92f)
+        }
+    }
 }
 
 val LocalIosContentColor = compositionLocalOf { IosColors.label }
@@ -111,6 +156,8 @@ val LocalIosContentColor = compositionLocalOf { IosColors.label }
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun IosTheme(content: @Composable () -> Unit) {
+    val darkMode = androidx.compose.foundation.isSystemInDarkTheme()
+    IosColors.apply(darkMode)
     CompositionLocalProvider(
         LocalIosContentColor provides IosColors.label,
         // 去掉安卓过滚动拉伸（iOS 是橡皮筋回弹，拉伸观感不对）
@@ -181,7 +228,7 @@ fun IosIconButton(
             modifier = modifier.size(44.dp),
             height = 44.dp,
             horizontalPadding = 0.dp,
-            surfaceColor = Color(0xFFFAFAFA).copy(alpha = 0.4f),
+            surfaceColor = IosColors.glassSurface,
         ) { content() }
     } else {
         Box(
@@ -313,7 +360,7 @@ fun <T> IosSegmentedControl(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(50))
-                        .background(if (isSelected) Color.White else Color.Transparent)
+                        .background(if (isSelected) IosColors.card else Color.Transparent)
                         .clickable(role = Role.Tab) { onSelect(item) }
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center,
@@ -343,12 +390,12 @@ fun IosSearchField(
     Row(
         modifier
             .clip(RoundedCornerShape(50))
-            .background(Color.White.copy(alpha = 0.6f))
-            .border(0.5.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(50))
+            .background(IosColors.glassPanel)
+            .border(0.5.dp, IosColors.separator, RoundedCornerShape(50))
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IosIcon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = IosColors.secondaryLabel)
+        IosIcon(SfMagnifyingglass, null, Modifier.size(18.dp), tint = IosColors.secondaryLabel)
         Spacer(Modifier.size(6.dp))
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) {
@@ -578,6 +625,13 @@ fun IosSheet(
         exit = fadeOut(tween(200)),
     ) {
         var dragOffset by remember { mutableFloatStateOf(0f) }
+        // 两档位：半屏 0.62 / 全屏 0.92，上滑展开、下滑收起或关闭
+        var expanded by remember { mutableStateOf(false) }
+        val heightFraction by animateFloatAsState(
+            targetValue = if (expanded) 0.92f else 0.62f,
+            animationSpec = tween(280),
+            label = "sheet-detent",
+        )
         Box(
             Modifier.fillMaxSize()
                 .background(Color(0x3D000000))
@@ -594,19 +648,19 @@ fun IosSheet(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 16.dp)
-                    .heightIn(max = 640.dp)
+                    .fillMaxHeight(heightFraction)
                     .offset { IntOffset(0, dragOffset.roundToInt().coerceAtLeast(0)) }
                     .then(
                         if (backdrop != null) {
                             Modifier.glassPanel(
                                 backdrop,
                                 cornerRadius = 34.dp,
-                                surfaceColor = Color.White.copy(alpha = 0.62f),
+                                surfaceColor = IosColors.glassPanel,
                             )
                         } else {
                             Modifier
                                 .clip(RoundedRectangle(34.dp))
-                                .background(Color.White.copy(alpha = 0.92f))
+                                .background(IosColors.solidPanel)
                         },
                     )
                     .clickable(
@@ -617,12 +671,16 @@ fun IosSheet(
                     .pointerInput(Unit) {
                         detectVerticalDragGestures(
                             onDragEnd = {
-                                if (dragOffset > 120f) onDismiss()
+                                when {
+                                    dragOffset < -80f -> expanded = true
+                                    dragOffset > 160f && !expanded -> onDismiss()
+                                    dragOffset > 80f -> expanded = false
+                                }
                                 dragOffset = 0f
                             },
                             onDragCancel = { dragOffset = 0f },
                         ) { _, dragAmount ->
-                            dragOffset = (dragOffset + dragAmount).coerceAtLeast(0f)
+                            dragOffset = (dragOffset + dragAmount).coerceIn(-240f, 480f)
                         }
                     },
             ) {
@@ -661,12 +719,12 @@ fun IosUpdateBanner(text: String, progress: Float?, modifier: Modifier = Modifie
                         Modifier.glassPanel(
                             backdrop,
                             cornerRadius = 24.dp,
-                            surfaceColor = Color.White.copy(alpha = 0.6f),
+                            surfaceColor = IosColors.glassPanel,
                         )
                     } else {
                         Modifier
                             .clip(RoundedRectangle(24.dp))
-                            .background(Color.White.copy(alpha = 0.92f))
+                            .background(IosColors.solidPanel)
                     },
                 )
                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -678,7 +736,7 @@ fun IosUpdateBanner(text: String, progress: Float?, modifier: Modifier = Modifie
                     .padding(top = 8.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(Color.Black.copy(alpha = 0.12f)),
+                    .background(IosColors.label.copy(alpha = 0.12f)),
             ) {
                 val fraction = (progress ?: 0f).coerceIn(0f, 1f)
                 if (fraction > 0f) {
@@ -710,12 +768,12 @@ fun IosToast(message: String?, modifier: Modifier = Modifier) {
                     if (backdrop != null) {
                         Modifier.glassCapsule(
                             backdrop,
-                            surfaceColor = Color.White.copy(alpha = 0.55f),
+                            surfaceColor = IosColors.glassPanel,
                         )
                     } else {
                         Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.92f))
+                            .background(IosColors.solidPanel)
                     },
                 )
                 .padding(horizontal = 18.dp, vertical = 12.dp),

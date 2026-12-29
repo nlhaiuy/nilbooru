@@ -348,6 +348,30 @@ fun HomeScreen(
           }
         }
 
+        // 滚动边缘渐隐（iOS 26 scroll edge effect 近似：背景色渐变，不拦触摸）
+        Box(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(120.dp)
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(
+                            IosColors.groupedBackground.copy(alpha = 0.88f),
+                            Color.Transparent,
+                        ),
+                    ),
+                ),
+        )
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(110.dp)
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(
+                            Color.Transparent,
+                            IosColors.groupedBackground.copy(alpha = 0.88f),
+                        ),
+                    ),
+                ),
+        )
+
         // 顶部悬浮：玻璃标题胶囊 + 玻璃分段胶囊
         Column(
             Modifier.align(Alignment.TopCenter)
@@ -360,7 +384,7 @@ fun HomeScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IosIconButton(onClick = onExitSearch) {
                         IosIcon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
+                            SfChevronLeft,
                             contentDescription = "退出搜索",
                             tint = IosColors.label,
                         )
@@ -483,7 +507,7 @@ fun GlassBottomBar(
         ) {
             LiquidTabItem(onClick = { selectTab(0, onGallery) }) {
                 IosIcon(
-                    Icons.Filled.Home,
+                    SfHouse,
                     contentDescription = "图库",
                     modifier = Modifier.size(24.dp),
                     tint = IosColors.secondaryLabel,
@@ -492,7 +516,7 @@ fun GlassBottomBar(
             }
             LiquidTabItem(onClick = { selectTab(1, onFavorites) }) {
                 IosIcon(
-                    Icons.Filled.Favorite,
+                    SfHeart,
                     contentDescription = "收藏",
                     modifier = Modifier.size(24.dp),
                     tint = IosColors.secondaryLabel,
@@ -501,7 +525,7 @@ fun GlassBottomBar(
             }
             LiquidTabItem(onClick = { selectTab(2, onSettings) }) {
                 IosIcon(
-                    Icons.Filled.Settings,
+                    SfGearshape,
                     contentDescription = "设置",
                     modifier = Modifier.size(24.dp),
                     tint = IosColors.secondaryLabel,
@@ -520,11 +544,11 @@ fun GlassBottomBar(
             surfaceColor = if (searchPanelOpen) {
                 Color.Unspecified
             } else {
-                Color(0xFFFAFAFA).copy(alpha = 0.4f)
+                IosColors.glassSurface
             },
         ) {
             IosIcon(
-                Icons.Filled.Search,
+                SfMagnifyingglass,
                 contentDescription = "搜索",
                 modifier = Modifier.size(26.dp),
                 tint = if (searchPanelOpen) Color.White else IosColors.label,
@@ -565,7 +589,7 @@ private fun PostCard(
                 },
             )
             .clip(RoundedRectangle(18.dp))
-            .background(Color.White)
+            .background(IosColors.card)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -703,7 +727,7 @@ private fun SearchPanel(
                 } else {
                     Modifier
                         .clip(RoundedRectangle(28.dp))
-                        .background(Color.White.copy(alpha = 0.92f))
+                        .background(IosColors.solidPanel)
                 },
             )
             .padding(16.dp),
@@ -725,7 +749,7 @@ private fun SearchPanel(
                         IosText(selectedZh[tag]?.zh?.takeIf { it.isNotBlank() } ?: tag, color = Color.White, fontSize = 14.sp)
                         Spacer(Modifier.size(4.dp))
                         IosIcon(
-                            Icons.Filled.Close,
+                            SfXmark,
                             contentDescription = "删除标签 $tag",
                             modifier = Modifier.size(14.dp),
                             tint = Color.White,

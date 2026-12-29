@@ -129,7 +129,7 @@ val LocalGlassBackdrop = compositionLocalOf<Backdrop?> { null }
 /** 小控件玻璃胶囊：vibrancy + blur 8 + lens 24/24（catalog LiquidBottomTabs 容器参数）。 */
 fun Modifier.glassCapsule(
     backdrop: Backdrop,
-    surfaceColor: Color = Color(0xFFFAFAFA).copy(alpha = 0.4f),
+    surfaceColor: Color = IosColors.glassSurface,
 ): Modifier = drawBackdrop(
     backdrop = backdrop,
     shape = { Capsule() },
@@ -145,7 +145,7 @@ fun Modifier.glassCapsule(
 fun Modifier.glassPanel(
     backdrop: Backdrop,
     cornerRadius: Dp = 28.dp,
-    surfaceColor: Color = Color.White.copy(alpha = 0.55f),
+    surfaceColor: Color = IosColors.glassPanel,
 ): Modifier = drawBackdrop(
     backdrop = backdrop,
     shape = { RoundedRectangle(cornerRadius) },
@@ -175,7 +175,7 @@ fun LiquidTabs(
     modifier: Modifier = Modifier,
     height: Dp = 64.dp,
     accentColor: Color = Color(0xFF0088FF),
-    containerColor: Color = Color(0xFFFAFAFA).copy(alpha = 0.4f),
+    containerColor: Color = IosColors.glassSurface,
     content: @Composable RowScope.() -> Unit,
 ) {
     val tabsBackdrop = rememberLayerBackdrop()
@@ -242,7 +242,8 @@ fun LiquidTabs(
                     if (dragAmount.x != 0f) {
                         dragTarget = (dragTarget + dragAmount.x / tabWidth * if (isLtr) 1f else -1f)
                             .fastCoerceIn(0f, (tabsCount - 1).toFloat())
-                        snapValue(dragTarget)
+                        // 拖动段弹簧跟随（iOS 弹性滞后）；按下定位仍直接到位
+                        updateValue(dragTarget)
                     }
                     animationScope.launch {
                         offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
@@ -400,10 +401,10 @@ fun LiquidTabs(
                     onDrawSurface = {
                         val progress = dampedDragAnimation.pressProgress
                         drawRect(
-                            Color.Black.copy(0.1f),
+                            IosColors.label.copy(alpha = 0.1f),
                             alpha = 1f - progress,
                         )
-                        drawRect(Color.Black.copy(alpha = 0.03f * progress))
+                        drawRect(IosColors.label.copy(alpha = 0.03f * progress))
                     },
                 )
                 .height(pillHeight)

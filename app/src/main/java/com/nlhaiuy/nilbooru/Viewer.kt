@@ -395,7 +395,7 @@ fun ViewerScreen(
                 ) {
                     IosIconButton(onClick = onClose) {
                         IosIcon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
+                            SfChevronLeft,
                             contentDescription = "返回",
                             tint = IosColors.label,
                         )
@@ -499,7 +499,7 @@ fun ViewerScreen(
                     val post = settledPost
                     val isFav = post != null && favStates[post.id] == true
                     ViewerAction(
-                        icon = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        icon = if (isFav) SfHeart else SfHeart,
                         label = if (isFav) "已收藏" else "收藏",
                         tint = if (isFav) IosColors.red else IosColors.label,
                         onClick = { post?.let { toggleFavorite(it) } },
@@ -524,7 +524,7 @@ fun ViewerScreen(
                         )
                     }
                     ViewerAction(
-                        icon = Icons.Filled.Info,
+                        icon = SfInfoCircle,
                         label = "详情",
                         onClick = { detailOpen = true },
                     )
@@ -549,7 +549,7 @@ fun ViewerScreen(
                         },
                     )
                     ViewerAction(
-                        icon = Icons.Filled.Share,
+                        icon = SfSquareAndArrowUp,
                         label = "分享",
                         onClick = { post?.let { sharePostLink(context, it) } },
                     )
