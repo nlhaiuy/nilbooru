@@ -244,7 +244,7 @@ fun <T> IosSegmentedControl(
     if (backdrop != null) {
         LiquidTabs(
             selectedIndex = { items.indexOf(selected).coerceAtLeast(0) },
-            onSelect = { index -> items.getOrNull(index)?.let(onSelect) },
+            onSelect = { index -> items.getOrNull(index)?.let { onSelect(it); true } ?: false },
             backdrop = backdrop,
             tabsCount = items.size,
             modifier = modifier,

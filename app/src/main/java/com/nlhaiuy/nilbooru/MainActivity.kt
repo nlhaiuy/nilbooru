@@ -153,18 +153,20 @@ private fun AppRoot(activity: MainActivity) {
         pendingGridScroll = 0
     }
 
-    fun openFavorites() {
+    fun openFavorites(): Boolean {
         searchPanelOpen = false
-        if (loginName != null) {
+        return if (loginName != null) {
             settingsOpen = false
             if (tab != HomeTab.FAV) {
                 tab = HomeTab.FAV
                 feed.load(queryForTab(HomeTab.FAV, loginName))
                 pendingGridScroll = 0
             }
+            true
         } else {
             settingsOpen = true
             showMessage("先登录 Danbooru 账号再看收藏")
+            false
         }
     }
 

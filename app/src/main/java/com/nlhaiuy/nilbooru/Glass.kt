@@ -99,6 +99,7 @@ import kotlin.math.tanh
 import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.android.awaitFrame
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -165,7 +166,9 @@ fun Modifier.glassPanel(
 @Composable
 fun LiquidTabs(
     selectedIndex: () -> Int,
-    onSelect: (Int) -> Unit,
+    // 返回是否接受该选中：接受则选中块停在落点，拒绝（如未登录点收藏）滑回原位。
+    // 不能用 selectedIndex() 决定落点动画——松手瞬间它还是旧值，会与新选中打架卡住。
+    onSelect: (Int) -> Boolean,
     backdrop: Backdrop,
     tabsCount: Int,
     modifier: Modifier = Modifier,
@@ -213,9 +216,10 @@ fun LiquidTabs(
                 onDragStopped = {
                     dragging = false
                     val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
-                    if (targetIndex != selectedIndex()) onSelect(targetIndex)
-                    // 滑到调用方确认的选中项（设置这类动作型 tab 会滑回原位）
-                    animateToValue(selectedIndex().toFloat())
+                    val accepted = targetIndex == selectedIndex() || onSelect(targetIndex)
+                    animateToValue(
+                        if (accepted) targetIndex.toFloat() else selectedIndex().toFloat(),
+                    )
                     animationScope.launch {
                         offsetAnimation.animateTo(
                             0f,
@@ -251,7 +255,7 @@ fun LiquidTabs(
         }
         // 外部选中变化（点按/程序切换）时选中块弹簧滑过去；拖动中不抢
         LaunchedEffect(selectedIndex()) {
-            if (!dragging && abs(dampedDragAnimation.targetValue - selectedIndex()) > 0.001f) {
+            if (!dragging && abs(dampedDragAnimation.value - selectedIndex()) > 0.001f) {
                 dampedDragAnimation.animateToValue(selectedIndex().toFloat())
             }
         }

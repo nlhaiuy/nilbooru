@@ -192,7 +192,7 @@ fun HomeScreen(
     onExitSearch: () -> Unit,
     onSearch: (List<String>, RatingFilter) -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenFavorites: () -> Unit,
+    onOpenFavorites: () -> Boolean,
     searchPanelOpen: Boolean,
     onSearchPanelOpenChange: (Boolean) -> Unit,
     onVisibleRangeChange: (IntRange) -> Unit,
@@ -437,9 +437,10 @@ fun HomeScreen(
             onGallery = {
                 onSearchPanelOpenChange(false)
                 if (tab == HomeTab.FAV) onTabChange(HomeTab.LATEST)
+                true
             },
             onFavorites = onOpenFavorites,
-            onSettings = onOpenSettings,
+            onSettings = { onOpenSettings(); true },
             onSearchToggle = { onSearchPanelOpenChange(!searchPanelOpen) },
             modifier = Modifier.align(Alignment.BottomCenter).then(chromeModifier),
         )
@@ -458,9 +459,9 @@ fun GlassBottomBar(
     selectedIndex: Int,
     searchPanelOpen: Boolean,
     backdrop: LayerBackdrop,
-    onGallery: () -> Unit,
-    onFavorites: () -> Unit,
-    onSettings: () -> Unit,
+    onGallery: () -> Boolean,
+    onFavorites: () -> Boolean,
+    onSettings: () -> Boolean,
     onSearchToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -468,7 +469,7 @@ fun GlassBottomBar(
     val bottomBarGap = maxOf(21.dp, navBottom + 4.dp)
     val haptics = rememberIosHaptics()
     // 点按切 tab 一下刻度感（拖动落位已在拖动中逐段震过，不重复）
-    fun selectTab(index: Int, action: () -> Unit) {
+    fun selectTab(index: Int, action: () -> Boolean) {
         if (index != selectedIndex) haptics.tick()
         action()
     }
@@ -862,7 +863,7 @@ fun SettingsScreen(
     updater: UpdateController,
     tagData: TagDataController,
     onGallery: () -> Unit,
-    onFavorites: () -> Unit,
+    onFavorites: () -> Boolean,
     onSearch: () -> Unit,
     showMessage: (String) -> Unit,
     backdrop: LayerBackdrop,
@@ -1047,9 +1048,9 @@ fun SettingsScreen(
         selectedIndex = 2,
         searchPanelOpen = false,
         backdrop = backdrop,
-        onGallery = onGallery,
+        onGallery = { onGallery(); true },
         onFavorites = onFavorites,
-        onSettings = {},
+        onSettings = { true },
         onSearchToggle = onSearch,
         modifier = Modifier.align(Alignment.BottomCenter),
     )
