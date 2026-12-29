@@ -153,6 +153,21 @@ private fun AppRoot(activity: MainActivity) {
         pendingGridScroll = 0
     }
 
+    fun openFavorites() {
+        searchPanelOpen = false
+        if (loginName != null) {
+            settingsOpen = false
+            if (tab != HomeTab.FAV) {
+                tab = HomeTab.FAV
+                feed.load(queryForTab(HomeTab.FAV, loginName))
+                pendingGridScroll = 0
+            }
+        } else {
+            settingsOpen = true
+            showMessage("先登录 Danbooru 账号再看收藏")
+        }
+    }
+
     fun exitSearch() {
         feed.load(queryForTab(tab, loginName))
         pendingGridScroll = 0
@@ -192,7 +207,6 @@ private fun AppRoot(activity: MainActivity) {
                             feed.load(queryForTab(newTab, loginName))
                             pendingGridScroll = 0
                         },
-                        loggedIn = loginName != null,
                         sharedScope = sharedScope,
                         animatedScope = animatedScope,
                         sharedTargetPostId = sharedTargetPostId,
@@ -201,6 +215,7 @@ private fun AppRoot(activity: MainActivity) {
                         onExitSearch = { exitSearch() },
                         onSearch = { tags, rating -> startSearch(tags, rating) },
                         onOpenSettings = { settingsOpen = true },
+                        onOpenFavorites = { openFavorites() },
                         searchPanelOpen = searchPanelOpen,
                         onSearchPanelOpenChange = { searchPanelOpen = it },
                         onVisibleRangeChange = { range -> lastVisibleRange = range },
@@ -265,6 +280,7 @@ private fun AppRoot(activity: MainActivity) {
                 updater = updater,
                 tagData = tagData,
                 onGallery = { settingsOpen = false },
+                onFavorites = { openFavorites() },
                 onSearch = {
                     settingsOpen = false
                     searchPanelOpen = true

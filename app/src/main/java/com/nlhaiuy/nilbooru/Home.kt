@@ -48,6 +48,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -174,7 +175,7 @@ enum class HomeTab(val label: String) {
     FAV("我的收藏"),
 }
 
-private enum class BottomTab { GALLERY, SETTINGS }
+private enum class BottomTab { GALLERY, FAVORITES, SETTINGS }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -183,7 +184,6 @@ fun HomeScreen(
     gridState: LazyStaggeredGridState,
     tab: HomeTab,
     onTabChange: (HomeTab) -> Unit,
-    loggedIn: Boolean,
     sharedScope: SharedTransitionScope,
     animatedScope: AnimatedVisibilityScope,
     sharedTargetPostId: Long?,
@@ -192,6 +192,7 @@ fun HomeScreen(
     onExitSearch: () -> Unit,
     onSearch: (List<String>, RatingFilter) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenFavorites: () -> Unit,
     searchPanelOpen: Boolean,
     onSearchPanelOpenChange: (Boolean) -> Unit,
     onVisibleRangeChange: (IntRange) -> Unit,
@@ -234,7 +235,7 @@ fun HomeScreen(
     Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val gridTopPadding = statusTop + if (isSearch) 68.dp else 120.dp
+        val gridTopPadding = statusTop + if (isSearch || tab == HomeTab.FAV) 68.dp else 120.dp
         // iOS 26 标签栏实测：胶囊高 62、距屏底 21（苹果不公布尺寸，真机实测值）；
         // 三键导航时避开导航键。网格底部留白 = 底距 + 胶囊高 + 12
         val bottomBarGap = maxOf(21.dp, navBottom + 4.dp)
@@ -388,22 +389,20 @@ fun HomeScreen(
                             .padding(horizontal = 18.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        IosText("nilbooru", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        IosText(if (tab == HomeTab.FAV) "我的收藏" else "nilbooru", fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                Spacer(Modifier.size(12.dp))
-                val tabs = if (loggedIn) {
-                    listOf(HomeTab.LATEST, HomeTab.HOT, HomeTab.FAV)
-                } else {
-                    listOf(HomeTab.LATEST, HomeTab.HOT)
+                if (tab != HomeTab.FAV) {
+                    Spacer(Modifier.size(12.dp))
+                    // 收藏已升为底栏 tab，分段只留最新/热门
+                    IosSegmentedControl(
+                        items = listOf(HomeTab.LATEST, HomeTab.HOT),
+                        selected = tab,
+                        label = { it.label },
+                        onSelect = onTabChange,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
-                IosSegmentedControl(
-                    items = tabs,
-                    selected = tab,
-                    label = { it.label },
-                    onSelect = onTabChange,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
         }
 
@@ -432,10 +431,14 @@ fun HomeScreen(
         }
 
         GlassBottomBar(
-            selectedIndex = 0,
+            selectedIndex = if (tab == HomeTab.FAV) 1 else 0,
             searchPanelOpen = searchPanelOpen,
             backdrop = backdrop,
-            onGallery = { onSearchPanelOpenChange(false) },
+            onGallery = {
+                onSearchPanelOpenChange(false)
+                if (tab == HomeTab.FAV) onTabChange(HomeTab.LATEST)
+            },
+            onFavorites = onOpenFavorites,
             onSettings = onOpenSettings,
             onSearchToggle = { onSearchPanelOpenChange(!searchPanelOpen) },
             modifier = Modifier.align(Alignment.BottomCenter).then(chromeModifier),
@@ -446,7 +449,7 @@ fun HomeScreen(
 
 /**
  * 底部悬浮栏：液态玻璃标签胶囊 + 独立玻璃搜索圆钮（iOS 26 pattern）。
- * 实测规格：胶囊高 62、宽 n×86+16（2 tab=188）、距左/右/底 21，
+ * 实测规格：胶囊高 62、宽 n×86+16（3 tab=274）、距左/右/底 21，
  * 搜索圆 62，选中块 54（LiquidTabs 内 height-8），标签字 10。
  * 首页与设置页共用（iOS 规范：tab 页保留底栏，选中态随页切换）。
  */
@@ -456,6 +459,7 @@ fun GlassBottomBar(
     searchPanelOpen: Boolean,
     backdrop: LayerBackdrop,
     onGallery: () -> Unit,
+    onFavorites: () -> Unit,
     onSettings: () -> Unit,
     onSearchToggle: () -> Unit,
     modifier: Modifier = Modifier,
@@ -474,12 +478,13 @@ fun GlassBottomBar(
             onSelect = { index ->
                 when (BottomTab.entries[index]) {
                     BottomTab.GALLERY -> onGallery()
+                    BottomTab.FAVORITES -> onFavorites()
                     BottomTab.SETTINGS -> onSettings()
                 }
             },
             backdrop = backdrop,
-            tabsCount = 2,
-            modifier = Modifier.width(188.dp),
+            tabsCount = 3,
+            modifier = Modifier.width(274.dp),
             height = 62.dp,
         ) {
             LiquidTabItem(onClick = onGallery) {
@@ -490,6 +495,15 @@ fun GlassBottomBar(
                     tint = IosColors.secondaryLabel,
                 )
                 IosText("图库", color = IosColors.secondaryLabel, fontSize = 10.sp)
+            }
+            LiquidTabItem(onClick = onFavorites) {
+                IosIcon(
+                    Icons.Filled.Favorite,
+                    contentDescription = "收藏",
+                    modifier = Modifier.size(24.dp),
+                    tint = IosColors.secondaryLabel,
+                )
+                IosText("收藏", color = IosColors.secondaryLabel, fontSize = 10.sp)
             }
             LiquidTabItem(onClick = onSettings) {
                 IosIcon(
@@ -842,6 +856,7 @@ fun SettingsScreen(
     updater: UpdateController,
     tagData: TagDataController,
     onGallery: () -> Unit,
+    onFavorites: () -> Unit,
     onSearch: () -> Unit,
     showMessage: (String) -> Unit,
     backdrop: LayerBackdrop,
@@ -1023,10 +1038,11 @@ fun SettingsScreen(
 
     // iOS 规范：tab 页保留底栏，选中态在「设置」
     GlassBottomBar(
-        selectedIndex = 1,
+        selectedIndex = 2,
         searchPanelOpen = false,
         backdrop = backdrop,
         onGallery = onGallery,
+        onFavorites = onFavorites,
         onSettings = {},
         onSearchToggle = onSearch,
         modifier = Modifier.align(Alignment.BottomCenter),
