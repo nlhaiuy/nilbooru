@@ -208,9 +208,12 @@ private fun AppRoot(activity: MainActivity) {
                         gridState = gridState,
                         tab = tab,
                         onTabChange = { newTab ->
-                            tab = newTab
-                            feed.load(queryForTab(newTab, loginName))
-                            pendingGridScroll = 0
+                            // 整条胶囊手势与条目点按都会触发选择，同值不重复加载
+                            if (newTab != tab) {
+                                tab = newTab
+                                feed.load(queryForTab(newTab, loginName))
+                                pendingGridScroll = 0
+                            }
                         },
                         sharedScope = sharedScope,
                         animatedScope = animatedScope,
