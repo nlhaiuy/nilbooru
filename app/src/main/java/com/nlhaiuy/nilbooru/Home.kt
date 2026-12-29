@@ -192,11 +192,12 @@ fun HomeScreen(
     onExitSearch: () -> Unit,
     onSearch: (List<String>, RatingFilter) -> Unit,
     onOpenSettings: () -> Unit,
+    searchPanelOpen: Boolean,
+    onSearchPanelOpenChange: (Boolean) -> Unit,
     onVisibleRangeChange: (IntRange) -> Unit,
     tagData: TagDataController,
     backdrop: LayerBackdrop,
 ) {
-    var searchPanelOpen by remember { mutableStateOf(false) }
     var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var rating by remember { mutableStateOf(RatingFilter.ALL) }
     val isSearch = feed.query.isSearch
@@ -424,78 +425,103 @@ fun HomeScreen(
                 rating = rating,
                 onRatingChange = { rating = it },
                 onExecute = { finalTags ->
-                    searchPanelOpen = false
+                    onSearchPanelOpenChange(false)
                     onSearch(finalTags, rating)
                 },
             )
         }
 
-        // 底部悬浮：液态玻璃标签胶囊 + 独立玻璃搜索圆钮（iOS 26 pattern）
-        // 实测规格：胶囊高 62、宽 n×86+16（2 tab=188）、距左/右/底 21，
-        // 搜索圆 62、与胶囊间隔 8，选中块 54（LiquidTabs 内 height-8）
-        Row(
-            Modifier.align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .then(chromeModifier)
-                .padding(horizontal = 21.dp)
-                .padding(bottom = bottomBarGap),
-            verticalAlignment = Alignment.CenterVertically,
+        GlassBottomBar(
+            selectedIndex = 0,
+            searchPanelOpen = searchPanelOpen,
+            backdrop = backdrop,
+            onGallery = { onSearchPanelOpenChange(false) },
+            onSettings = onOpenSettings,
+            onSearchToggle = { onSearchPanelOpenChange(!searchPanelOpen) },
+            modifier = Modifier.align(Alignment.BottomCenter).then(chromeModifier),
+        )
+    }
+    }
+}
+
+/**
+ * 底部悬浮栏：液态玻璃标签胶囊 + 独立玻璃搜索圆钮（iOS 26 pattern）。
+ * 实测规格：胶囊高 62、宽 n×86+16（2 tab=188）、距左/右/底 21，
+ * 搜索圆 62，选中块 54（LiquidTabs 内 height-8），标签字 10。
+ * 首页与设置页共用（iOS 规范：tab 页保留底栏，选中态随页切换）。
+ */
+@Composable
+fun GlassBottomBar(
+    selectedIndex: Int,
+    searchPanelOpen: Boolean,
+    backdrop: LayerBackdrop,
+    onGallery: () -> Unit,
+    onSettings: () -> Unit,
+    onSearchToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomBarGap = maxOf(21.dp, navBottom + 4.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 21.dp)
+            .padding(bottom = bottomBarGap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LiquidTabs(
+            selectedIndex = { selectedIndex },
+            onSelect = { index ->
+                when (BottomTab.entries[index]) {
+                    BottomTab.GALLERY -> onGallery()
+                    BottomTab.SETTINGS -> onSettings()
+                }
+            },
+            backdrop = backdrop,
+            tabsCount = 2,
+            modifier = Modifier.width(188.dp),
+            height = 62.dp,
         ) {
-            LiquidTabs(
-                selectedIndex = { 0 },
-                onSelect = { index ->
-                    when (BottomTab.entries[index]) {
-                        BottomTab.GALLERY -> searchPanelOpen = false
-                        BottomTab.SETTINGS -> onOpenSettings()
-                    }
-                },
-                backdrop = backdrop,
-                tabsCount = 2,
-                modifier = Modifier.width(188.dp),
-                height = 62.dp,
-            ) {
-                LiquidTabItem(onClick = { searchPanelOpen = false }) {
-                    IosIcon(
-                        Icons.Filled.Home,
-                        contentDescription = "图库",
-                        modifier = Modifier.size(24.dp),
-                        tint = IosColors.secondaryLabel,
-                    )
-                    IosText("图库", color = IosColors.secondaryLabel, fontSize = 10.sp)
-                }
-                LiquidTabItem(onClick = onOpenSettings) {
-                    IosIcon(
-                        Icons.Filled.Settings,
-                        contentDescription = "设置",
-                        modifier = Modifier.size(24.dp),
-                        tint = IosColors.secondaryLabel,
-                    )
-                    IosText("设置", color = IosColors.secondaryLabel, fontSize = 10.sp)
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            LiquidButton(
-                onClick = { searchPanelOpen = !searchPanelOpen },
-                backdrop = backdrop,
-                modifier = Modifier.size(62.dp),
-                height = 62.dp,
-                horizontalPadding = 0.dp,
-                tint = if (searchPanelOpen) IosColors.blue else Color.Unspecified,
-                surfaceColor = if (searchPanelOpen) {
-                    Color.Unspecified
-                } else {
-                    Color(0xFFFAFAFA).copy(alpha = 0.4f)
-                },
-            ) {
+            LiquidTabItem(onClick = onGallery) {
                 IosIcon(
-                    Icons.Filled.Search,
-                    contentDescription = "搜索",
-                    modifier = Modifier.size(26.dp),
-                    tint = if (searchPanelOpen) Color.White else IosColors.label,
+                    Icons.Filled.Home,
+                    contentDescription = "图库",
+                    modifier = Modifier.size(24.dp),
+                    tint = IosColors.secondaryLabel,
                 )
+                IosText("图库", color = IosColors.secondaryLabel, fontSize = 10.sp)
+            }
+            LiquidTabItem(onClick = onSettings) {
+                IosIcon(
+                    Icons.Filled.Settings,
+                    contentDescription = "设置",
+                    modifier = Modifier.size(24.dp),
+                    tint = IosColors.secondaryLabel,
+                )
+                IosText("设置", color = IosColors.secondaryLabel, fontSize = 10.sp)
             }
         }
-    }
+        Spacer(Modifier.weight(1f))
+        LiquidButton(
+            onClick = onSearchToggle,
+            backdrop = backdrop,
+            modifier = Modifier.size(62.dp),
+            height = 62.dp,
+            horizontalPadding = 0.dp,
+            tint = if (searchPanelOpen) IosColors.blue else Color.Unspecified,
+            surfaceColor = if (searchPanelOpen) {
+                Color.Unspecified
+            } else {
+                Color(0xFFFAFAFA).copy(alpha = 0.4f)
+            },
+        ) {
+            IosIcon(
+                Icons.Filled.Search,
+                contentDescription = "搜索",
+                modifier = Modifier.size(26.dp),
+                tint = if (searchPanelOpen) Color.White else IosColors.label,
+            )
+        }
     }
 }
 
@@ -815,7 +841,8 @@ fun SettingsScreen(
     onLogout: () -> Unit,
     updater: UpdateController,
     tagData: TagDataController,
-    onBack: () -> Unit,
+    onGallery: () -> Unit,
+    onSearch: () -> Unit,
     showMessage: (String) -> Unit,
     backdrop: LayerBackdrop,
 ) {
@@ -833,10 +860,14 @@ fun SettingsScreen(
         Modifier.fillMaxSize()
             .layerBackdrop(backdrop)
             .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
             .padding(
                 top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp,
-                bottom = 32.dp,
+                // 底栏保留（tab 页）：内容滚到底不被悬浮底栏遮
+                bottom = maxOf(
+                    21.dp,
+                    WindowInsets.navigationBars.asPaddingValues()
+                        .calculateBottomPadding() + 4.dp,
+                ) + 74.dp,
             ),
     ) {
       // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退，compare-28 开关即此）
@@ -972,7 +1003,7 @@ fun SettingsScreen(
       }
     }
 
-    // 悬浮玻璃顶栏：返回圆钮 + 标题胶囊
+    // 悬浮玻璃标题胶囊（tab 根页无返回钮，靠底栏切回图库）
     Row(
         Modifier.align(Alignment.TopCenter)
             .fillMaxWidth()
@@ -980,14 +1011,6 @@ fun SettingsScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IosIconButton(onClick = onBack) {
-            IosIcon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "返回",
-                tint = IosColors.label,
-            )
-        }
-        Spacer(Modifier.size(12.dp))
         Box(
             Modifier.height(44.dp)
                 .glassCapsule(backdrop)
@@ -997,6 +1020,17 @@ fun SettingsScreen(
             IosText("设置", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
     }
+
+    // iOS 规范：tab 页保留底栏，选中态在「设置」
+    GlassBottomBar(
+        selectedIndex = 1,
+        searchPanelOpen = false,
+        backdrop = backdrop,
+        onGallery = onGallery,
+        onSettings = {},
+        onSearchToggle = onSearch,
+        modifier = Modifier.align(Alignment.BottomCenter),
+    )
     }
     }
 }

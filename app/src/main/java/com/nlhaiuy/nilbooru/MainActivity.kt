@@ -76,6 +76,7 @@ private fun AppRoot(activity: MainActivity) {
     var apiKey by remember { mutableStateOf(prefs.apiKey) }
     var autoUpdate by remember { mutableStateOf(prefs.autoUpdate) }
     var settingsOpen by remember { mutableStateOf(false) }
+    var searchPanelOpen by remember { mutableStateOf(false) }
 
     var viewerOpen by remember { mutableStateOf(false) }
     var viewerInitialIndex by remember { mutableIntStateOf(0) }
@@ -200,6 +201,8 @@ private fun AppRoot(activity: MainActivity) {
                         onExitSearch = { exitSearch() },
                         onSearch = { tags, rating -> startSearch(tags, rating) },
                         onOpenSettings = { settingsOpen = true },
+                        searchPanelOpen = searchPanelOpen,
+                        onSearchPanelOpenChange = { searchPanelOpen = it },
                         onVisibleRangeChange = { range -> lastVisibleRange = range },
                         tagData = tagData,
                         backdrop = homeBackdrop,
@@ -261,7 +264,11 @@ private fun AppRoot(activity: MainActivity) {
                 },
                 updater = updater,
                 tagData = tagData,
-                onBack = { settingsOpen = false },
+                onGallery = { settingsOpen = false },
+                onSearch = {
+                    settingsOpen = false
+                    searchPanelOpen = true
+                },
                 showMessage = showMessage,
                 backdrop = settingsBackdrop,
             )
