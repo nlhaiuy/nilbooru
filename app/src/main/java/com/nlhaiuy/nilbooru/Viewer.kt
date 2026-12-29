@@ -320,7 +320,6 @@ fun ViewerScreen(
                                 if (kotlin.math.abs(dx) > 16f &&
                                     kotlin.math.abs(dx) >= kotlin.math.abs(dy)
                                 ) {
-    Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
                                     abandoned = true
                                     continue
                                 }
@@ -352,6 +351,7 @@ fun ViewerScreen(
                 }
             },
     ) {
+    Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
         // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退）
         CompositionLocalProvider(LocalGlassBackdrop provides null) {
