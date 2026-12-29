@@ -43,6 +43,21 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_SAVED_SEARCHES, "")!!.split("\n").filter { it.isNotBlank() }
         set(value) { sp.edit().putString(KEY_SAVED_SEARCHES, value.joinToString("\n")).apply() }
 
+    /** 保存的搜索上次看到的最新帖 id（看更新用）。 */
+    var savedSearchSeen: Map<String, Long>
+        get() = sp.getString(KEY_SAVED_SEEN, "")!!.split("\n")
+            .mapNotNull { line ->
+                val parts = line.split("\t")
+                if (parts.size == 2) parts[0] to (parts[1].toLongOrNull() ?: return@mapNotNull null)
+                else null
+            }.toMap()
+        set(value) {
+            sp.edit().putString(
+                KEY_SAVED_SEEN,
+                value.entries.joinToString("\n") { "${it.key}\t${it.value}" },
+            ).apply()
+        }
+
     fun clearLogin() {
         sp.edit().remove(KEY_LOGIN).remove(KEY_API_KEY).apply()
     }
@@ -62,5 +77,6 @@ class Prefs(context: Context) {
         const val KEY_VIDEO_MUTED = "video_muted"
         const val KEY_BLACKLIST = "blacklist_tags"
         const val KEY_SAVED_SEARCHES = "saved_searches"
+        const val KEY_SAVED_SEEN = "saved_search_seen"
     }
 }

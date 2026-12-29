@@ -210,6 +210,8 @@ fun HomeScreen(
     savedSearches: List<String> = emptyList(),
     onSaveSearch: (String) -> Unit = {},
     onDeleteSavedSearch: (String) -> Unit = {},
+    savedSearchSeen: Map<String, Long> = emptyMap(),
+    onMarkSavedSeen: (String, Long) -> Unit = { _, _ -> },
 ) {
     var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var rating by remember { mutableStateOf(RatingFilter.ALL) }
@@ -455,6 +457,8 @@ fun HomeScreen(
         ) {
             SearchPanel(
                 savedSearches = savedSearches,
+                savedSearchSeen = savedSearchSeen,
+                onMarkSavedSeen = onMarkSavedSeen,
                 onSaveSearch = onSaveSearch,
                 onDeleteSavedSearch = onDeleteSavedSearch,
                 tagData = tagData,
@@ -669,6 +673,8 @@ private fun SearchPanel(
     savedSearches: List<String>,
     onSaveSearch: (String) -> Unit,
     onDeleteSavedSearch: (String) -> Unit,
+    savedSearchSeen: Map<String, Long> = emptyMap(),
+    onMarkSavedSeen: (String, Long) -> Unit = { _, _ -> },
     tagData: TagDataController,
     tags: List<String>,
     onTagsChange: (List<String>) -> Unit,
@@ -683,6 +689,30 @@ private fun SearchPanel(
         selectedZh = withContext(Dispatchers.IO) { tagData.lookup(tags) }
     }
     var suggestError by remember { mutableStateOf<String?>(null) }
+    // 保存的搜索看更新：打开面板时逐条查最新帖，与上次看到的 id 比较
+    var savedNewCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var savedLatestIds by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    LaunchedEffect(savedSearches) {
+        if (savedSearches.isEmpty()) return@LaunchedEffect
+        val counts = mutableMapOf<String, Int>()
+        val latests = mutableMapOf<String, Long>()
+        for (saved in savedSearches) {
+            val posts = withContext(Dispatchers.IO) {
+                runCatching { DanbooruApi.fetchPosts(saved, 1, 20) }.getOrDefault(emptyList())
+            }
+            val latest = posts.maxOfOrNull { it.id } ?: continue
+            latests[saved] = latest
+            val seen = savedSearchSeen[saved]
+            if (seen == null) {
+                // 首次见到：记基线，不报更新
+                onMarkSavedSeen(saved, latest)
+            } else {
+                counts[saved] = posts.count { it.id > seen }
+            }
+        }
+        savedNewCounts = counts
+        savedLatestIds = latests
+    }
 
     LaunchedEffect(input, tagData.readyVersion) {
         val query = input.trim()
@@ -861,8 +891,23 @@ private fun SearchPanel(
                         color = IosColors.blue,
                         maxLines = 1,
                         modifier = Modifier.weight(1f)
-                            .clickable { onExecute(saved.split(" ").filter { it.isNotBlank() }) },
+                            .clickable {
+                                savedLatestIds[saved]?.let { onMarkSavedSeen(saved, it) }
+                                onExecute(saved.split(" ").filter { it.isNotBlank() })
+                            },
                     )
+                    val newCount = savedNewCounts[saved] ?: 0
+                    if (newCount > 0) {
+                        IosText(
+                            if (newCount >= 20) "20+ 新" else "$newCount 新",
+                            fontSize = 12.sp,
+                            color = Color.White,
+                            modifier = Modifier
+                                .background(IosColors.red, RoundedCornerShape(50))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                        Spacer(Modifier.size(6.dp))
+                    }
                     IosTextButton("删除", onClick = { onDeleteSavedSearch(saved) }, color = IosColors.red)
                 }
             }

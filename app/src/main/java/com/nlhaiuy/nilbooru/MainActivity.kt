@@ -72,6 +72,7 @@ private fun AppRoot(activity: MainActivity) {
     val prefs = remember { Prefs(activity) }
     var blacklistTags by remember { mutableStateOf(prefs.blacklistTags) }
     var savedSearches by remember { mutableStateOf(prefs.savedSearches) }
+    var savedSearchSeen by remember { mutableStateOf(prefs.savedSearchSeen) }
     val feed = remember { FeedController(scope) { blacklistTags } }
     val gridState = rememberLazyStaggeredGridState()
     var toastMessage by remember { mutableStateOf<String?>(null) }
@@ -232,6 +233,13 @@ private fun AppRoot(activity: MainActivity) {
                         tagData = tagData,
                         backdrop = homeBackdrop,
                         savedSearches = savedSearches,
+                        savedSearchSeen = savedSearchSeen,
+                        onMarkSavedSeen = { saved, latestId ->
+                            if ((savedSearchSeen[saved] ?: 0L) < latestId) {
+                                savedSearchSeen = savedSearchSeen + (saved to latestId)
+                                prefs.savedSearchSeen = savedSearchSeen
+                            }
+                        },
                         onSaveSearch = { saved ->
                             if (saved !in savedSearches) {
                                 savedSearches = savedSearches + saved
