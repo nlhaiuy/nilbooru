@@ -59,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1099,6 +1100,60 @@ fun SettingsScreen(
                 tagData.status + "。译名、别名与注释来自 amenorira/danbooru-tags-data-zh" +
                     "（MITNC-1.0），回前台自动检查、按分类增量更新。",
             )
+
+            Section("崩溃日志") {
+                var crashExpanded by remember { mutableStateOf(false) }
+                var crashTick by remember { mutableIntStateOf(0) }
+                val crashCount = remember(crashTick) { CrashLog.count(context) }
+                GlasmioListRow(
+                    "崩溃日志",
+                    detail = if (crashCount == 0) "无" else "$crashCount 条",
+                    showTopSeparator = false,
+                    onClick = { if (crashCount > 0) crashExpanded = !crashExpanded },
+                )
+                if (crashExpanded && crashCount > 0) {
+                    val crashText = remember(crashTick) { CrashLog.latestText(context).orEmpty() }
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(
+                            crashText,
+                            color = colors.secondaryContent,
+                            style = GlasmioTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                        )
+                    }
+                    GlasmioListRow(
+                        "复制日志",
+                        onClick = {
+                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                as android.content.ClipboardManager
+                            clipboard.setPrimaryClip(
+                                android.content.ClipData.newPlainText("nilbooru crash log", crashText),
+                            )
+                            showMessage("崩溃日志已复制")
+                        },
+                    )
+                    GlasmioListRow(
+                        "分享日志",
+                        onClick = {
+                            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_TEXT, crashText)
+                            }
+                            context.startActivity(
+                                android.content.Intent.createChooser(intent, "分享崩溃日志"),
+                            )
+                        },
+                    )
+                    GlasmioListRow(
+                        "清空日志",
+                        onClick = {
+                            CrashLog.clear(context)
+                            crashExpanded = false
+                            crashTick++
+                        },
+                    )
+                }
+            }
 
             Section("关于") {
                 Text(

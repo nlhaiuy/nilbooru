@@ -17,6 +17,11 @@ import okhttp3.OkHttpClient
  * 缩略图与查看器占位因此同缓存键。
  */
 class NilbooruApp : Application(), SingletonImageLoader.Factory {
+    override fun onCreate() {
+        super.onCreate()
+        CrashLog.install(this)
+    }
+
     override fun newImageLoader(context: Context): ImageLoader {
         val okHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
