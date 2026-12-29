@@ -5,6 +5,8 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -195,10 +197,23 @@ fun HomeScreen(
         }
     }
 
+    // 首页顶/底栏与查看器栏同款：overlay 层级在飞行图片上层，animateEnterExit 管淡入淡出
+    val chromeModifier = with(sharedScope) {
+        with(animatedScope) {
+            Modifier
+                .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
+                .animateEnterExit(
+                    enter = fadeIn(tween(200, delayMillis = 60)),
+                    exit = fadeOut(tween(140)),
+                )
+        }
+    }
+
     Column(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
         // iOS 大标题导航栏
         Row(
             Modifier.fillMaxWidth()
+                .then(chromeModifier)
                 .statusBarsPadding()
                 .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -243,7 +258,7 @@ fun HomeScreen(
                 selected = tab,
                 label = { it.label },
                 onSelect = onTabChange,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = chromeModifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
 
@@ -354,6 +369,7 @@ fun HomeScreen(
                 IosTabItem(BottomTab.SETTINGS, "设置", Icons.Filled.Settings),
             ),
             selected = if (searchPanelOpen) BottomTab.SEARCH else BottomTab.GALLERY,
+            modifier = chromeModifier,
             onSelect = { item ->
                 when (item) {
                     BottomTab.GALLERY -> searchPanelOpen = false
