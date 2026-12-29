@@ -30,8 +30,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -486,7 +484,6 @@ fun HomeScreen(
             exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 3 },
             modifier = Modifier.align(Alignment.BottomCenter)
                 .then(chromeModifier)
-                .imePadding()
                 .padding(horizontal = 12.dp)
                 .padding(bottom = bottomBarGap + 70.dp),
         ) {
@@ -559,7 +556,6 @@ fun GlassBottomBar(
     Row(
         modifier
             .fillMaxWidth()
-            .imePadding()
             .padding(horizontal = 21.dp)
             .padding(bottom = bottomBarGap),
         verticalAlignment = Alignment.CenterVertically,
