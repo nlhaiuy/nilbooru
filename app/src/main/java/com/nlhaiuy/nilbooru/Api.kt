@@ -404,6 +404,21 @@ object DanbooruApi {
         )
     }
 
+    fun fetchSimilarPosts(postId: Long, login: String, apiKey: String): List<Pair<Long, Double>> {
+        val body = request(
+            "GET",
+            "/iqdb_queries.json",
+            mapOf("post_id" to postId.toString(), "login" to login, "api_key" to apiKey),
+        )
+        val array = org.json.JSONArray(body)
+        return (0 until array.length()).mapNotNull { i ->
+            val json = array.optJSONObject(i) ?: return@mapNotNull null
+            val post = json.optJSONObject("post") ?: return@mapNotNull null
+            val id = post.optLong("id")
+            if (id == 0L || id == postId) null else id to json.optDouble("score")
+        }
+    }
+
     /** fav:用户 + id:帖子 能查到即已收藏（匿名可查，不带 key）。 */
     fun isFavorited(postId: Long, username: String): Boolean {
         val posts = fetchPosts("fav:$username id:$postId", page = 1, limit = 1)

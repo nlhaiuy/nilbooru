@@ -1253,6 +1253,7 @@ private fun DetailContent(
         FavoriteGroupSection(post, loginName, apiKey, showMessage)
         PoolSection(post, onTagSearch)
         CommentSection(post, loginName, apiKey, showMessage)
+        SimilarSection(post, loginName, apiKey, showMessage, onTagSearch)
 
         val groups = listOf(
             Triple("画师", post.artistTags, TagColorArtist),
@@ -1719,6 +1720,68 @@ private fun CommentSection(
                     }
                 }
             })
+        }
+    }
+}
+
+@Composable
+private fun SimilarSection(
+    post: Post,
+    loginName: String?,
+    apiKey: String?,
+    showMessage: (String) -> Unit,
+    onTagSearch: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var results by remember(post.id) { mutableStateOf<List<Pair<Long, Double>>?>(null) }
+    var loading by remember(post.id) { mutableStateOf(false) }
+    Spacer(Modifier.size(16.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IosText("相似图", fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        IosTextButton(if (loading) "查询中…" else "以图搜图", onClick = {
+            if (loginName == null || apiKey == null) {
+                showMessage("登录后可使用以图搜图")
+                return@IosTextButton
+            }
+            loading = true
+            scope.launch {
+                try {
+                    results = withContext(Dispatchers.IO) {
+                        DanbooruApi.fetchSimilarPosts(post.id, loginName, apiKey)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    showMessage("查询失败：${e.message ?: e.javaClass.simpleName}")
+                } finally {
+                    loading = false
+                }
+            }
+        })
+    }
+    val list = results
+    if (list != null) {
+        if (list.isEmpty()) {
+            IosText("没有找到相似图", color = IosColors.secondaryLabel, fontSize = 14.sp)
+        } else {
+            for ((id, score) in list) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IosText(
+                        "#$id",
+                        fontSize = 16.sp,
+                        color = IosColors.blue,
+                        modifier = Modifier.weight(1f).clickable { onTagSearch("id:$id") },
+                    )
+                    IosText(
+                        "相似度 ${(score * 100).toInt()}%",
+                        color = IosColors.secondaryLabel,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
         }
     }
 }
