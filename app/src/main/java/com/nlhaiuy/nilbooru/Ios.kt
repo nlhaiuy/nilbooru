@@ -191,11 +191,11 @@ fun IosButton(
             onClick = onClick,
             backdrop = backdrop,
             modifier = modifier,
-            height = 48.dp,
+            height = 52.dp,
             horizontalPadding = 22.dp,
             tint = IosColors.blue,
         ) {
-            IosText(text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            IosText(text, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         }
     } else {
         Box(
@@ -203,10 +203,10 @@ fun IosButton(
                 .clip(RoundedCornerShape(50))
                 .background(if (enabled) IosColors.blue else IosColors.tertiaryLabel)
                 .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                .padding(horizontal = 22.dp, vertical = 13.dp),
+                .padding(horizontal = 22.dp, vertical = 15.dp),
             contentAlignment = Alignment.Center,
         ) {
-            IosText(text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            IosText(text, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -307,20 +307,20 @@ fun IosSearchField(
             .clip(RoundedCornerShape(50))
             .background(Color.White.copy(alpha = 0.6f))
             .border(0.5.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(50))
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IosIcon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = IosColors.secondaryLabel)
         Spacer(Modifier.size(6.dp))
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) {
-                IosText(placeholder, color = IosColors.secondaryLabel, fontSize = 16.sp, maxLines = 1)
+                IosText(placeholder, color = IosColors.secondaryLabel, fontSize = 17.sp, maxLines = 1)
             }
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
-                textStyle = TextStyle(color = IosColors.label, fontSize = 16.sp),
+                textStyle = TextStyle(color = IosColors.label, fontSize = 17.sp),
                 cursorBrush = SolidColor(IosColors.blue),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSearch() }),
@@ -343,12 +343,12 @@ fun IosFormField(
         modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IosText(label, fontSize = 16.sp, modifier = Modifier.size(width = 84.dp, height = 22.dp))
+        IosText(label, fontSize = 17.sp, modifier = Modifier.size(width = 84.dp, height = 22.dp))
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
-            textStyle = TextStyle(color = IosColors.label, fontSize = 16.sp),
+            textStyle = TextStyle(color = IosColors.label, fontSize = 17.sp),
             cursorBrush = SolidColor(IosColors.blue),
             visualTransformation = visualTransformation,
             modifier = Modifier.weight(1f),
@@ -399,12 +399,12 @@ fun IosListRow(
         modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 18.dp, vertical = 15.dp),
+            .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IosText(title, color = titleColor, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        IosText(title, color = titleColor, fontSize = 17.sp, modifier = Modifier.weight(1f))
         if (value != null) {
-            IosText(value, color = IosColors.secondaryLabel, fontSize = 16.sp)
+            IosText(value, color = IosColors.secondaryLabel, fontSize = 17.sp)
         }
         if (trailing != null) trailing()
     }
@@ -458,7 +458,7 @@ fun IosChip(
             .clip(RoundedCornerShape(50))
             .background(if (selected) IosColors.blue else IosColors.chipBackground)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
         IosText(
             text,
@@ -500,19 +500,19 @@ fun IosSheet(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
                     .heightIn(max = 640.dp)
                     .offset { IntOffset(0, dragOffset.roundToInt().coerceAtLeast(0)) }
                     .then(
                         if (backdrop != null) {
                             Modifier.glassPanel(
                                 backdrop,
-                                cornerRadius = 36.dp,
+                                cornerRadius = 34.dp,
                                 surfaceColor = Color.White.copy(alpha = 0.62f),
                             )
                         } else {
                             Modifier
-                                .clip(RoundedCornerShape(36.dp))
+                                .clip(RoundedCornerShape(34.dp))
                                 .background(Color.White.copy(alpha = 0.92f))
                         },
                     )

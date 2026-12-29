@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
@@ -233,7 +234,10 @@ fun HomeScreen(
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val gridTopPadding = statusTop + if (isSearch) 68.dp else 120.dp
-        val gridBottomPadding = navBottom + 92.dp
+        // iOS 26 标签栏实测：胶囊高 62、距屏底 21（苹果不公布尺寸，真机实测值）；
+        // 三键导航时避开导航键。网格底部留白 = 底距 + 胶囊高 + 12
+        val bottomBarGap = maxOf(21.dp, navBottom + 4.dp)
+        val gridBottomPadding = bottomBarGap + 74.dp
 
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
           // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退），如重试按钮走实色
@@ -358,7 +362,7 @@ fun HomeScreen(
                             tint = IosColors.label,
                         )
                     }
-                    Spacer(Modifier.size(8.dp))
+                    Spacer(Modifier.size(12.dp))
                     Box(
                         Modifier.weight(1f)
                             .height(44.dp)
@@ -386,7 +390,7 @@ fun HomeScreen(
                         IosText("nilbooru", fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                Spacer(Modifier.size(8.dp))
+                Spacer(Modifier.size(12.dp))
                 val tabs = if (loggedIn) {
                     listOf(HomeTab.LATEST, HomeTab.HOT, HomeTab.FAV)
                 } else {
@@ -411,7 +415,7 @@ fun HomeScreen(
                 .then(chromeModifier)
                 .imePadding()
                 .padding(horizontal = 12.dp)
-                .padding(bottom = navBottom + 86.dp),
+                .padding(bottom = bottomBarGap + 70.dp),
         ) {
             SearchPanel(
                 tagData = tagData,
@@ -427,12 +431,14 @@ fun HomeScreen(
         }
 
         // 底部悬浮：液态玻璃标签胶囊 + 独立玻璃搜索圆钮（iOS 26 pattern）
+        // 实测规格：胶囊高 62、宽 n×86+16（2 tab=188）、距左/右/底 21，
+        // 搜索圆 62、与胶囊间隔 8，选中块 54（LiquidTabs 内 height-8）
         Row(
             Modifier.align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .then(chromeModifier)
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 21.dp)
+                .padding(bottom = bottomBarGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LiquidTabs(
@@ -445,8 +451,8 @@ fun HomeScreen(
                 },
                 backdrop = backdrop,
                 tabsCount = 2,
-                modifier = Modifier.weight(1f),
-                height = 64.dp,
+                modifier = Modifier.width(188.dp),
+                height = 62.dp,
             ) {
                 LiquidTabItem(onClick = { searchPanelOpen = false }) {
                     IosIcon(
@@ -455,7 +461,7 @@ fun HomeScreen(
                         modifier = Modifier.size(24.dp),
                         tint = IosColors.secondaryLabel,
                     )
-                    IosText("图库", color = IosColors.secondaryLabel, fontSize = 11.sp)
+                    IosText("图库", color = IosColors.secondaryLabel, fontSize = 10.sp)
                 }
                 LiquidTabItem(onClick = onOpenSettings) {
                     IosIcon(
@@ -464,15 +470,15 @@ fun HomeScreen(
                         modifier = Modifier.size(24.dp),
                         tint = IosColors.secondaryLabel,
                     )
-                    IosText("设置", color = IosColors.secondaryLabel, fontSize = 11.sp)
+                    IosText("设置", color = IosColors.secondaryLabel, fontSize = 10.sp)
                 }
             }
-            Spacer(Modifier.size(12.dp))
+            Spacer(Modifier.weight(1f))
             LiquidButton(
                 onClick = { searchPanelOpen = !searchPanelOpen },
                 backdrop = backdrop,
-                modifier = Modifier.size(64.dp),
-                height = 64.dp,
+                modifier = Modifier.size(62.dp),
+                height = 62.dp,
                 horizontalPadding = 0.dp,
                 tint = if (searchPanelOpen) IosColors.blue else Color.Unspecified,
                 surfaceColor = if (searchPanelOpen) {
@@ -981,7 +987,7 @@ fun SettingsScreen(
                 tint = IosColors.label,
             )
         }
-        Spacer(Modifier.size(8.dp))
+        Spacer(Modifier.size(12.dp))
         Box(
             Modifier.height(44.dp)
                 .glassCapsule(backdrop)

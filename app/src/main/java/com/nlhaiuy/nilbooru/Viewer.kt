@@ -43,7 +43,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -394,7 +396,7 @@ fun ViewerScreen(
                             tint = IosColors.label,
                         )
                     }
-                    Spacer(Modifier.size(8.dp))
+                    Spacer(Modifier.size(12.dp))
                     Box(
                         Modifier.height(44.dp)
                             .glassCapsule(backdrop)
@@ -429,7 +431,7 @@ fun ViewerScreen(
                                 }
                             },
                         )
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = 28.dp, vertical = 8.dp),
                     ) {
                         VideoControlBar(
                             isPlaying = videoControls.isPlaying,
@@ -466,7 +468,8 @@ fun ViewerScreen(
                         )
                     }
                 }
-                // 底部悬浮玻璃操作胶囊
+                // 底部悬浮玻璃操作胶囊：与首页标签栏同规格（高 62、距边/底 21，实测值）
+                val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 Row(
                     Modifier.fillMaxWidth()
                         .then(
@@ -481,10 +484,11 @@ fun ViewerScreen(
                                 }
                             },
                         )
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .padding(horizontal = 21.dp)
+                        .padding(bottom = maxOf(21.dp, navBottom + 4.dp))
+                        .height(62.dp)
                         .glassCapsule(backdrop)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -583,10 +587,10 @@ private fun ViewerAction(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
     ) {
         IosIcon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
-        IosText(label, color = tint, fontSize = 12.sp)
+        IosText(label, color = tint, fontSize = 10.sp)
     }
 }
 
@@ -983,6 +987,8 @@ private fun VideoControlBar(
     val backdrop = LocalGlassBackdrop.current
     Row(
         Modifier.fillMaxWidth()
+            // iOS 26 底部工具栏胶囊高 48（实测值）
+            .height(48.dp)
             .then(
                 if (backdrop != null) {
                     Modifier.glassCapsule(
