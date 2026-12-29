@@ -504,6 +504,31 @@ fun ViewerScreen(
                         tint = if (isFav) IosColors.red else IosColors.label,
                         onClick = { post?.let { toggleFavorite(it) } },
                     )
+                    ViewerAction(
+                        icon = SfHandThumbsup,
+                        label = "点赞",
+                        onClick = {
+                            if (post != null) {
+                                if (loginName == null || apiKey == null) {
+                                    onNeedLogin()
+                                } else {
+                                    scope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) {
+                                                DanbooruApi.votePost(post.id, 1, loginName, apiKey)
+                                            }
+                                            haptics.confirm()
+                                            showMessage("已点赞")
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            showMessage("点赞失败：${e.message ?: e.javaClass.simpleName}")
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    )
                     if (post != null && !post.isVideo && !post.isGif && !post.isUgoira) {
                         val alreadyOriginal = post.viewerUrl == post.originalUrl
                         val requested = originalPostId == post.id
@@ -563,6 +588,9 @@ fun ViewerScreen(
             DetailContent(
                 post = post,
                 tagData = tagData,
+                loginName = loginName,
+                apiKey = apiKey,
+                showMessage = showMessage,
                 onTagSearch = { tag ->
                     detailOpen = false
                     onTagSearch(tag)
@@ -1175,6 +1203,9 @@ private fun formatVideoTime(ms: Long): String {
 private fun DetailContent(
     post: Post,
     tagData: TagDataController,
+    loginName: String?,
+    apiKey: String?,
+    showMessage: (String) -> Unit,
     onTagSearch: (String) -> Unit,
     onCopyLink: () -> Unit,
     onShare: () -> Unit,
@@ -1218,6 +1249,8 @@ private fun DetailContent(
         if (post.hasChildren) InfoRow("子帖", "有")
         if (post.isDeleted) InfoRow("状态", "已删除")
         if (post.isBanned) InfoRow("状态", "已封禁")
+
+        FavoriteGroupSection(post, loginName, apiKey, showMessage)
 
         val groups = listOf(
             Triple("画师", post.artistTags, TagColorArtist),
@@ -1473,4 +1506,101 @@ fun downloadOriginal(context: Context, post: Post): String {
         throw e
     }
     return "已保存到 $relativePath/$fileName"
+}
+
+@Composable
+private fun FavoriteGroupSection(
+    post: Post,
+    loginName: String?,
+    apiKey: String?,
+    showMessage: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var groups by remember { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
+    var loaded by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    LaunchedEffect(loginName) {
+        if (loginName != null) {
+            groups = withContext(Dispatchers.IO) {
+                runCatching { DanbooruApi.fetchFavoriteGroups(loginName) }.getOrDefault(emptyList())
+            }
+            loaded = true
+        }
+    }
+    Spacer(Modifier.size(16.dp))
+    IosText("收藏分组", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.size(8.dp))
+    if (loginName == null || apiKey == null) {
+        IosText("登录后可加入收藏分组", color = IosColors.secondaryLabel, fontSize = 14.sp)
+        return
+    }
+    if (!loaded) {
+        IosText("加载中…", color = IosColors.secondaryLabel, fontSize = 14.sp)
+    } else if (groups.isEmpty()) {
+        IosText("暂无分组，在下面新建", color = IosColors.secondaryLabel, fontSize = 14.sp)
+    } else {
+        for (group in groups) {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IosText(group.name, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                IosText("${group.postCount} 张", color = IosColors.secondaryLabel, fontSize = 13.sp)
+                Spacer(Modifier.size(8.dp))
+                IosTextButton("加入", onClick = {
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                DanbooruApi.addPostToFavoriteGroup(group.id, post.id, loginName, apiKey)
+                            }
+                            showMessage("已加入分组「${group.name}」")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            showMessage("加入失败：${e.message ?: e.javaClass.simpleName}")
+                        }
+                    }
+                })
+            }
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.foundation.text.BasicTextField(
+            value = newName,
+            onValueChange = { newName = it },
+            singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(color = IosColors.label, fontSize = 16.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(IosColors.blue),
+            modifier = Modifier.weight(1f),
+            decorationBox = { inner ->
+                if (newName.isEmpty()) {
+                    IosText("新建分组名", color = IosColors.tertiaryLabel, fontSize = 16.sp)
+                }
+                inner()
+            },
+        )
+        IosTextButton("新建并加入", onClick = {
+            val name = newName.trim()
+            if (name.isEmpty()) return@IosTextButton
+            scope.launch {
+                try {
+                    val group = withContext(Dispatchers.IO) {
+                        val created = DanbooruApi.createFavoriteGroup(name, loginName, apiKey)
+                        DanbooruApi.addPostToFavoriteGroup(created.id, post.id, loginName, apiKey)
+                        created
+                    }
+                    groups = groups + group
+                    newName = ""
+                    showMessage("已新建分组「$name」并加入")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    showMessage("新建失败：${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        })
+    }
 }

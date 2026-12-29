@@ -181,6 +181,8 @@ fun normalizeTagInput(raw: String): String =
 fun buildSearchTags(tags: List<String>, rating: RatingFilter): String =
     (tags.filter { it.isNotBlank() } + listOfNotNull(rating.tag)).joinToString(" ")
 
+data class FavoriteGroup(val id: Long, val name: String, val postCount: Int)
+
 data class FeedQuery(val tagsQuery: String, val title: String, val isSearch: Boolean)
 
 fun latestQuery() = FeedQuery(tagsQuery = "", title = "最新", isSearch = false)
@@ -216,7 +218,7 @@ object DanbooruApi {
             conn.setRequestProperty("Accept", "application/json")
             conn.connectTimeout = 15_000
             conn.readTimeout = 30_000
-            if (method == "POST") {
+            if (method == "POST" || method == "PUT") {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Length", "0")
                 conn.outputStream.use { }
@@ -304,6 +306,53 @@ object DanbooruApi {
             "DELETE",
             "/favorites/$postId.json",
             mapOf("login" to login, "api_key" to apiKey),
+        )
+    }
+
+    fun votePost(postId: Long, score: Int, login: String, apiKey: String) {
+        request(
+            "POST",
+            "/posts/$postId/votes.json",
+            mapOf("score" to score.toString(), "login" to login, "api_key" to apiKey),
+        )
+    }
+
+    fun fetchFavoriteGroups(username: String): List<FavoriteGroup> {
+        val body = request(
+            "GET",
+            "/favorite_groups.json",
+            mapOf("search[creator_name]" to username, "limit" to "100"),
+        )
+        val array = org.json.JSONArray(body)
+        return (0 until array.length()).map { i ->
+            val json = array.getJSONObject(i)
+            FavoriteGroup(
+                id = json.optLong("id"),
+                name = json.optString("name"),
+                postCount = json.optInt("post_count"),
+            )
+        }
+    }
+
+    fun createFavoriteGroup(name: String, login: String, apiKey: String): FavoriteGroup {
+        val body = request(
+            "POST",
+            "/favorite_groups.json",
+            mapOf(
+                "favorite_group[name]" to name,
+                "login" to login,
+                "api_key" to apiKey,
+            ),
+        )
+        val json = JSONObject(body)
+        return FavoriteGroup(json.optLong("id"), json.optString("name"), json.optInt("post_count"))
+    }
+
+    fun addPostToFavoriteGroup(groupId: Long, postId: Long, login: String, apiKey: String) {
+        request(
+            "PUT",
+            "/favorite_groups/$groupId/add_post.json",
+            mapOf("post_id" to postId.toString(), "login" to login, "api_key" to apiKey),
         )
     }
 

@@ -138,3 +138,18 @@ val SfSquareAndArrowUp: ImageVector = sfIcon("square.and.arrow.up") {
         moveTo(5f, 12f); lineTo(5f, 20f); lineTo(19f, 20f); lineTo(19f, 12f)
     }
 }
+
+val SfHandThumbsup: ImageVector = sfIcon("hand.thumbsup") {
+    strokePath {
+        moveTo(7f, 21f); lineTo(7f, 10f)
+        moveTo(7f, 10f)
+        curveTo(10f, 9.5f, 11.5f, 7f, 12f, 3.5f)
+        curveTo(14.5f, 4f, 15f, 6.5f, 14.2f, 9f)
+        lineTo(19f, 9f)
+        curveTo(20.2f, 9f, 20.8f, 10f, 20.4f, 11.2f)
+        lineTo(18.6f, 19f)
+        curveTo(18.3f, 20.2f, 17.4f, 21f, 16.2f, 21f)
+        lineTo(7f, 21f)
+        moveTo(3.5f, 10f); lineTo(7f, 10f); lineTo(7f, 21f); lineTo(3.5f, 21f); close()
+    }
+}
