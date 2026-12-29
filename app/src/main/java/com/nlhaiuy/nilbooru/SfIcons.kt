@@ -113,6 +113,14 @@ val SfChevronLeft: ImageVector = sfIcon("chevron.left") {
     }
 }
 
+val SfChevronRight: ImageVector = sfIcon("chevron.right") {
+    strokePath {
+        moveTo(9.5f, 5f)
+        lineTo(16f, 12f)
+        lineTo(9.5f, 19f)
+    }
+}
+
 val SfXmark: ImageVector = sfIcon("xmark") {
     strokePath {
         moveTo(6f, 6f); lineTo(18f, 18f)

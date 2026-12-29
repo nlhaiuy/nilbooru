@@ -16,6 +16,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.rotate
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -1244,23 +1248,59 @@ private fun DetailContent(
             .padding(horizontal = 20.dp)
             .padding(bottom = 36.dp),
     ) {
-        IosText("#${post.id}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.size(8.dp))
-        InfoRow("分数", post.score.toString())
-        InfoRow("收藏数", post.favCount.toString())
-        InfoRow("尺寸", "${post.width} × ${post.height}")
-        InfoRow("文件大小", formatBytes(post.fileSize))
-        InfoRow("分级", post.rating)
-        InfoRow("上传时间", formatCreatedAt(post.createdAt))
-        if (post.parentId != null) InfoRow("父帖", "#${post.parentId}")
-        if (post.hasChildren) InfoRow("子帖", "有")
-        if (post.isDeleted) InfoRow("状态", "已删除")
-        if (post.isBanned) InfoRow("状态", "已封禁")
-
-        FavoriteGroupSection(post, loginName, apiKey, showMessage)
-        PoolSection(post, onTagSearch)
-        CommentSection(post, loginName, apiKey, showMessage)
-        SimilarSection(post, loginName, apiKey, showMessage, onTagSearch)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IosText("#${post.id}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            if (post.isDeleted || post.isBanned) {
+                Spacer(Modifier.size(10.dp))
+                IosText(
+                    if (post.isBanned) "已封禁" else "已删除",
+                    color = IosColors.red,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Spacer(Modifier.size(6.dp))
+        val ratingName = when (post.rating) {
+            "g" -> "全年龄"
+            "s" -> "敏感"
+            "q" -> "暧昧"
+            "e" -> "露骨"
+            else -> post.rating
+        }
+        IosText(
+            "分数 ${post.score} · 收藏 ${post.favCount} · " +
+                "${post.width} × ${post.height} · $ratingName · ${formatBytes(post.fileSize)}",
+            color = IosColors.secondaryLabel,
+            fontSize = 14.sp,
+        )
+        Spacer(Modifier.size(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IosText(
+                formatCreatedAt(post.createdAt),
+                color = IosColors.tertiaryLabel,
+                fontSize = 13.sp,
+            )
+            val parentId = post.parentId
+            if (parentId != null) {
+                Spacer(Modifier.size(12.dp))
+                IosText(
+                    "父帖 #$parentId",
+                    color = IosColors.blue,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable { onTagSearch("id:$parentId") },
+                )
+            }
+            if (post.hasChildren) {
+                Spacer(Modifier.size(12.dp))
+                IosText(
+                    "子帖",
+                    color = IosColors.blue,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable { onTagSearch("parent:${post.id}") },
+                )
+            }
+        }
 
         val groups = listOf(
             Triple("画师", post.artistTags, TagColorArtist),
@@ -1290,20 +1330,24 @@ private fun DetailContent(
                             .clickable { selectedTag = tag }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
-                        if (zh == null) {
-                            IosText(tag, color = color, fontSize = 13.sp)
-                        } else {
-                            Column {
-                                IosText(zh, color = color, fontSize = 13.sp)
-                                IosText(tag, color = color.copy(alpha = 0.65f), fontSize = 11.sp)
-                            }
-                        }
+                        // 单行 chip：中文优先，原名在标签信息里看
+                        IosText(zh ?: tag, color = color, fontSize = 13.sp)
                     }
                 }
             }
         }
 
         Spacer(Modifier.size(20.dp))
+        IosDivider()
+        FavoriteGroupSection(post, loginName, apiKey, showMessage)
+        PoolSection(post, onTagSearch)
+        IosDivider()
+        CommentSection(post, loginName, apiKey, showMessage)
+        IosDivider()
+        SimilarSection(post, loginName, apiKey, showMessage, onTagSearch)
+        IosDivider()
+
+        Spacer(Modifier.size(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IosTextButton("原帖链接", onClick = { openUrl(context, post.pageUrl) })
             val source = post.source
@@ -1508,6 +1552,44 @@ fun downloadOriginal(context: Context, post: Post): String {
     return "已保存到 $relativePath/$fileName"
 }
 
+/**
+ * 详情折叠行（iOS disclosure 式）：标题 + 右侧值 + 箭头，
+ * 展开内容在行下方动画展开。分组/评论共用。
+ */
+@Composable
+private fun DetailDisclosureRow(
+    title: String,
+    value: String?,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        label = "disclosureChevron",
+    )
+    Row(
+        Modifier.fillMaxWidth().clickable { onToggle() }.padding(vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IosText(
+            title,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
+        if (value != null) {
+            IosText(value, color = IosColors.secondaryLabel, fontSize = 14.sp)
+            Spacer(Modifier.size(6.dp))
+        }
+        IosIcon(
+            SfChevronRight,
+            contentDescription = if (expanded) "收起$title" else "展开$title",
+            modifier = Modifier.size(16.dp).rotate(rotation),
+            tint = IosColors.tertiaryLabel,
+        )
+    }
+}
+
 @Composable
 private fun FavoriteGroupSection(
     post: Post,
@@ -1516,116 +1598,151 @@ private fun FavoriteGroupSection(
     showMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var groups by remember { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
-    var loaded by remember { mutableStateOf(false) }
-    var newName by remember { mutableStateOf("") }
-    LaunchedEffect(loginName) {
-        if (loginName != null) {
+    var expanded by remember(post.id) { mutableStateOf(false) }
+    var groups by remember(post.id) { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
+    var loaded by remember(post.id) { mutableStateOf(false) }
+    var loadFailed by remember(post.id) { mutableStateOf(false) }
+    var reloadKey by remember(post.id) { mutableStateOf(0) }
+    var newName by remember(post.id) { mutableStateOf("") }
+    // 展开才加载分组，打开详情不发这个请求
+    LaunchedEffect(expanded, loginName, reloadKey) {
+        if (!expanded || loginName == null || (loaded && reloadKey == 0)) return@LaunchedEffect
+        loadFailed = false
+        try {
             groups = withContext(Dispatchers.IO) {
-                runCatching { DanbooruApi.fetchFavoriteGroups(loginName) }.getOrDefault(emptyList())
+                DanbooruApi.fetchFavoriteGroups(loginName)
             }
             loaded = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            loadFailed = true
         }
     }
-    Spacer(Modifier.size(16.dp))
-    IosText("收藏分组", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-    Spacer(Modifier.size(8.dp))
-    if (loginName == null || apiKey == null) {
-        IosText("登录后可加入收藏分组", color = IosColors.secondaryLabel, fontSize = 14.sp)
-        return
-    }
-    if (!loaded) {
-        IosText("加载中…", color = IosColors.secondaryLabel, fontSize = 14.sp)
-    } else if (groups.isEmpty()) {
-        IosText("暂无分组，在下面新建", color = IosColors.secondaryLabel, fontSize = 14.sp)
-    } else {
-        for (group in groups) {
-            val joined = post.id in group.postIds
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IosText(group.name, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
-                IosText("${group.postCount} 张", color = IosColors.secondaryLabel, fontSize = 13.sp)
-                Spacer(Modifier.size(8.dp))
-                IosTextButton(if (joined) "已加入 · 移出" else "加入", onClick = {
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) {
-                                if (joined) {
-                                    DanbooruApi.removePostFromFavoriteGroup(group.id, post.id, loginName, apiKey)
-                                } else {
-                                    DanbooruApi.addPostToFavoriteGroup(group.id, post.id, loginName, apiKey)
+    val joinedCount = groups.count { post.id in it.postIds }
+    DetailDisclosureRow(
+        title = "收藏分组",
+        value = when {
+            loginName == null || apiKey == null -> "未登录"
+            loaded && joinedCount > 0 -> "已加入 $joinedCount 个"
+            else -> null
+        },
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+    )
+    AnimatedVisibility(
+        visible = expanded,
+        enter = expandVertically(),
+        exit = shrinkVertically(),
+    ) {
+        Column(Modifier.padding(bottom = 14.dp)) {
+            if (loginName == null || apiKey == null) {
+                IosText("登录后可加入收藏分组", color = IosColors.secondaryLabel, fontSize = 14.sp)
+                return@Column
+            }
+            if (loadFailed) {
+                IosText(
+                    "加载失败，点按重试",
+                    color = IosColors.red,
+                    fontSize = 14.sp,
+                    modifier = Modifier.clickable { reloadKey++ },
+                )
+                return@Column
+            }
+            if (!loaded) {
+                IosText("加载中…", color = IosColors.secondaryLabel, fontSize = 14.sp)
+            } else if (groups.isEmpty()) {
+                IosText("暂无分组，在下面新建", color = IosColors.secondaryLabel, fontSize = 14.sp)
+            } else {
+                for (group in groups) {
+                    val joined = post.id in group.postIds
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IosText(group.name, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                        IosText("${group.postCount} 张", color = IosColors.secondaryLabel, fontSize = 13.sp)
+                        Spacer(Modifier.size(8.dp))
+                        IosTextButton(if (joined) "已加入 · 移出" else "加入", onClick = {
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        if (joined) {
+                                            DanbooruApi.removePostFromFavoriteGroup(group.id, post.id, loginName, apiKey)
+                                        } else {
+                                            DanbooruApi.addPostToFavoriteGroup(group.id, post.id, loginName, apiKey)
+                                        }
+                                    }
+                                    groups = groups.map {
+                                        if (it.id == group.id) {
+                                            it.copy(
+                                                postIds = if (joined) it.postIds - post.id else it.postIds + post.id,
+                                                postCount = it.postCount + if (joined) -1 else 1,
+                                            )
+                                        } else it
+                                    }
+                                    showMessage(if (joined) "已移出分组「${group.name}」" else "已加入分组「${group.name}」")
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    showMessage("操作失败：${e.message ?: e.javaClass.simpleName}")
                                 }
                             }
-                            groups = groups.map {
-                                if (it.id == group.id) {
-                                    it.copy(
-                                        postIds = if (joined) it.postIds - post.id else it.postIds + post.id,
-                                        postCount = it.postCount + if (joined) -1 else 1,
-                                    )
-                                } else it
+                        })
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                androidx.compose.foundation.text.BasicTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = IosColors.label, fontSize = 16.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(IosColors.blue),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        if (newName.isEmpty()) {
+                            IosText("新建分组名", color = IosColors.tertiaryLabel, fontSize = 16.sp)
+                        }
+                        inner()
+                    },
+                )
+                IosTextButton("新建并加入", onClick = {
+                    val name = newName.trim()
+                    if (name.isEmpty()) return@IosTextButton
+                    scope.launch {
+                        try {
+                            val existing = groups.firstOrNull { it.name.equals(name, ignoreCase = true) }
+                            val group = withContext(Dispatchers.IO) {
+                                val target = existing ?: DanbooruApi.createFavoriteGroup(name, loginName, apiKey)
+                                if (post.id !in target.postIds) {
+                                    DanbooruApi.addPostToFavoriteGroup(target.id, post.id, loginName, apiKey)
+                                }
+                                target
                             }
-                            showMessage(if (joined) "已移出分组「${group.name}」" else "已加入分组「${group.name}」")
+                            groups = if (existing == null) {
+                                groups + group.copy(postIds = listOf(post.id), postCount = 1)
+                            } else {
+                                groups.map {
+                                    if (it.id == group.id && post.id !in it.postIds) {
+                                        it.copy(postIds = it.postIds + post.id, postCount = it.postCount + 1)
+                                    } else it
+                                }
+                            }
+                            newName = ""
+                            showMessage("已新建分组「$name」并加入")
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            showMessage("操作失败：${e.message ?: e.javaClass.simpleName}")
+                            showMessage("新建失败：${e.message ?: e.javaClass.simpleName}")
                         }
                     }
                 })
             }
         }
-    }
-    Row(
-        Modifier.fillMaxWidth().padding(top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        androidx.compose.foundation.text.BasicTextField(
-            value = newName,
-            onValueChange = { newName = it },
-            singleLine = true,
-            textStyle = androidx.compose.ui.text.TextStyle(color = IosColors.label, fontSize = 16.sp),
-            cursorBrush = androidx.compose.ui.graphics.SolidColor(IosColors.blue),
-            modifier = Modifier.weight(1f),
-            decorationBox = { inner ->
-                if (newName.isEmpty()) {
-                    IosText("新建分组名", color = IosColors.tertiaryLabel, fontSize = 16.sp)
-                }
-                inner()
-            },
-        )
-        IosTextButton("新建并加入", onClick = {
-            val name = newName.trim()
-            if (name.isEmpty()) return@IosTextButton
-            scope.launch {
-                try {
-                    val existing = groups.firstOrNull { it.name.equals(name, ignoreCase = true) }
-                    val group = withContext(Dispatchers.IO) {
-                        val target = existing ?: DanbooruApi.createFavoriteGroup(name, loginName, apiKey)
-                        if (post.id !in target.postIds) {
-                            DanbooruApi.addPostToFavoriteGroup(target.id, post.id, loginName, apiKey)
-                        }
-                        target
-                    }
-                    groups = if (existing == null) {
-                        groups + group.copy(postIds = listOf(post.id), postCount = 1)
-                    } else {
-                        groups.map {
-                            if (it.id == group.id && post.id !in it.postIds) {
-                                it.copy(postIds = it.postIds + post.id, postCount = it.postCount + 1)
-                            } else it
-                        }
-                    }
-                    newName = ""
-                    showMessage("已新建分组「$name」并加入")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    showMessage("新建失败：${e.message ?: e.javaClass.simpleName}")
-                }
-            }
-        })
     }
 }
 
@@ -1640,9 +1757,13 @@ private fun PoolSection(post: Post, onTagSearch: (String) -> Unit) {
         loaded = true
     }
     if (!loaded || pools.isEmpty()) return
-    Spacer(Modifier.size(16.dp))
-    IosText("所属图集", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-    Spacer(Modifier.size(8.dp))
+    IosDivider()
+    IosText(
+        "所属图集",
+        fontSize = 17.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(top = 13.dp, bottom = 4.dp),
+    )
     for (pool in pools) {
         Row(
             Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -1658,6 +1779,7 @@ private fun PoolSection(post: Post, onTagSearch: (String) -> Unit) {
             IosText("${pool.postCount} 张", color = IosColors.secondaryLabel, fontSize = 13.sp)
         }
     }
+    Spacer(Modifier.size(10.dp))
 }
 
 @Composable
@@ -1668,79 +1790,108 @@ private fun CommentSection(
     showMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    var expanded by remember(post.id) { mutableStateOf(false) }
     var comments by remember(post.id) { mutableStateOf<List<PostComment>>(emptyList()) }
     var loaded by remember(post.id) { mutableStateOf(false) }
+    var loadFailed by remember(post.id) { mutableStateOf(false) }
     var draft by remember(post.id) { mutableStateOf("") }
     var refreshKey by remember(post.id) { mutableStateOf(0) }
-    LaunchedEffect(post.id, refreshKey) {
-        comments = withContext(Dispatchers.IO) {
-            runCatching { DanbooruApi.fetchComments(post.id) }.getOrDefault(emptyList())
-        }
-        loaded = true
-    }
-    Spacer(Modifier.size(16.dp))
-    IosText("评论", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-    Spacer(Modifier.size(8.dp))
-    if (!loaded) {
-        IosText("加载中…", color = IosColors.secondaryLabel, fontSize = 14.sp)
-    } else if (comments.isEmpty()) {
-        IosText("暂无评论", color = IosColors.secondaryLabel, fontSize = 14.sp)
-    } else {
-        for (comment in comments) {
-            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IosText(comment.creatorName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.size(8.dp))
-                    IosText(
-                        formatCreatedAt(comment.createdAt),
-                        color = IosColors.secondaryLabel,
-                        fontSize = 12.sp,
-                    )
-                    if (comment.score != 0) {
-                        Spacer(Modifier.size(8.dp))
-                        IosText("${comment.score}", color = IosColors.secondaryLabel, fontSize = 12.sp)
-                    }
-                }
-                IosText(comment.body, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
+    // 展开才加载评论，打开详情不发这个请求
+    LaunchedEffect(expanded, post.id, refreshKey) {
+        if (!expanded) return@LaunchedEffect
+        loadFailed = false
+        try {
+            comments = withContext(Dispatchers.IO) {
+                DanbooruApi.fetchComments(post.id)
             }
+            loaded = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            loadFailed = true
         }
     }
-    if (loginName != null && apiKey != null) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            androidx.compose.foundation.text.BasicTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                textStyle = androidx.compose.ui.text.TextStyle(color = IosColors.label, fontSize = 16.sp),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(IosColors.blue),
-                modifier = Modifier.weight(1f),
-                decorationBox = { inner ->
-                    if (draft.isEmpty()) {
-                        IosText("写评论…", color = IosColors.tertiaryLabel, fontSize = 16.sp)
-                    }
-                    inner()
-                },
-            )
-            IosTextButton("发送", onClick = {
-                val text = draft.trim()
-                if (text.isEmpty()) return@IosTextButton
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            DanbooruApi.postComment(post.id, text, loginName, apiKey)
+    DetailDisclosureRow(
+        title = "评论",
+        value = if (loaded) "${comments.size} 条" else null,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+    )
+    AnimatedVisibility(
+        visible = expanded,
+        enter = expandVertically(),
+        exit = shrinkVertically(),
+    ) {
+        Column(Modifier.padding(bottom = 14.dp)) {
+            if (loadFailed) {
+                IosText(
+                    "加载失败，点按重试",
+                    color = IosColors.red,
+                    fontSize = 14.sp,
+                    modifier = Modifier.clickable { refreshKey++ },
+                )
+            } else if (!loaded) {
+                IosText("加载中…", color = IosColors.secondaryLabel, fontSize = 14.sp)
+            } else if (comments.isEmpty()) {
+                IosText("暂无评论", color = IosColors.secondaryLabel, fontSize = 14.sp)
+            } else {
+                for (comment in comments) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IosText(comment.creatorName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.size(8.dp))
+                            IosText(
+                                formatCreatedAt(comment.createdAt),
+                                color = IosColors.secondaryLabel,
+                                fontSize = 12.sp,
+                            )
+                            if (comment.score != 0) {
+                                Spacer(Modifier.size(8.dp))
+                                IosText("${comment.score}", color = IosColors.secondaryLabel, fontSize = 12.sp)
+                            }
                         }
-                        draft = ""
-                        refreshKey++
-                        showMessage("评论已发送")
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        showMessage("发送失败：${e.message ?: e.javaClass.simpleName}")
+                        IosText(comment.body, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
                     }
                 }
-            })
+            }
+            if (loginName != null && apiKey != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    androidx.compose.foundation.text.BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        textStyle = androidx.compose.ui.text.TextStyle(color = IosColors.label, fontSize = 16.sp),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(IosColors.blue),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { inner ->
+                            if (draft.isEmpty()) {
+                                IosText("写评论…", color = IosColors.tertiaryLabel, fontSize = 16.sp)
+                            }
+                            inner()
+                        },
+                    )
+                    IosTextButton("发送", onClick = {
+                        val text = draft.trim()
+                        if (text.isEmpty()) return@IosTextButton
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    DanbooruApi.postComment(post.id, text, loginName, apiKey)
+                                }
+                                draft = ""
+                                refreshKey++
+                                showMessage("评论已发送")
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                showMessage("发送失败：${e.message ?: e.javaClass.simpleName}")
+                            }
+                        }
+                    })
+                }
+            }
         }
     }
 }
@@ -1756,9 +1907,11 @@ private fun SimilarSection(
     val scope = rememberCoroutineScope()
     var results by remember(post.id) { mutableStateOf<List<Pair<Long, Double>>?>(null) }
     var loading by remember(post.id) { mutableStateOf(false) }
-    Spacer(Modifier.size(16.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IosText("相似图", fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IosText("相似图", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         IosTextButton(if (loading) "查询中…" else "以图搜图", onClick = {
             if (loginName == null || apiKey == null) {
                 showMessage("登录后可使用以图搜图")
@@ -1782,6 +1935,7 @@ private fun SimilarSection(
     }
     val list = results
     if (list != null) {
+        Spacer(Modifier.size(4.dp))
         if (list.isEmpty()) {
             IosText("没有找到相似图", color = IosColors.secondaryLabel, fontSize = 14.sp)
         } else {
