@@ -40,7 +40,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.kyant.shapes.RoundedRectangle
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
@@ -73,7 +72,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -380,43 +378,6 @@ fun <T> IosSegmentedControl(
                     )
                 }
             }
-        }
-    }
-}
-
-/** iOS 26 搜索框：玻璃面板内的胶囊输入框（面板已采样折射，框内不再叠 backdrop）。 */
-@Composable
-fun IosSearchField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    modifier: Modifier = Modifier,
-    onSearch: () -> Unit = {},
-) {
-    Row(
-        modifier
-            .clip(RoundedCornerShape(50))
-            .background(IosColors.glassPanel)
-            .border(0.5.dp, IosColors.separator, RoundedCornerShape(50))
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IosIcon(SfMagnifyingglass, null, Modifier.size(18.dp), tint = IosColors.secondaryLabel)
-        Spacer(Modifier.size(6.dp))
-        Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) {
-                IosText(placeholder, color = IosColors.secondaryLabel, fontSize = 17.sp, maxLines = 1)
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                textStyle = TextStyle(color = IosColors.label, fontSize = 17.sp),
-                cursorBrush = SolidColor(IosColors.blue),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }

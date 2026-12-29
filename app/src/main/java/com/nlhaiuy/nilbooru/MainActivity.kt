@@ -95,6 +95,9 @@ private fun AppRoot(activity: MainActivity) {
     var autoUpdate by remember { mutableStateOf(prefs.autoUpdate) }
     var settingsOpen by remember { mutableStateOf(false) }
     var searchPanelOpen by remember { mutableStateOf(false) }
+    var searchInput by remember { mutableStateOf("") }
+    var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searchRating by remember { mutableStateOf(RatingFilter.ALL) }
 
     var viewerOpen by remember { mutableStateOf(false) }
     var viewerInitialIndex by remember { mutableIntStateOf(0) }
@@ -216,6 +219,19 @@ private fun AppRoot(activity: MainActivity) {
         viewerOpen = false
     }
 
+    fun executeSearch() {
+        val typed = normalizeTagInput(searchInput)
+        val finalTags = if (typed.isNotBlank() && typed !in searchTags) {
+            searchTags + typed
+        } else {
+            searchTags
+        }
+        if (finalTags.isEmpty() && searchRating == RatingFilter.ALL) return
+        searchInput = ""
+        searchPanelOpen = false
+        startSearch(finalTags, searchRating)
+    }
+
     fun startSearch(tags: List<String>, rating: RatingFilter) {
         sharedEnabled = false
         viewerOpen = false
@@ -299,6 +315,12 @@ private fun AppRoot(activity: MainActivity) {
                         onOpenFavorites = { openFavorites() },
                         searchPanelOpen = searchPanelOpen,
                         onSearchPanelOpenChange = { searchPanelOpen = it },
+                        searchInput = searchInput,
+                        onSearchInputChange = { searchInput = it },
+                        searchTags = searchTags,
+                        onSearchTagsChange = { searchTags = it },
+                        searchRating = searchRating,
+                        onSearchRatingChange = { searchRating = it },
                         onVisibleRangeChange = { range -> lastVisibleRange = range },
                         tagData = tagData,
                         backdrop = homeBackdrop,
@@ -462,14 +484,14 @@ private fun AppRoot(activity: MainActivity) {
                 },
                 onFavorites = { openFavorites() },
                 onSettings = { settingsOpen = true; true },
-                onSearchToggle = {
-                    if (settingsOpen) {
-                        settingsOpen = false
-                        searchPanelOpen = true
-                    } else {
-                        searchPanelOpen = !searchPanelOpen
-                    }
+                onSearchOpen = {
+                    settingsOpen = false
+                    searchPanelOpen = true
                 },
+                onSearchClose = { searchPanelOpen = false },
+                searchInput = searchInput,
+                onSearchInputChange = { searchInput = it },
+                onSearchSubmit = { executeSearch() },
             )
         }
         CompositionLocalProvider(LocalGlassBackdrop provides activeBackdrop) {

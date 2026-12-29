@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,7 +30,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.clipToBounds
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -64,7 +70,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -211,6 +223,12 @@ fun HomeScreen(
     onOpenFavorites: () -> Boolean,
     searchPanelOpen: Boolean,
     onSearchPanelOpenChange: (Boolean) -> Unit,
+    searchInput: String,
+    onSearchInputChange: (String) -> Unit,
+    searchTags: List<String>,
+    onSearchTagsChange: (List<String>) -> Unit,
+    searchRating: RatingFilter,
+    onSearchRatingChange: (RatingFilter) -> Unit,
     onVisibleRangeChange: (IntRange) -> Unit,
     tagData: TagDataController,
     backdrop: LayerBackdrop,
@@ -224,8 +242,6 @@ fun HomeScreen(
     onBrowseGroup: (Long, String) -> Unit = { _, _ -> },
     showMessage: (String) -> Unit = {},
 ) {
-    var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
-    var rating by remember { mutableStateOf(RatingFilter.ALL) }
     val isSearch = feed.query.isSearch
 
     LaunchedEffect(gridState) {
@@ -484,13 +500,15 @@ fun HomeScreen(
                 onSaveSearch = onSaveSearch,
                 onDeleteSavedSearch = onDeleteSavedSearch,
                 tagData = tagData,
+                input = searchInput,
+                onInputChange = onSearchInputChange,
                 tags = searchTags,
-                onTagsChange = { searchTags = it },
-                rating = rating,
-                onRatingChange = { rating = it },
+                onTagsChange = onSearchTagsChange,
+                rating = searchRating,
+                onRatingChange = onSearchRatingChange,
                 onExecute = { finalTags ->
                     onSearchPanelOpenChange(false)
-                    onSearch(finalTags, rating)
+                    onSearch(finalTags, searchRating)
                 },
             )
         }
@@ -500,10 +518,12 @@ fun HomeScreen(
 }
 
 /**
- * 底部悬浮栏：液态玻璃标签胶囊 + 独立玻璃搜索圆钮（iOS 26 pattern）。
+ * 底部悬浮栏：液态玻璃标签胶囊 + 独立玻璃搜索圆钮（iOS 26 专用搜索页 pattern）。
  * 实测规格：胶囊高 62、宽 n×86+16（3 tab=274）、距左/右/底 21，
  * 搜索圆 62，选中块 54（LiquidTabs 内 height-8），标签字 10。
  * 全 app 单实例（MainActivity 悬浮层）：切页时选中块连续滑动，与顶栏分段同一手感。
+ * 点搜索圆：标签胶囊收起，搜索框展开占满整条底栏（贴键盘上方），右侧关闭圆钮；
+ * 标签 chips/建议/分级/保存的搜索在搜索框上方的内容面板里。
  */
 @Composable
 fun GlassBottomBar(
@@ -513,7 +533,11 @@ fun GlassBottomBar(
     onGallery: () -> Boolean,
     onFavorites: () -> Boolean,
     onSettings: () -> Boolean,
-    onSearchToggle: () -> Unit,
+    onSearchOpen: () -> Unit,
+    onSearchClose: () -> Unit,
+    searchInput: String,
+    onSearchInputChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -524,75 +548,155 @@ fun GlassBottomBar(
         if (index != selectedIndex) haptics.tick()
         action()
     }
+    val tabCapsuleWidth by animateDpAsState(
+        targetValue = if (searchPanelOpen) 0.dp else 274.dp,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 350f),
+        label = "searchMorphTabs",
+    )
+    val searchFocus = remember { FocusRequester() }
+    LaunchedEffect(searchPanelOpen) {
+        if (searchPanelOpen) searchFocus.requestFocus()
+    }
     Row(
         modifier
             .fillMaxWidth()
+            .imePadding()
             .padding(horizontal = 21.dp)
             .padding(bottom = bottomBarGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LiquidTabs(
-            selectedIndex = { selectedIndex },
-            onSelect = { index ->
-                when (BottomTab.entries[index]) {
-                    BottomTab.GALLERY -> onGallery()
-                    BottomTab.FAVORITES -> onFavorites()
-                    BottomTab.SETTINGS -> onSettings()
-                }
-            },
-            backdrop = backdrop,
-            tabsCount = 3,
-            modifier = Modifier.width(274.dp),
-            height = 62.dp,
+        Box(
+            Modifier.width(tabCapsuleWidth).clipToBounds()
+                .alpha((tabCapsuleWidth / 274.dp).coerceIn(0f, 1f)),
         ) {
-            LiquidTabItem(onClick = { selectTab(0, onGallery) }) {
-                IosIcon(
-                    SfHouse,
-                    contentDescription = "图库",
-                    modifier = Modifier.size(24.dp),
-                    tint = IosColors.secondaryLabel,
-                )
-                IosText("图库", color = IosColors.secondaryLabel, fontSize = 10.sp)
-            }
-            LiquidTabItem(onClick = { selectTab(1, onFavorites) }) {
-                IosIcon(
-                    SfHeart,
-                    contentDescription = "收藏",
-                    modifier = Modifier.size(24.dp),
-                    tint = IosColors.secondaryLabel,
-                )
-                IosText("收藏", color = IosColors.secondaryLabel, fontSize = 10.sp)
-            }
-            LiquidTabItem(onClick = { selectTab(2, onSettings) }) {
-                IosIcon(
-                    SfGearshape,
-                    contentDescription = "设置",
-                    modifier = Modifier.size(24.dp),
-                    tint = IosColors.secondaryLabel,
-                )
-                IosText("设置", color = IosColors.secondaryLabel, fontSize = 10.sp)
+            LiquidTabs(
+                selectedIndex = { selectedIndex },
+                onSelect = { index ->
+                    when (BottomTab.entries[index]) {
+                        BottomTab.GALLERY -> onGallery()
+                        BottomTab.FAVORITES -> onFavorites()
+                        BottomTab.SETTINGS -> onSettings()
+                    }
+                },
+                backdrop = backdrop,
+                tabsCount = 3,
+                modifier = Modifier.width(274.dp),
+                height = 62.dp,
+            ) {
+                LiquidTabItem(onClick = { selectTab(0, onGallery) }) {
+                    IosIcon(
+                        SfHouse,
+                        contentDescription = "图库",
+                        modifier = Modifier.size(24.dp),
+                        tint = IosColors.secondaryLabel,
+                    )
+                    IosText("图库", color = IosColors.secondaryLabel, fontSize = 10.sp)
+                }
+                LiquidTabItem(onClick = { selectTab(1, onFavorites) }) {
+                    IosIcon(
+                        SfHeart,
+                        contentDescription = "收藏",
+                        modifier = Modifier.size(24.dp),
+                        tint = IosColors.secondaryLabel,
+                    )
+                    IosText("收藏", color = IosColors.secondaryLabel, fontSize = 10.sp)
+                }
+                LiquidTabItem(onClick = { selectTab(2, onSettings) }) {
+                    IosIcon(
+                        SfGearshape,
+                        contentDescription = "设置",
+                        modifier = Modifier.size(24.dp),
+                        tint = IosColors.secondaryLabel,
+                    )
+                    IosText("设置", color = IosColors.secondaryLabel, fontSize = 10.sp)
+                }
             }
         }
-        Spacer(Modifier.weight(1f))
-        LiquidButton(
-            onClick = onSearchToggle,
-            backdrop = backdrop,
-            modifier = Modifier.size(62.dp),
-            height = 62.dp,
-            horizontalPadding = 0.dp,
-            tint = if (searchPanelOpen) IosColors.blue else Color.Unspecified,
-            surfaceColor = if (searchPanelOpen) {
-                Color.Unspecified
-            } else {
-                IosColors.glassSurface
-            },
-        ) {
-            IosIcon(
-                SfMagnifyingglass,
-                contentDescription = "搜索",
-                modifier = Modifier.size(26.dp),
-                tint = if (searchPanelOpen) Color.White else IosColors.label,
-            )
+        if (searchPanelOpen) {
+            Spacer(Modifier.size(12.dp))
+            Row(
+                Modifier.weight(1f).height(62.dp)
+                    .glassCapsule(backdrop)
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IosIcon(
+                    SfMagnifyingglass,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = IosColors.secondaryLabel,
+                )
+                Spacer(Modifier.size(8.dp))
+                Box(Modifier.weight(1f)) {
+                    if (searchInput.isEmpty()) {
+                        IosText(
+                            "搜索标签",
+                            color = IosColors.secondaryLabel,
+                            fontSize = 17.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchInput,
+                        onValueChange = onSearchInputChange,
+                        singleLine = true,
+                        textStyle = TextStyle(color = IosColors.label, fontSize = 17.sp),
+                        cursorBrush = SolidColor(IosColors.blue),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+                        modifier = Modifier.fillMaxWidth().focusRequester(searchFocus),
+                    )
+                }
+                if (searchInput.isNotEmpty()) {
+                    Spacer(Modifier.size(8.dp))
+                    Box(
+                        Modifier.size(22.dp).clip(CircleShape)
+                            .background(IosColors.separator)
+                            .clickable { onSearchInputChange("") },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        IosIcon(
+                            SfXmark,
+                            contentDescription = "清除",
+                            modifier = Modifier.size(12.dp),
+                            tint = IosColors.secondaryLabel,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.size(12.dp))
+            LiquidButton(
+                onClick = onSearchClose,
+                backdrop = backdrop,
+                modifier = Modifier.size(62.dp),
+                height = 62.dp,
+                horizontalPadding = 0.dp,
+                surfaceColor = IosColors.glassSurface,
+            ) {
+                IosIcon(
+                    SfXmark,
+                    contentDescription = "关闭搜索",
+                    modifier = Modifier.size(24.dp),
+                    tint = IosColors.label,
+                )
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
+            LiquidButton(
+                onClick = onSearchOpen,
+                backdrop = backdrop,
+                modifier = Modifier.size(62.dp),
+                height = 62.dp,
+                horizontalPadding = 0.dp,
+                surfaceColor = IosColors.glassSurface,
+            ) {
+                IosIcon(
+                    SfMagnifyingglass,
+                    contentDescription = "搜索",
+                    modifier = Modifier.size(26.dp),
+                    tint = IosColors.label,
+                )
+            }
         }
     }
 }
@@ -700,13 +804,14 @@ private fun SearchPanel(
     savedSearchSeen: Map<String, Long> = emptyMap(),
     onMarkSavedSeen: (String, Long) -> Unit = { _, _ -> },
     tagData: TagDataController,
+    input: String,
+    onInputChange: (String) -> Unit,
     tags: List<String>,
     onTagsChange: (List<String>) -> Unit,
     rating: RatingFilter,
     onRatingChange: (RatingFilter) -> Unit,
     onExecute: (List<String>) -> Unit,
 ) {
-    var input by remember { mutableStateOf("") }
     var suggestions by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
     var selectedZh by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
     LaunchedEffect(tags, tagData.readyVersion) {
@@ -786,7 +891,7 @@ private fun SearchPanel(
         val typed = normalizeTagInput(input)
         val finalTags = if (typed.isNotBlank() && typed !in tags) tags + typed else tags
         if (finalTags.isEmpty() && rating == RatingFilter.ALL) return
-        input = ""
+        onInputChange("")
         suggestions = emptyList()
         onExecute(finalTags)
     }
@@ -831,13 +936,6 @@ private fun SearchPanel(
                 }
             }
         }
-        IosSearchField(
-            value = input,
-            onValueChange = { input = it },
-            placeholder = "输入标签，中英文都可以",
-            onSearch = { execute() },
-            modifier = Modifier.fillMaxWidth(),
-        )
         suggestError?.let { message ->
             IosText(
                 message,
@@ -861,7 +959,7 @@ private fun SearchPanel(
                                 if (suggestion.value !in tags) {
                                     onTagsChange(tags + suggestion.value)
                                 }
-                                input = ""
+                                onInputChange("")
                                 suggestions = emptyList()
                             }
                             .padding(vertical = 9.dp),
