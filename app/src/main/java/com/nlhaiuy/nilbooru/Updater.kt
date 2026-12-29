@@ -69,6 +69,9 @@ class UpdateController(
         private set
     var updateAvailable by mutableStateOf(false)
         private set
+    /** 自动更新局内通知的下载进度 0..1；null 不显示，-1 为大小未知。 */
+    var downloadProgress by mutableStateOf<Float?>(null)
+        private set
 
     private var latest: ReleaseInfo? = null
     private var downloaded: File? = null
@@ -133,8 +136,10 @@ class UpdateController(
             }
             updateAvailable = true
             status = "发现新版 ${release.tag}，正在下载…"
-            val apk = withContext(Dispatchers.IO) { download(release) }
+            if (!manual) downloadProgress = if (release.apkSize > 0) 0f else -1f
+            val apk = withContext(Dispatchers.IO) { download(release, showProgress = !manual) }
             downloaded = apk
+            if (!manual) downloadProgress = 1f
             // 自动更新只在不在查看器时执行，避免打断看图；在查看器就等退出查看器
             while (!canInstallNow()) {
                 status = "新版 ${release.tag} 已下载，退出查看器后自动安装"
@@ -145,6 +150,12 @@ class UpdateController(
             status = "${if (manual || forceInstall) "检查" else "自动检查"}更新失败：${e.javaClass.simpleName} ${e.message}"
         } finally {
             busy = false
+            if (downloadProgress != null) {
+                scope.launch {
+                    delay(3_000)
+                    downloadProgress = null
+                }
+            }
         }
     }
 
@@ -223,7 +234,7 @@ class UpdateController(
         )
     }
 
-    private suspend fun download(release: ReleaseInfo): File {
+    private suspend fun download(release: ReleaseInfo, showProgress: Boolean): File {
         val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
         val out = File(dir, "nilbooru-${release.tag}.apk")
         if (out.exists() && release.apkSize > 0 && out.length() == release.apkSize) return out
@@ -236,6 +247,8 @@ class UpdateController(
             tmp.outputStream().use { output ->
                 val buffer = ByteArray(64 * 1024)
                 var done = 0L
+                var lastPct = -1
+                var lastMb = -1L
                 while (true) {
                     val read = input.read(buffer)
                     if (read < 0) break
@@ -243,8 +256,20 @@ class UpdateController(
                     done += read
                     if (release.apkSize > 0) {
                         val pct = (done * 100 / release.apkSize).toInt()
-                        withContext(Dispatchers.Main) {
-                            status = "正在下载 ${release.tag}… $pct%"
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            withContext(Dispatchers.Main) {
+                                status = "正在下载 ${release.tag}… $pct%"
+                                if (showProgress) downloadProgress = pct / 100f
+                            }
+                        }
+                    } else if (showProgress) {
+                        val mb = done / (1024 * 1024)
+                        if (mb != lastMb) {
+                            lastMb = mb
+                            withContext(Dispatchers.Main) {
+                                status = "正在下载 ${release.tag}… ${done / 1024 / 1024.0} MB"
+                            }
                         }
                     }
                 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -523,6 +524,46 @@ fun IosSheet(
 }
 
 /** 底部 toast（替代 Material Snackbar）：深色胶囊。 */
+/** 自动更新局内通知：一条横幅原地更新下载进度，不连弹多条。 */
+@Composable
+fun IosUpdateBanner(text: String, progress: Float?, modifier: Modifier = Modifier) {
+    AnimatedVisibility(
+        visible = progress != null,
+        enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it / 2 },
+        exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 2 },
+        modifier = modifier,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xE62C2C2E))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            IosText(text, color = Color.White, fontSize = 14.sp)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color.White.copy(alpha = 0.25f)),
+            ) {
+                val fraction = (progress ?: 0f).coerceIn(0f, 1f)
+                if (fraction > 0f) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(fraction)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(IosColors.blue),
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun IosToast(message: String?, modifier: Modifier = Modifier) {
     AnimatedVisibility(
