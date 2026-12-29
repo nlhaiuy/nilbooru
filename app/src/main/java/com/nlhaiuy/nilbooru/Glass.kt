@@ -253,10 +253,9 @@ fun LiquidTabs(
                     }
                 }
         }
-        // 不拖动时选中块始终对齐选中项：点按/程序切换滑过去；
-        // 拖到设置这类切页 tab 后本栏被盖住，选中块也要滑回本页选中位，
-        // 否则返回时玻璃块卡在别的位置（compare-41 设备发现）。
-        LaunchedEffect(selectedIndex(), dragging) {
+        // 外部选中变化（点按/程序切换）时选中块弹簧滑过去；拖动中不抢。
+        // 底栏是全 app 单实例，选中块位置与选中项同源，不需要对齐兜底。
+        LaunchedEffect(selectedIndex()) {
             if (!dragging && abs(dampedDragAnimation.value - selectedIndex()) > 0.001f) {
                 dampedDragAnimation.animateToValue(selectedIndex().toFloat())
             }
