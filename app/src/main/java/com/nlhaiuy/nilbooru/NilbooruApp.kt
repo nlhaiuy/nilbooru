@@ -20,6 +20,7 @@ class NilbooruApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
+        CrashLog.checkPreviousExit(this)
     }
 
     override fun newImageLoader(context: Context): ImageLoader {

@@ -1,7 +1,11 @@
 package com.nlhaiuy.nilbooru
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.content.ContentValues
 import android.content.Context
 import android.os.Build
+import android.provider.MediaStore
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -10,13 +14,15 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 崩溃日志：全局未捕获异常落盘到私有目录，保留最近 10 条。
- * 启动时若有未查看的崩溃，首屏弹窗（闪退时进不了设置页）；
- * 设置页入口保留。写盘失败不掩盖原崩溃（链回默认 handler）。
+ * 崩溃日志：未捕获异常同步落盘到应用私有目录 + 系统下载目录
+ * （Download/nilbooru-crash-<时间>.log，文件管理器可直接取，不依赖应用界面）。
+ * 原生崩溃 Java handler 抓不到，启动时用 ApplicationExitInfo 兜底补写。
+ * handler 在 Application.onCreate 最早安装；写盘失败不掩盖原崩溃。
  */
 object CrashLog {
     private const val MAX_FILES = 10
     private const val SEEN_FILE = "seen.txt"
+    private const val LAST_EXIT_FILE = "last-exit.txt"
 
     /** 一条崩溃：文件名（已查看标记用）、弹窗摘要、全文。 */
     data class Report(val fileName: String, val summary: String, val fullText: String)
@@ -33,26 +39,84 @@ object CrashLog {
     private fun dir(context: Context): File =
         File(context.filesDir, "crash").apply { mkdirs() }
 
-    private fun write(context: Context, thread: Thread, error: Throwable) {
-        val now = Date()
-        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(now)
-        val fileStamp = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(now)
+    private fun header(context: Context, date: Date): String {
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(date)
         val version = runCatching {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
             "${info.versionName} (${info.longVersionCode})"
         }.getOrDefault("unknown")
-        val stack = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
-        val text = buildString {
+        return buildString {
             appendLine("time: $stamp")
             appendLine("version: $version")
             appendLine("device: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-            appendLine("thread: ${thread.name}")
-            appendLine()
-            append(stack)
         }
-        File(dir(context), "crash-$fileStamp.txt").writeText(text)
+    }
+
+    /** 私有目录 + 下载目录双写；任一失败不影响另一份。 */
+    private fun save(context: Context, date: Date, text: String) {
+        val fileStamp = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(date)
+        runCatching { File(dir(context), "crash-$fileStamp.txt").writeText(text) }
+        runCatching { writeToDownloads(context, "nilbooru-crash-$fileStamp.log", text) }
         prune(context)
+    }
+
+    private fun writeToDownloads(context: Context, name: String, text: String) {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+            put(MediaStore.Downloads.RELATIVE_PATH, "Download")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+        resolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+        values.clear()
+        values.put(MediaStore.Downloads.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+    }
+
+    private fun write(context: Context, thread: Thread, error: Throwable) {
+        val now = Date()
+        val stack = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
+        val text = header(context, now) + "thread: ${thread.name}\n\n" + stack
+        save(context, now, text)
+    }
+
+    /**
+     * 原生崩溃兜底：启动时查上次进程异常退出（ApplicationExitInfo），
+     * 有新的崩溃退出且 Java 日志没覆盖到，补写一份到下载目录。
+     */
+    fun checkPreviousExit(context: Context) {
+        runCatching {
+            val manager = context.getSystemService(ActivityManager::class.java) ?: return
+            val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 5)
+            val lastHandled = runCatching {
+                File(dir(context), LAST_EXIT_FILE).readText().trim().toLong()
+            }.getOrDefault(0L)
+            val crash = exits.firstOrNull {
+                (it.reason == ApplicationExitInfo.REASON_CRASH ||
+                    it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) &&
+                    it.timestamp > lastHandled
+            } ?: return
+            File(dir(context), LAST_EXIT_FILE).writeText(crash.timestamp.toString())
+            // Java handler 已在同一时刻写过日志就不重复
+            val covered = dir(context).listFiles()
+                ?.filter { it.name.startsWith("crash-") }
+                ?.any { kotlin.math.abs(it.lastModified() - crash.timestamp) < 120_000 } == true
+            if (covered) return
+            val date = Date(crash.timestamp)
+            val trace = runCatching {
+                crash.traceInputStream?.bufferedReader()?.readText()
+            }.getOrNull()
+            val text = header(context, date) + buildString {
+                appendLine("exit-reason: ${crash.reason}")
+                appendLine("description: ${crash.description ?: ""}")
+                appendLine()
+                append(trace ?: "(no trace)")
+            }
+            save(context, date, text)
+        }
     }
 
     private fun prune(context: Context) {
@@ -76,7 +140,9 @@ object CrashLog {
         dir(context).listFiles()?.count { it.name.startsWith("crash-") } ?: 0
 
     fun clear(context: Context) {
-        dir(context).listFiles()?.forEach { it.delete() }
+        dir(context).listFiles()
+            ?.filter { it.name.startsWith("crash-") }
+            ?.forEach { it.delete() }
     }
 
     /**
@@ -103,6 +169,7 @@ object CrashLog {
             time?.let { "时间：$it" },
             version?.let { "版本：$it" },
             exception,
+            "日志已存到下载目录（Download/nilbooru-crash-*.log）",
         ).joinToString("\n")
         return Report(latest.name, summary, text)
     }

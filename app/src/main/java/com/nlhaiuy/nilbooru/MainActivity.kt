@@ -60,9 +60,6 @@ import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalBackdro
 import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationBarWithTrailingItem
 import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
 import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
-import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
-import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
-import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
 import io.github.neoruaa.glasmio.ui.GlasmioSearchToken
 import io.github.neoruaa.glasmio.ui.GlasmioTabItem
 import kotlinx.coroutines.delay
@@ -74,11 +71,40 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        showCrashDialogIfNeeded()
         setContent {
             GlasmioTheme(isDark = isSystemInDarkTheme()) {
                 AppRoot(this)
             }
         }
+    }
+
+    /** 系统原生弹窗提示崩溃日志位置，不依赖 Compose/Glasmio 界面层。 */
+    private fun showCrashDialogIfNeeded() {
+        val report = CrashLog.latestUnseen(this) ?: return
+        fun dismiss() = CrashLog.markSeen(this, report.fileName)
+        android.app.AlertDialog.Builder(this)
+            .setTitle("上次崩溃了")
+            .setMessage(report.summary)
+            .setPositiveButton("复制日志") { _, _ ->
+                val clipboard = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                clipboard.setPrimaryClip(
+                    android.content.ClipData.newPlainText("nilbooru crash log", report.fullText),
+                )
+                dismiss()
+            }
+            .setNeutralButton("分享") { _, _ ->
+                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_TEXT, report.fullText)
+                }
+                startActivity(android.content.Intent.createChooser(intent, "分享崩溃日志"))
+                dismiss()
+            }
+            .setNegativeButton("关闭") { _, _ -> dismiss() }
+            .setOnCancelListener { dismiss() }
+            .show()
     }
 }
 
@@ -582,47 +608,6 @@ private fun AppRoot(activity: MainActivity) {
             )
         }
 
-        // 未查看的崩溃启动即弹窗：闪退时进不了设置页看日志
-        val crashReport = remember { CrashLog.latestUnseen(activity) }
-        var crashDialogVisible by remember { mutableStateOf(crashReport != null) }
-        if (crashReport != null) {
-            fun dismissCrashDialog() {
-                CrashLog.markSeen(activity, crashReport.fileName)
-                crashDialogVisible = false
-            }
-            GlasmioAlertDialog(
-                visible = crashDialogVisible,
-                title = "上次崩溃了",
-                message = crashReport.summary,
-                onDismissRequest = { dismissCrashDialog() },
-                buttons = listOf(
-                    GlasmioAlertButtonSpec("复制日志", {
-                        val clipboard = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        clipboard.setPrimaryClip(
-                            android.content.ClipData.newPlainText("nilbooru crash log", crashReport.fullText),
-                        )
-                        dismissCrashDialog()
-                        showMessage("崩溃日志已复制")
-                    }),
-                    GlasmioAlertButtonSpec("分享", {
-                        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(android.content.Intent.EXTRA_TEXT, crashReport.fullText)
-                        }
-                        activity.startActivity(
-                            android.content.Intent.createChooser(intent, "分享崩溃日志"),
-                        )
-                        dismissCrashDialog()
-                    }),
-                    GlasmioAlertButtonSpec(
-                        "关闭",
-                        { dismissCrashDialog() },
-                        role = GlasmioAlertButtonRole.Cancel,
-                    ),
-                ),
-            )
-        }
         },
       )
     }
