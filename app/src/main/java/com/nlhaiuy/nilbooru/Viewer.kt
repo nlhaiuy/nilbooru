@@ -30,13 +30,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
+import androidx.compose.foundation.gestures.AnchoredDraggableState
+import androidx.compose.foundation.gestures.DraggableAnchors
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.anchoredDraggable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.spring
-import kotlin.math.roundToInt
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,7 +49,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
@@ -81,7 +81,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,7 +93,10 @@ import androidx.compose.ui.graphics.vector.PathData
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Slider
+import androidx.compose.material3.rememberSliderState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -148,6 +150,9 @@ private class VideoControls {
     var durationMs by mutableLongStateOf(0L)
     var scrubFraction by mutableStateOf<Float?>(null)
 }
+
+/** 查看器纵向拖拽锚点：上滑详情 / 静止 / 下滑关闭。 */
+private enum class ViewerDragAnchor { Detail, Resting, Close }
 
 /**
  * 查看器：HorizontalPager 横滑同列表图。
@@ -296,33 +301,55 @@ fun ViewerScreen(
     // iOS 26：图片全屏铺到悬浮玻璃控件下面，pager 层登记为玻璃采样源；
     // 共享转场节点/fitted 矩形/overlay 接法与时长一字不动。
     CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
-    // 上滑详情/下滑关闭：官方 draggable 跟手拖拽，纵向锁定后才接管，
-    // 横向翻页由 pager 方向判定胜出；缩放/详情打开时禁用
-    val dragOffsetY = remember { androidx.compose.animation.core.Animatable(0f) }
-    val dragScope = rememberCoroutineScope()
+    // 上滑详情/下滑关闭：官方 AnchoredDraggableState 三锚点（与弹窗同一套机制），
+    // 上下都跟手，松手按位置阈值+速度投影落锚点；横向翻页由 pager 方向判定胜出；
+    // 缩放/详情打开时禁用。下滑时整页随进度渐隐，露出底下网格。
+    val density = LocalDensity.current
+    val detailAnchorPx = with(density) { 96.dp.toPx() }
+    val closeAnchorPx = with(density) { 128.dp.toPx() }
+    val dragState = remember(density) {
+        AnchoredDraggableState(
+            initialValue = ViewerDragAnchor.Resting,
+            anchors = DraggableAnchors {
+                ViewerDragAnchor.Detail at -detailAnchorPx
+                ViewerDragAnchor.Resting at 0f
+                ViewerDragAnchor.Close at closeAnchorPx
+            },
+        )
+    }
+    LaunchedEffect(dragState.settledValue) {
+        when (dragState.settledValue) {
+            ViewerDragAnchor.Detail -> {
+                detailOpen = true
+                dragState.animateTo(ViewerDragAnchor.Resting)
+            }
+            ViewerDragAnchor.Close -> {
+                onClose()
+                dragState.animateTo(ViewerDragAnchor.Resting)
+            }
+            ViewerDragAnchor.Resting -> Unit
+        }
+    }
     Box(
         Modifier.fillMaxSize().background(IosColors.groupedBackground)
-            // 上滑不移图（详情展开本身就是反馈），下滑跟手
-            .offset { IntOffset(0, dragOffsetY.value.coerceAtLeast(0f).roundToInt()) }
-            .draggable(
-                state = rememberDraggableState { delta ->
-                    dragScope.launch { dragOffsetY.snapTo(dragOffsetY.value + delta) }
-                },
+            .graphicsLayer {
+                val offset = dragState.requireOffset()
+                translationY = offset
+                alpha = if (offset > 0f) {
+                    1f - (offset / closeAnchorPx).coerceIn(0f, 1f) * 0.35f
+                } else {
+                    1f
+                }
+            }
+            .anchoredDraggable(
+                state = dragState,
                 orientation = Orientation.Vertical,
                 enabled = pagerScrollEnabled && !detailOpen,
-                onDragStopped = { velocity ->
-                    val offset = dragOffsetY.value
-                    when {
-                        offset < -120f || velocity < -800f -> detailOpen = true
-                        offset > 160f || velocity > 800f -> onClose()
-                    }
-                    dragScope.launch {
-                        dragOffsetY.animateTo(
-                            0f,
-                            spring(dampingRatio = 0.9f, stiffness = 300f),
-                        )
-                    }
-                },
+                flingBehavior = AnchoredDraggableDefaults.flingBehavior(
+                    state = dragState,
+                    positionalThreshold = { with(density) { 48.dp.toPx() } },
+                    animationSpec = spring(dampingRatio = 0.9f, stiffness = 300f),
+                ),
             ),
     ) {
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
@@ -1100,6 +1127,7 @@ private fun FullscreenGlyph(fullscreen: Boolean, modifier: Modifier = Modifier) 
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VideoScrubber(
     fraction: Float,
@@ -1107,49 +1135,42 @@ private fun VideoScrubber(
     onScrubEnd: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
-    BoxWithConstraints(
-        modifier.height(28.dp)
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val f = (offset.x / size.width).coerceIn(0f, 1f)
-                    onScrub(f)
-                    onScrubEnd(f)
-                }
-            }
-            .pointerInput(Unit) {
-                var current = fraction
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        current = (offset.x / size.width).coerceIn(0f, 1f)
-                        onScrub(current)
-                    },
-                    onDragEnd = { onScrubEnd(current) },
-                    onDragCancel = { onScrubEnd(current) },
-                ) { change, _ ->
-                    current = (change.position.x / size.width).coerceIn(0f, 1f)
-                    onScrub(current)
-                }
-            },
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Box(
-            Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
-                .background(Color(0x59FFFFFF)),
-        )
-        Box(
-            Modifier.width(maxWidth * fraction).height(4.dp).clip(RoundedCornerShape(2.dp))
-                .background(Color.White),
-        )
-        Box(
-            Modifier.offset {
-                IntOffset(
-                    x = with(density) { (maxWidth * fraction - 6.dp).roundToPx() },
-                    y = 0,
-                )
-            }.size(12.dp).clip(RoundedCornerShape(6.dp)).background(Color.White),
-        )
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val sliderState = rememberSliderState(fraction)
+    // 播放进度推进时跟随外部值；用户按住拖动时不抢
+    LaunchedEffect(fraction, pressed) {
+        if (!pressed) sliderState.value = fraction
     }
+    Slider(
+        state = sliderState,
+        onValueChange = { value ->
+            sliderState.value = value
+            onScrub(value)
+        },
+        onValueChangeFinished = { onScrubEnd(sliderState.value) },
+        modifier = modifier.height(28.dp),
+        interactionSource = interactionSource,
+        thumb = {
+            Box(
+                Modifier.size(12.dp).clip(RoundedCornerShape(6.dp))
+                    .background(Color.White),
+            )
+        },
+        track = { state ->
+            Box(
+                Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                    .background(Color(0x59FFFFFF)),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    Modifier.fillMaxWidth(state.value.coerceIn(0f, 1f))
+                        .height(4.dp).clip(RoundedCornerShape(2.dp))
+                        .background(Color.White),
+                )
+            }
+        },
+    )
 }
 
 @Composable

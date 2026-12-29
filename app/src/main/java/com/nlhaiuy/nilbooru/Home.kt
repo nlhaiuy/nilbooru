@@ -271,10 +271,6 @@ fun HomeScreen(
           CompositionLocalProvider(LocalGlassBackdrop provides null) {
             IosPullRefresh(
                 refreshing = feed.loading && feed.posts.isNotEmpty(),
-                canPull = {
-                    gridState.firstVisibleItemIndex == 0 &&
-                        gridState.firstVisibleItemScrollOffset == 0
-                },
                 onRefresh = { feed.refresh() },
                 modifier = Modifier.fillMaxSize(),
                 indicatorTopPadding = gridTopPadding + 6.dp,

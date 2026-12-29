@@ -2,13 +2,15 @@ package com.nlhaiuy.nilbooru
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
-import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.MutatorMutex
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.DraggableState
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -50,28 +52,17 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp as colorLerp
-import androidx.compose.ui.input.pointer.AwaitPointerEventScope
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerId
-import androidx.compose.ui.input.pointer.PointerInputChange
-import androidx.compose.ui.input.pointer.PointerInputScope
-import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceAtMost
 import androidx.compose.ui.util.fastCoerceIn
-import androidx.compose.ui.util.fastFirstOrNull
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import com.kyant.backdrop.Backdrop
@@ -92,11 +83,7 @@ import com.kyant.backdrop.shadow.Shadow
 import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangle
 import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.sign
-import kotlin.math.sin
-import kotlin.math.tanh
 import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.android.awaitFrame
@@ -112,7 +99,8 @@ import kotlinx.coroutines.launch
  * 玻璃效果原语来自 Kyant0/AndroidLiquidGlass 的 Backdrop 2.0.2
  * （io.github.kyant0:backdrop + shapes，Apache-2.0）；库只给原语、无现成组件，
  * 下面的 LiquidTabs / LiquidButton / LiquidToggle 与 DampedDragAnimation /
- * InteractiveHighlight / inspectDragGestures 适配自该仓库 catalog 样例
+ * InteractiveHighlight 的外观/弹簧参数适配自该仓库 catalog 样例；
+ * 手势机制不用 catalog 的不消费事件观察器，统一走官方 draggable/clickable
  * （Apache-2.0，Kyant0），参数（blur/lens/弹簧/缩放）照 catalog 原值，
  * 只改了：浅色固定（本应用无深色模式）、高度/强调色可参数化、
  * 选中态以调用方状态为准（onSelect 有副作用，不能像 catalog 那样内部持有再回调）。
@@ -238,15 +226,15 @@ fun LiquidTabs(
                         )
                     }
                 },
-                onDrag = { _, dragAmount ->
-                    if (dragAmount.x != 0f) {
-                        dragTarget = (dragTarget + dragAmount.x / tabWidth * if (isLtr) 1f else -1f)
+                onDrag = { delta ->
+                    if (delta != 0f) {
+                        dragTarget = (dragTarget + delta / tabWidth * if (isLtr) 1f else -1f)
                             .fastCoerceIn(0f, (tabsCount - 1).toFloat())
                         // 拖动段弹簧跟随（iOS 弹性滞后）；按下定位仍直接到位
                         updateValue(dragTarget)
                     }
                     animationScope.launch {
-                        offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
+                        offsetAnimation.snapTo(offsetAnimation.value + delta)
                     }
                 },
             )
@@ -276,7 +264,7 @@ fun LiquidTabs(
 
         val interactiveHighlight = remember(animationScope) {
             InteractiveHighlight(
-                animationScope = animationScope,
+                pressProgressProvider = { dampedDragAnimation.pressProgress },
                 position = { size, _ ->
                     GeoOffset(
                         if (isLtr) (dampedDragAnimation.value + 0.5f) * tabWidth + panelOffset
@@ -293,7 +281,6 @@ fun LiquidTabs(
             Modifier
                 .fillMaxWidth()
                 .height(height)
-                .then(interactiveHighlight.gestureModifier)
                 .then(dampedDragAnimation.modifier),
             contentAlignment = Alignment.CenterStart,
         ) {
@@ -474,9 +461,18 @@ fun LiquidButton(
     surfaceColor: Color = Color.Unspecified,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val animationScope = rememberCoroutineScope()
-    val interactiveHighlight = remember(animationScope) {
-        InteractiveHighlight(animationScope = animationScope)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressProgress by animateFloatAsState(
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = spring(0.5f, 300f, 0.001f),
+        label = "liquidButtonPress",
+    )
+    val interactiveHighlight = remember {
+        InteractiveHighlight(
+            pressProgressProvider = { pressProgress },
+            position = { size, _ -> GeoOffset(size.width / 2f, size.height / 2f) },
+        )
     }
 
     Row(
@@ -490,25 +486,10 @@ fun LiquidButton(
                     lens(12f.dp.toPx(), 24f.dp.toPx())
                 },
                 layerBlock = {
-                    val width = size.width
-                    val heightPx = size.height
                     val progress = interactiveHighlight.pressProgress
                     val scale = lerp(1f, 1f + 4f.dp.toPx() / size.height, progress)
-                    val maxOffset = size.minDimension
-                    val initialDerivative = 0.05f
-                    val offset = interactiveHighlight.offset
-                    translationX = maxOffset * tanh(initialDerivative * offset.x / maxOffset)
-                    translationY = maxOffset * tanh(initialDerivative * offset.y / maxOffset)
-                    val maxDragScale = 4f.dp.toPx() / size.height
-                    val offsetAngle = atan2(offset.y, offset.x)
-                    scaleX =
-                        scale +
-                        maxDragScale * abs(cos(offsetAngle) * offset.x / size.maxDimension) *
-                        (width / heightPx).fastCoerceAtMost(1f)
-                    scaleY =
-                        scale +
-                        maxDragScale * abs(sin(offsetAngle) * offset.y / size.maxDimension) *
-                        (heightPx / width).fastCoerceAtMost(1f)
+                    scaleX = scale
+                    scaleY = scale
                 },
                 onDrawSurface = {
                     if (tint.isSpecified) {
@@ -521,13 +502,12 @@ fun LiquidButton(
                 },
             )
             .clickable(
-                interactionSource = null,
+                interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
                 onClick = onClick,
             )
             .then(interactiveHighlight.modifier)
-            .then(interactiveHighlight.gestureModifier)
             .height(height)
             .padding(horizontal = horizontalPadding),
         horizontalArrangement = Arrangement.spacedBy(8f.dp, Alignment.CenterHorizontally),
@@ -555,7 +535,6 @@ fun LiquidToggle(
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
     val dragWidth = with(density) { 20f.dp.toPx() }
     val animationScope = rememberCoroutineScope()
-    var didDrag by remember { mutableStateOf(false) }
     var fraction by remember { mutableStateOf(if (selected()) 1f else 0f) }
     val haptics = rememberIosHaptics()
     val dampedDragAnimation = remember(animationScope) {
@@ -568,22 +547,13 @@ fun LiquidToggle(
             pressedScale = 1.5f,
             onDragStarted = {},
             onDragStopped = {
-                if (didDrag) {
-                    fraction = if (targetValue >= 0.5f) 1f else 0f
-                    onSelect(fraction == 1f)
-                    haptics.toggle(fraction == 1f)
-                    didDrag = false
-                } else {
-                    fraction = if (selected()) 0f else 1f
-                    onSelect(fraction == 1f)
-                    haptics.toggle(fraction == 1f)
-                }
+                // draggable 只在越过触摸阈值后回调；纯点按由 clickable 处理
+                fraction = if (fraction >= 0.5f) 1f else 0f
+                onSelect(fraction == 1f)
+                haptics.toggle(fraction == 1f)
             },
-            onDrag = { _, dragAmount ->
-                if (!didDrag) {
-                    didDrag = dragAmount.x != 0f
-                }
-                val delta = dragAmount.x / dragWidth
+            onDrag = { dragDelta ->
+                val delta = dragDelta / dragWidth
                 fraction =
                     if (isLtr) (fraction + delta).fastCoerceIn(0f, 1f)
                     else (fraction - delta).fastCoerceIn(0f, 1f)
@@ -641,8 +611,14 @@ fun LiquidToggle(
                         if (isLtr) lerp(padding, padding + dragWidth, f)
                         else lerp(-padding, -(padding + dragWidth), f)
                 }
-                .semantics {
-                    role = Role.Switch
+                .clickable(
+                    interactionSource = null,
+                    indication = null,
+                    role = Role.Switch,
+                ) {
+                    fraction = if (selected()) 0f else 1f
+                    onSelect(fraction == 1f)
+                    haptics.toggle(fraction == 1f)
                 }
                 .then(dampedDragAnimation.modifier)
                 .drawBackdrop(
@@ -705,7 +681,7 @@ class DampedDragAnimation(
     val pressedScale: Float,
     val onDragStarted: DampedDragAnimation.(position: GeoOffset) -> Unit,
     val onDragStopped: DampedDragAnimation.() -> Unit,
-    val onDrag: DampedDragAnimation.(size: IntSize, dragAmount: GeoOffset) -> Unit,
+    val onDrag: DampedDragAnimation.(delta: Float) -> Unit,
 ) {
 
     private val valueAnimationSpec =
@@ -742,24 +718,18 @@ class DampedDragAnimation(
     val scaleY: Float get() = scaleYAnimation.value
     val velocity: Float get() = velocityAnimation.value
 
-    val modifier: Modifier = Modifier.pointerInput(Unit) {
-        inspectDragGestures(
-            onDragStart = { down ->
-                onDragStarted(down.position)
-                press()
-            },
-            onDragEnd = {
-                onDragStopped()
-                release()
-            },
-            onDragCancel = {
-                onDragStopped()
-                release()
-            },
-        ) { change, dragAmount ->
-            onDrag(size, dragAmount)
-        }
-    }
+    val modifier: Modifier = Modifier.draggable(
+        state = DraggableState { delta -> onDrag(delta) },
+        orientation = Orientation.Horizontal,
+        onDragStarted = { position ->
+            onDragStarted(position)
+            press()
+        },
+        onDragStopped = {
+            onDragStopped()
+            release()
+        },
+    )
 
     fun press() {
         velocityTracker.resetTracking()
@@ -825,25 +795,12 @@ class DampedDragAnimation(
     }
 }
 
-/** 适配自 catalog InteractiveHighlight（Apache-2.0，Kyant0）：按压高光跟随手指。 */
+/** 按压高光（外观适配自 catalog InteractiveHighlight）：只绘制，进度由调用方供给。 */
 class InteractiveHighlight(
-    val animationScope: CoroutineScope,
+    private val pressProgressProvider: () -> Float,
     val position: (size: Size, offset: GeoOffset) -> GeoOffset = { _, offset -> offset },
 ) {
-
-    private val pressProgressAnimationSpec =
-        spring(0.5f, 300f, 0.001f)
-    private val positionAnimationSpec =
-        spring(0.5f, 300f, GeoOffset.VisibilityThreshold)
-
-    private val pressProgressAnimation =
-        Animatable(0f, 0.001f)
-    private val positionAnimation =
-        Animatable(GeoOffset.Zero, GeoOffset.VectorConverter, GeoOffset.VisibilityThreshold)
-
-    private var startPosition = GeoOffset.Zero
-    val pressProgress: Float get() = pressProgressAnimation.value
-    val offset: GeoOffset get() = positionAnimation.value - startPosition
+    val pressProgress: Float get() = pressProgressProvider()
 
     private val shader =
         if (isRuntimeShaderSupported()) {
@@ -858,7 +815,8 @@ half4 main(float2 coord) {
     float dist = distance(coord, position);
     float intensity = smoothstep(radius, radius * 0.5, dist);
     return color * intensity;
-}""",
+}
+""",
             )
         } else {
             null
@@ -866,7 +824,7 @@ half4 main(float2 coord) {
 
     val modifier: Modifier =
         Modifier.drawWithContent {
-            val progress = pressProgressAnimation.value
+            val progress = pressProgress
             if (progress > 0f) {
                 if (shader != null) {
                     drawRect(
@@ -874,7 +832,7 @@ half4 main(float2 coord) {
                         blendMode = BlendMode.Plus,
                     )
                     shader.apply {
-                        val position = position(size, positionAnimation.value)
+                        val position = position(size, GeoOffset.Zero)
                         setFloatUniform("size", size.width, size.height)
                         setColorUniform("color", Color.White.copy(0.15f * progress))
                         setFloatUniform("radius", size.minDimension * 1.5f)
@@ -898,104 +856,4 @@ half4 main(float2 coord) {
 
             drawContent()
         }
-
-    val gestureModifier: Modifier =
-        Modifier.pointerInput(animationScope) {
-            inspectDragGestures(
-                onDragStart = { down ->
-                    startPosition = down.position
-                    animationScope.launch {
-                        launch { pressProgressAnimation.animateTo(1f, pressProgressAnimationSpec) }
-                        launch { positionAnimation.snapTo(startPosition) }
-                    }
-                },
-                onDragEnd = {
-                    animationScope.launch {
-                        launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
-                        launch { positionAnimation.animateTo(startPosition, positionAnimationSpec) }
-                    }
-                },
-                onDragCancel = {
-                    animationScope.launch {
-                        launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
-                        launch { positionAnimation.animateTo(startPosition, positionAnimationSpec) }
-                    }
-                },
-            ) { change, _ ->
-                animationScope.launch { positionAnimation.snapTo(change.position) }
-            }
-        }
-}
-
-/** 适配自 catalog DragGestureInspector（Apache-2.0，Kyant0）：不消费事件的拖拽观察。 */
-suspend fun PointerInputScope.inspectDragGestures(
-    onDragStart: (down: PointerInputChange) -> Unit = {},
-    onDragEnd: (change: PointerInputChange) -> Unit = {},
-    onDragCancel: () -> Unit = {},
-    onDrag: (change: PointerInputChange, dragAmount: GeoOffset) -> Unit,
-) {
-    awaitEachGesture {
-        val initialDown = awaitFirstDown(false, PointerEventPass.Initial)
-
-        val down = awaitFirstDown(false)
-        val drag = initialDown
-
-        onDragStart(down)
-        onDrag(drag, GeoOffset.Zero)
-        val upEvent =
-            drag(
-                pointerId = drag.id,
-                onDrag = { onDrag(it, it.positionChange()) },
-            )
-        if (upEvent == null) {
-            onDragCancel()
-        } else {
-            onDragEnd(upEvent)
-        }
-    }
-}
-
-private suspend inline fun AwaitPointerEventScope.drag(
-    pointerId: PointerId,
-    onDrag: (PointerInputChange) -> Unit,
-): PointerInputChange? {
-    val isPointerUp = currentEvent.changes.fastFirstOrNull { it.id == pointerId }?.pressed != true
-    if (isPointerUp) {
-        return null
-    }
-    var pointer = pointerId
-    while (true) {
-        val change = awaitDragOrUp(pointer) ?: return null
-        if (change.isConsumed) {
-            return null
-        }
-        if (change.changedToUpIgnoreConsumed()) {
-            return change
-        }
-        onDrag(change)
-        pointer = change.id
-    }
-}
-
-private suspend inline fun AwaitPointerEventScope.awaitDragOrUp(
-    pointerId: PointerId,
-): PointerInputChange? {
-    var pointer = pointerId
-    while (true) {
-        val event = awaitPointerEvent()
-        val dragEvent = event.changes.fastFirstOrNull { it.id == pointer } ?: return null
-        if (dragEvent.changedToUpIgnoreConsumed()) {
-            val otherDown = event.changes.fastFirstOrNull { it.pressed }
-            if (otherDown == null) {
-                return dragEvent
-            } else {
-                pointer = otherDown.id
-            }
-        } else {
-            val hasDragged = dragEvent.previousPosition != dragEvent.position
-            if (hasDragged) {
-                return dragEvent
-            }
-        }
-    }
 }

@@ -64,10 +64,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -743,64 +745,57 @@ fun IosToast(message: String?, modifier: Modifier = Modifier) {
 }
 
 /**
- * 下拉刷新（替代 Material PullToRefreshBox）：列表在顶部时下拉，
- * 内容跟随下移、顶部显活动指示器，松手超过阈值触发刷新。
+ * 下拉刷新：机制用 M3 官方 PullToRefreshBox（nested scroll、阈值、
+ * 松手/刷新中动画都由官方状态机管），外观保留 iOS 式：
+ * 内容随下拉距离下移、顶部 iOS 转圈、拉过阈值一下刻度感。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun IosPullRefresh(
     refreshing: Boolean,
-    canPull: () -> Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     indicatorTopPadding: androidx.compose.ui.unit.Dp = 10.dp,
     content: @Composable () -> Unit,
 ) {
-    var pull by remember { mutableFloatStateOf(0f) }
+    val state = rememberPullToRefreshState()
     val haptics = rememberIosHaptics()
-    var thresholdArmed by remember { mutableStateOf(false) }
-    LaunchedEffect(pull) {
-        // 拉过刷新阈值时一下刻度感（iOS 下拉刷新手感），回落重新武装
-        if (pull > 72f && !thresholdArmed) {
-            thresholdArmed = true
-            haptics.threshold()
-        } else if (pull <= 72f) {
-            thresholdArmed = false
-        }
-    }
-    val connection = remember(canPull, onRefresh) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.Drag) return Offset.Zero
-                if (available.y > 0 && canPull()) {
-                    pull = (pull + available.y * 0.5f).coerceAtMost(160f)
-                    return Offset(0f, available.y)
-                }
-                if (available.y < 0 && pull > 0f) {
-                    pull = (pull + available.y * 0.5f).coerceAtLeast(0f)
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
-            }
-
-            override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
-                if (pull > 72f) onRefresh()
-                pull = 0f
-                return androidx.compose.ui.unit.Velocity.Zero
+    val density = LocalDensity.current
+    val thresholdPx = with(density) { PullToRefreshDefaults.PositionalThreshold.toPx() }
+    LaunchedEffect(state) {
+        var armed = false
+        snapshotFlow { state.distanceFraction >= 1f }.collect { pastThreshold ->
+            if (pastThreshold && !armed) {
+                armed = true
+                haptics.threshold()
+            } else if (!pastThreshold) {
+                armed = false
             }
         }
     }
-    Box(modifier.nestedScroll(connection)) {
-        Box(Modifier.fillMaxSize().graphicsLayer { translationY = pull }) {
-            content()
-        }
-        if (pull > 8f || refreshing) {
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = onRefresh,
+        modifier = modifier,
+        state = state,
+        indicator = {
             Box(
                 Modifier.align(Alignment.TopCenter)
                     .padding(top = indicatorTopPadding)
-                    .alpha(if (refreshing) 1f else (pull / 72f).coerceIn(0f, 1f)),
+                    .graphicsLayer {
+                        alpha = state.distanceFraction.coerceIn(0f, 1f)
+                    },
             ) {
                 IosProgress()
             }
+        },
+    ) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                translationY = state.distanceFraction.coerceAtMost(1.5f) * thresholdPx
+            },
+        ) {
+            content()
         }
     }
 }
