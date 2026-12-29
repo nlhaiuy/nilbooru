@@ -1,6 +1,7 @@
 package com.nlhaiuy.nilbooru
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -11,6 +12,9 @@ import android.os.Build
 import android.provider.MediaStore
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -113,6 +117,15 @@ fun tagCategoryColor(category: Int): Color = when (category) {
     else -> TagColorGeneral
 }
 
+/** 视频控制条状态：播放器在页内、控制条在屏幕底栏上方，靠它共享。 */
+private class VideoControls {
+    var player by mutableStateOf<ExoPlayer?>(null)
+    var isPlaying by mutableStateOf(false)
+    var positionMs by mutableLongStateOf(0L)
+    var durationMs by mutableLongStateOf(0L)
+    var scrubFraction by mutableStateOf<Float?>(null)
+}
+
 /**
  * 查看器：HorizontalPager 横滑同列表图。
  * 共享转场按 compare-8 接法：settled 页的 fitted 矩形节点挂 sharedElement，
@@ -145,6 +158,8 @@ fun ViewerScreen(
     )
     var chromeVisible by remember { mutableStateOf(true) }
     var videoMuted by remember { mutableStateOf(Prefs(context).videoMuted) }
+    val videoControls = remember { VideoControls() }
+    var videoFullscreen by remember { mutableStateOf(false) }
     var detailOpen by remember { mutableStateOf(false) }
     var pagerScrollEnabled by remember { mutableStateOf(true) }
     var favStates by remember { mutableStateOf<Map<Long, Boolean>>(emptyMap()) }
@@ -178,8 +193,44 @@ fun ViewerScreen(
         if (fav != null) favStates = favStates + (post.id to fav)
     }
 
+    fun setVideoFullscreen(fullscreen: Boolean) {
+        val activity = context as? Activity ?: return
+        videoFullscreen = fullscreen
+        activity.requestedOrientation = if (fullscreen) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        if (fullscreen) {
+            WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            chromeVisible = false
+        } else {
+            WindowCompat.setDecorFitsSystemWindows(activity.window, true)
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            chromeVisible = true
+        }
+    }
+
+    // 离开查看器时恢复方向与系统栏
+    DisposableEffect(Unit) {
+        onDispose {
+            val activity = context as? Activity
+            if (activity != null) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                WindowCompat.setDecorFitsSystemWindows(activity.window, true)
+                WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
     BackHandler(enabled = detailOpen) { detailOpen = false }
-    BackHandler(enabled = !detailOpen) { onClose() }
+    BackHandler(enabled = !detailOpen && videoFullscreen) { setVideoFullscreen(false) }
+    BackHandler(enabled = !detailOpen && !videoFullscreen) { onClose() }
 
     fun toggleFavorite(post: Post) {
         if (loginName == null || apiKey == null) {
@@ -252,6 +303,7 @@ fun ViewerScreen(
                                 Prefs(context).videoMuted = value
                             },
                             onTap = { chromeVisible = !chromeVisible },
+                            controls = videoControls,
                             onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
                         )
                         post.isGif -> GifPage(
@@ -332,6 +384,60 @@ fun ViewerScreen(
                     }
                 }
                 Spacer(Modifier.weight(1f))
+                // 视频控制条锚在屏幕底部（底栏上方），不随 fitted 矩形跑到屏幕中间
+                val controlPlayer = videoControls.player
+                if (settledPost?.isVideo == true && controlPlayer != null) {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .then(
+                                with(sharedScope) {
+                                    with(animatedScope) {
+                                        Modifier
+                                            .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
+                                            .animateEnterExit(
+                                                enter = fadeIn(tween(150, delayMillis = 40)),
+                                                exit = fadeOut(tween(100)),
+                                            )
+                                    }
+                                },
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        VideoControlBar(
+                            isPlaying = videoControls.isPlaying,
+                            muted = videoMuted,
+                            fullscreen = videoFullscreen,
+                            positionMs = videoControls.scrubFraction
+                                ?.let { (it * videoControls.durationMs).toLong() }
+                                ?: videoControls.positionMs,
+                            durationMs = videoControls.durationMs,
+                            fraction = videoControls.scrubFraction
+                                ?: if (videoControls.durationMs > 0) {
+                                    videoControls.positionMs.toFloat() / videoControls.durationMs
+                                } else {
+                                    0f
+                                },
+                            onPlayPause = {
+                                if (controlPlayer.isPlaying) controlPlayer.pause()
+                                else controlPlayer.play()
+                            },
+                            onMuteToggle = {
+                                videoMuted = !videoMuted
+                                Prefs(context).videoMuted = videoMuted
+                            },
+                            onFullscreenToggle = { setVideoFullscreen(!videoFullscreen) },
+                            onScrub = { videoControls.scrubFraction = it },
+                            onScrubEnd = { fraction ->
+                                if (videoControls.durationMs > 0) {
+                                    controlPlayer.seekTo(
+                                        (fraction * videoControls.durationMs).toLong(),
+                                    )
+                                }
+                                videoControls.scrubFraction = null
+                            },
+                        )
+                    }
+                }
                 Row(
                     Modifier.fillMaxWidth()
                         .then(
@@ -621,6 +727,7 @@ private fun VideoPage(
     muted: Boolean,
     onMutedChange: (Boolean) -> Unit,
     onTap: () -> Unit,
+    controls: VideoControls,
     onZoomedOutChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
@@ -631,7 +738,6 @@ private fun VideoPage(
     var showBuffering by remember(post.id) { mutableStateOf(false) }
     var positionMs by remember(post.id) { mutableLongStateOf(0L) }
     var durationMs by remember(post.id) { mutableLongStateOf(0L) }
-    var scrubFraction by remember(post.id) { mutableStateOf<Float?>(null) }
 
     LaunchedEffect(isCurrent) {
         if (isCurrent) onZoomedOutChange(true)
@@ -702,11 +808,27 @@ private fun VideoPage(
     }
     LaunchedEffect(player) {
         while (player != null) {
-            if (scrubFraction == null) {
+            if (controls.scrubFraction == null) {
                 positionMs = player.currentPosition.coerceAtLeast(0L)
                 durationMs = player.duration.takeIf { it > 0 } ?: 0L
             }
             delay(250)
+        }
+    }
+    // 同步到屏幕级控制条（只当前页写，离页清掉）
+    LaunchedEffect(player, isPlaying, positionMs, durationMs, isCurrent) {
+        if (isCurrent) {
+            controls.player = player
+            controls.isPlaying = isPlaying
+            controls.positionMs = positionMs
+            controls.durationMs = durationMs
+        } else if (controls.player === player) {
+            controls.player = null
+        }
+    }
+    DisposableEffect(player) {
+        onDispose {
+            if (controls.player === player) controls.player = null
         }
     }
 
@@ -766,30 +888,6 @@ private fun VideoPage(
                     PlayGlyph(Modifier.size(28.dp))
                 }
             }
-            AnimatedVisibility(
-                visible = chromeVisible,
-                enter = fadeIn(tween(120)),
-                exit = fadeOut(tween(120)),
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                VideoControlBar(
-                    isPlaying = isPlaying,
-                    muted = muted,
-                    positionMs = scrubFraction?.let { (it * durationMs).toLong() } ?: positionMs,
-                    durationMs = durationMs,
-                    fraction = scrubFraction
-                        ?: if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
-                    onPlayPause = {
-                        if (player.isPlaying) player.pause() else player.play()
-                    },
-                    onMuteToggle = { onMutedChange(!muted) },
-                    onScrub = { scrubFraction = it },
-                    onScrubEnd = { fraction ->
-                        if (durationMs > 0) player.seekTo((fraction * durationMs).toLong())
-                        scrubFraction = null
-                    },
-                )
-            }
         }
         error?.let { message ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -810,16 +908,18 @@ private fun VideoPage(
 private fun VideoControlBar(
     isPlaying: Boolean,
     muted: Boolean,
+    fullscreen: Boolean,
     positionMs: Long,
     durationMs: Long,
     fraction: Float,
     onPlayPause: () -> Unit,
     onMuteToggle: () -> Unit,
+    onFullscreenToggle: () -> Unit,
     onScrub: (Float) -> Unit,
     onScrubEnd: (Float) -> Unit,
 ) {
     Row(
-        Modifier.padding(horizontal = 12.dp).padding(bottom = 76.dp)
+        Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(Color(0xB3000000))
             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -844,6 +944,39 @@ private fun VideoControlBar(
             contentAlignment = Alignment.Center,
         ) {
             SpeakerGlyph(muted = muted, modifier = Modifier.size(22.dp))
+        }
+        Box(
+            Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable { onFullscreenToggle() },
+            contentAlignment = Alignment.Center,
+        ) {
+            FullscreenGlyph(fullscreen = fullscreen, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+@Composable
+private fun FullscreenGlyph(fullscreen: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val stroke = size.width * 0.09f
+        val inset = size.width * 0.18f
+        val arm = size.width * 0.22f
+        val corners = listOf(
+            Offset(inset, inset) to (1f to 1f),
+            Offset(size.width - inset, inset) to (-1f to 1f),
+            Offset(inset, size.height - inset) to (1f to -1f),
+            Offset(size.width - inset, size.height - inset) to (-1f to -1f),
+        )
+        // 进入全屏：四角向外张；退出：四角向内收
+        for ((corner, dir) in corners) {
+            val sign = if (fullscreen) -1f else 1f
+            drawLine(
+                Color.White, corner,
+                Offset(corner.x + dir.first * arm * sign, corner.y), strokeWidth = stroke,
+            )
+            drawLine(
+                Color.White, corner,
+                Offset(corner.x, corner.y + dir.second * arm * sign), strokeWidth = stroke,
+            )
         }
     }
 }
