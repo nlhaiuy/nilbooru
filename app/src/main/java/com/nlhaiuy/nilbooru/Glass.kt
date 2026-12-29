@@ -205,6 +205,8 @@ fun LiquidTabs(
         val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val animationScope = rememberCoroutineScope()
         var dragging by remember { mutableStateOf(false) }
+        // 拖动目标同步持有：不能读动画 targetValue，按下定位后紧跟的零位移事件会把它取消
+        var dragTarget by remember { mutableFloatStateOf(selectedIndex().toFloat()) }
         val dampedDragAnimation = remember(animationScope) {
             DampedDragAnimation(
                 animationScope = animationScope,
@@ -217,14 +219,13 @@ fun LiquidTabs(
                     dragging = true
                     // 整条胶囊可拖（iOS tab bar 手感）：按下位置映射为选中块中心
                     val paddingPx = with(density) { 4.dp.toPx() }
-                    snapValue(
-                        ((offset.x - paddingPx) / tabWidth - 0.5f)
-                            .fastCoerceIn(0f, (tabsCount - 1).toFloat()),
-                    )
+                    dragTarget = ((offset.x - paddingPx) / tabWidth - 0.5f)
+                        .fastCoerceIn(0f, (tabsCount - 1).toFloat())
+                    snapValue(dragTarget)
                 },
                 onDragStopped = {
                     dragging = false
-                    val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
+                    val targetIndex = dragTarget.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
                     val accepted = targetIndex == selectedIndex() || onSelect(targetIndex)
                     animateToValue(
                         if (accepted) targetIndex.toFloat() else selectedIndex().toFloat(),
@@ -237,10 +238,11 @@ fun LiquidTabs(
                     }
                 },
                 onDrag = { _, dragAmount ->
-                    snapValue(
-                        (targetValue + dragAmount.x / tabWidth * if (isLtr) 1f else -1f)
-                            .fastCoerceIn(0f, (tabsCount - 1).toFloat()),
-                    )
+                    if (dragAmount.x != 0f) {
+                        dragTarget = (dragTarget + dragAmount.x / tabWidth * if (isLtr) 1f else -1f)
+                            .fastCoerceIn(0f, (tabsCount - 1).toFloat())
+                        snapValue(dragTarget)
+                    }
                     animationScope.launch {
                         offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
                     }
