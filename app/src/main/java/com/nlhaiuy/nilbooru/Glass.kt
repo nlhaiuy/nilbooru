@@ -176,6 +176,8 @@ fun LiquidTabs(
 ) {
     val tabsBackdrop = rememberLayerBackdrop()
     val pillHeight = height - 8.dp
+    val haptics = rememberIosHaptics()
+    // iOS 刻度感：拖动滑过每个选项各一下；点按的刻度在各入口处给
 
     BoxWithConstraints(
         modifier,
@@ -231,6 +233,21 @@ fun LiquidTabs(
                     }
                 },
             )
+        }
+        var lastDragSegment by remember { mutableStateOf<Int?>(null) }
+        LaunchedEffect(dampedDragAnimation) {
+            snapshotFlow { dampedDragAnimation.value }
+                .collect { value ->
+                    if (dragging) {
+                        val segment = value.fastRoundToInt()
+                        if (lastDragSegment != null && lastDragSegment != segment) {
+                            haptics.tick()
+                        }
+                        lastDragSegment = segment
+                    } else {
+                        lastDragSegment = null
+                    }
+                }
         }
         // 外部选中变化（点按/程序切换）时选中块弹簧滑过去；拖动中不抢
         LaunchedEffect(selectedIndex()) {
@@ -525,10 +542,12 @@ fun LiquidToggle(
                 if (didDrag) {
                     fraction = if (targetValue >= 0.5f) 1f else 0f
                     onSelect(fraction == 1f)
+                    haptics.toggle(fraction == 1f)
                     didDrag = false
                 } else {
                     fraction = if (selected()) 0f else 1f
                     onSelect(fraction == 1f)
+                    haptics.toggle(fraction == 1f)
                 }
             },
             onDrag = { _, dragAmount ->
@@ -559,6 +578,7 @@ fun LiquidToggle(
             }
     }
 
+    val haptics = rememberIosHaptics()
     val trackBackdrop = rememberLayerBackdrop()
     val thumbBackdrop = rememberBackdrop(trackBackdrop) { drawBackdrop ->
         val progress = dampedDragAnimation.pressProgress

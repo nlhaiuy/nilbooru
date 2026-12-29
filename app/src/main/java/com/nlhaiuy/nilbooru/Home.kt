@@ -466,6 +466,12 @@ fun GlassBottomBar(
 ) {
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomBarGap = maxOf(21.dp, navBottom + 4.dp)
+    val haptics = rememberIosHaptics()
+    // 点按切 tab 一下刻度感（拖动落位已在拖动中逐段震过，不重复）
+    fun selectTab(index: Int, action: () -> Unit) {
+        if (index != selectedIndex) haptics.tick()
+        action()
+    }
     Row(
         modifier
             .fillMaxWidth()
@@ -487,7 +493,7 @@ fun GlassBottomBar(
             modifier = Modifier.width(274.dp),
             height = 62.dp,
         ) {
-            LiquidTabItem(onClick = onGallery) {
+            LiquidTabItem(onClick = { selectTab(0, onGallery) }) {
                 IosIcon(
                     Icons.Filled.Home,
                     contentDescription = "图库",
@@ -496,7 +502,7 @@ fun GlassBottomBar(
                 )
                 IosText("图库", color = IosColors.secondaryLabel, fontSize = 10.sp)
             }
-            LiquidTabItem(onClick = onFavorites) {
+            LiquidTabItem(onClick = { selectTab(1, onFavorites) }) {
                 IosIcon(
                     Icons.Filled.Favorite,
                     contentDescription = "收藏",
@@ -505,7 +511,7 @@ fun GlassBottomBar(
                 )
                 IosText("收藏", color = IosColors.secondaryLabel, fontSize = 10.sp)
             }
-            LiquidTabItem(onClick = onSettings) {
+            LiquidTabItem(onClick = { selectTab(2, onSettings) }) {
                 IosIcon(
                     Icons.Filled.Settings,
                     contentDescription = "设置",

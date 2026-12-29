@@ -165,6 +165,7 @@ fun ViewerScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberIosHaptics()
     val pagerState = rememberPagerState(
         initialPage = initialIndex.coerceIn(0, (posts.size - 1).coerceAtLeast(0)),
         pageCount = { posts.size },
@@ -267,10 +268,12 @@ fun ViewerScreen(
                     }
                 }
                 favStates = favStates + (post.id to !current)
+                if (!current) haptics.confirm() else haptics.tick()
                 showMessage(if (!current) "已收藏" else "已取消收藏")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                haptics.reject()
                 showMessage("收藏操作失败：${e.message ?: e.javaClass.simpleName}")
             } finally {
                 favBusy = false

@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -239,6 +240,7 @@ fun <T> IosSegmentedControl(
     height: androidx.compose.ui.unit.Dp = 44.dp,
 ) {
     val backdrop = LocalGlassBackdrop.current
+    val haptics = rememberIosHaptics()
     if (backdrop != null) {
         LiquidTabs(
             selectedIndex = { items.indexOf(selected).coerceAtLeast(0) },
@@ -250,7 +252,10 @@ fun <T> IosSegmentedControl(
             accentColor = IosColors.label,
         ) {
             for (item in items) {
-                LiquidTabItem(onClick = { onSelect(item) }) {
+                LiquidTabItem(onClick = {
+                    if (item != selected) haptics.tick()
+                    onSelect(item)
+                }) {
                     IosText(
                         label(item),
                         color = IosColors.secondaryLabel,
@@ -646,6 +651,17 @@ fun IosPullRefresh(
     content: @Composable () -> Unit,
 ) {
     var pull by remember { mutableFloatStateOf(0f) }
+    val haptics = rememberIosHaptics()
+    var thresholdArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(pull) {
+        // 拉过刷新阈值时一下刻度感（iOS 下拉刷新手感），回落重新武装
+        if (pull > 72f && !thresholdArmed) {
+            thresholdArmed = true
+            haptics.threshold()
+        } else if (pull <= 72f) {
+            thresholdArmed = false
+        }
+    }
     val connection = remember(canPull, onRefresh) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
