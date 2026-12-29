@@ -25,6 +25,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -90,6 +92,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import coil3.compose.AsyncImage
+import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import java.net.HttpURLConnection
@@ -151,6 +155,7 @@ fun ViewerScreen(
     onNeedLogin: () -> Unit,
     showMessage: (String) -> Unit,
     tagData: TagDataController,
+    backdrop: LayerBackdrop,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -267,7 +272,11 @@ fun ViewerScreen(
         }
     }
 
+    // iOS 26：图片全屏铺到悬浮玻璃控件下面，pager 层登记为玻璃采样源；
+    // 共享转场节点/fitted 矩形/overlay 接法与时长一字不动。
+    CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
     Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
+        Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = pagerScrollEnabled,
@@ -344,6 +353,8 @@ fun ViewerScreen(
             }
         }
 
+        }
+
         AnimatedVisibility(
             visible = chromeVisible,
             enter = fadeIn(tween(120)),
@@ -351,6 +362,7 @@ fun ViewerScreen(
             modifier = Modifier.fillMaxSize(),
         ) {
             Column(Modifier.fillMaxSize()) {
+                // 顶部悬浮：玻璃返回圆钮 + 玻璃胶囊（#id 与页码）
                 Row(
                     Modifier.fillMaxWidth()
                         .then(
@@ -365,51 +377,53 @@ fun ViewerScreen(
                                 }
                             },
                         )
-                        .background(IosColors.translucentBar)
                         .statusBarsPadding()
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IosIconButton(onClick = onClose) {
                         IosIcon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "返回",
-                            tint = IosColors.blue,
+                            tint = IosColors.label,
                         )
                     }
-                    Column {
+                    Spacer(Modifier.size(8.dp))
+                    Box(
+                        Modifier.height(44.dp)
+                            .glassCapsule(backdrop)
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         IosText(
-                            settledPost?.let { "#${it.id}" } ?: "",
+                            (settledPost?.let { "#${it.id}" } ?: "") +
+                                "  ·  ${pagerState.currentPage + 1} / ${posts.size}",
                             color = IosColors.label,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
-                        )
-                        IosText(
-                            "${pagerState.currentPage + 1} / ${posts.size}",
-                            color = IosColors.secondaryLabel,
-                            fontSize = 12.sp,
+                            maxLines = 1,
                         )
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                // 视频控制条锚在屏幕底部（底栏上方），不随 fitted 矩形跑到屏幕中间
+                // 视频控制条锚在屏幕底部（操作胶囊上方），不随 fitted 矩形跑到屏幕中间
                 val controlPlayer = videoControls.player
                 if (settledPost?.isVideo == true && controlPlayer != null) {
                     Box(
                         Modifier.fillMaxWidth()
-                            .then(
-                                with(sharedScope) {
-                                    with(animatedScope) {
-                                        Modifier
-                                            .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
-                                            .animateEnterExit(
-                                                enter = fadeIn(tween(150, delayMillis = 40)),
-                                                exit = fadeOut(tween(100)),
-                                            )
-                                    }
-                                },
-                            )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .then(
+                            with(sharedScope) {
+                                with(animatedScope) {
+                                    Modifier
+                                        .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
+                                        .animateEnterExit(
+                                            enter = fadeIn(tween(150, delayMillis = 40)),
+                                            exit = fadeOut(tween(100)),
+                                        )
+                                }
+                            },
+                        )
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                     ) {
                         VideoControlBar(
                             isPlaying = videoControls.isPlaying,
@@ -446,6 +460,7 @@ fun ViewerScreen(
                         )
                     }
                 }
+                // 底部悬浮玻璃操作胶囊
                 Row(
                     Modifier.fillMaxWidth()
                         .then(
@@ -460,17 +475,19 @@ fun ViewerScreen(
                                 }
                             },
                         )
-                        .background(IosColors.translucentBar)
                         .navigationBarsPadding()
-                        .padding(vertical = 6.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .glassCapsule(backdrop)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val post = settledPost
                     val isFav = post != null && favStates[post.id] == true
                     ViewerAction(
                         icon = if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                         label = if (isFav) "已收藏" else "收藏",
-                        tint = if (isFav) IosColors.red else IosColors.blue,
+                        tint = if (isFav) IosColors.red else IosColors.label,
                         onClick = { post?.let { toggleFavorite(it) } },
                     )
                     if (post != null && !post.isVideo && !post.isGif && !post.isUgoira) {
@@ -487,7 +504,7 @@ fun ViewerScreen(
                             tint = if (alreadyOriginal || requested) {
                                 IosColors.secondaryLabel
                             } else {
-                                IosColors.blue
+                                IosColors.label
                             },
                             enabled = !alreadyOriginal && !requested,
                             onClick = { originalPostId = post.id },
@@ -545,6 +562,7 @@ fun ViewerScreen(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -552,7 +570,7 @@ private fun ViewerAction(
     icon: ImageVector?,
     glyph: String = "⬇",
     label: String,
-    tint: Color = IosColors.blue,
+    tint: Color = IosColors.label,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
@@ -714,10 +732,11 @@ private fun UgoiraPage(
             )
         }
         Box(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xCC000000))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 110.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.Black.copy(alpha = 0.45f))
+                .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                .padding(horizontal = 14.dp, vertical = 7.dp),
         ) {
             IosText("ugoira 动图（zip）暂不支持播放，显示静态样本", color = Color.White, fontSize = 13.sp)
         }
@@ -891,8 +910,9 @@ private fun VideoPage(
                 // 暂停态中央播放按钮，栏隐藏时也可见
                 Box(
                     Modifier.align(Alignment.Center).size(56.dp)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(Color(0x73000000))
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.35f))
+                        .border(0.5.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(50))
                         .clickable { player.play() },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -929,10 +949,21 @@ private fun VideoControlBar(
     onScrub: (Float) -> Unit,
     onScrubEnd: (Float) -> Unit,
 ) {
+    val backdrop = LocalGlassBackdrop.current
     Row(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xB3000000))
+            .then(
+                if (backdrop != null) {
+                    Modifier.glassCapsule(
+                        backdrop,
+                        surfaceColor = Color.Black.copy(alpha = 0.35f),
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xB3000000))
+                },
+            )
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -83,6 +85,11 @@ private fun AppRoot(activity: MainActivity) {
     var sharedEnabled by remember { mutableStateOf(true) }
     var pendingGridScroll by remember { mutableStateOf<Int?>(null) }
     var lastVisibleRange by remember { mutableStateOf(0..0) }
+
+    // 每屏一个玻璃采样源（内容层登记，chrome/横幅/toast 采样折射）
+    val homeBackdrop = rememberLayerBackdrop()
+    val viewerBackdrop = rememberLayerBackdrop()
+    val settingsBackdrop = rememberLayerBackdrop()
 
     // 自动更新只在不在查看器时安装，避免打断看图
     val updater = remember { UpdateController(activity, scope) { !viewerOpen } }
@@ -196,6 +203,7 @@ private fun AppRoot(activity: MainActivity) {
                         onOpenSettings = { settingsOpen = true },
                         onVisibleRangeChange = { range -> lastVisibleRange = range },
                         tagData = tagData,
+                        backdrop = homeBackdrop,
                     )
                 } else {
                     ViewerScreen(
@@ -221,6 +229,7 @@ private fun AppRoot(activity: MainActivity) {
                         },
                         showMessage = showMessage,
                         tagData = tagData,
+                        backdrop = viewerBackdrop,
                     )
                 }
             }
@@ -255,24 +264,32 @@ private fun AppRoot(activity: MainActivity) {
                 tagData = tagData,
                 onBack = { settingsOpen = false },
                 showMessage = showMessage,
+                backdrop = settingsBackdrop,
             )
         }
 
-        androidx.compose.foundation.layout.Column(
-            Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 8.dp, start = 16.dp, end = 16.dp),
-        ) {
-            IosUpdateBanner(text = updater.status, progress = updater.downloadProgress)
-            IosUpdateBanner(text = tagData.status, progress = tagData.progress)
+        val activeBackdrop = when {
+            settingsOpen -> settingsBackdrop
+            viewerOpen -> viewerBackdrop
+            else -> homeBackdrop
         }
+        CompositionLocalProvider(LocalGlassBackdrop provides activeBackdrop) {
+            androidx.compose.foundation.layout.Column(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 60.dp, start = 16.dp, end = 16.dp),
+            ) {
+                IosUpdateBanner(text = updater.status, progress = updater.downloadProgress)
+                IosUpdateBanner(text = tagData.status, progress = tagData.progress)
+            }
 
-        IosToast(
-            message = toastMessage,
-            modifier = Modifier.align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 84.dp),
-        )
+            IosToast(
+                message = toastMessage,
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 96.dp),
+            )
+        }
     }
 }

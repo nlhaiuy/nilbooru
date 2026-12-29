@@ -13,6 +13,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -79,8 +80,9 @@ import kotlin.math.roundToInt
  * 以 Kotlin 2.2.10 / Compose Multiplatform 1.9.3 构建且传递依赖 material3，
  * 本仓是 Kotlin 2.5.0 + compose-bom-alpha 2026.12.01，兼容性未经验证；
  * 为用库降级工具链或把未验证二进制带进正式版都不划算。
- * 这里按 iOS Human Interface 观感自建：系统分组背景、白色分组卡、
- * iOS 蓝强调、分段控件、底部标签栏、搜索框、分组列表、开关、sheet。
+ * 这里按 iOS 26 Liquid Glass 观感自建：内容铺到悬浮玻璃 chrome 下面、
+ * 玻璃胶囊/面板采样内容折射（见 Glass.kt，Backdrop 原语）、
+ * 液态分段/标签胶囊、玻璃开关、浮动内嵌 sheet。浅色固定，无深色模式。
  * 命名用 Ios* 前缀，如实标注自建，不冒充库组件。
  */
 object IosColors {
@@ -90,13 +92,12 @@ object IosColors {
     val secondaryLabel = Color(0xFF6D6D72)
     val tertiaryLabel = Color(0xFFAEAEB2)
     val separator = Color(0xFFE5E5EA)
-    val blue = Color(0xFF007AFF)
+    val blue = Color(0xFF0088FF)
     val red = Color(0xFFFF3B30)
     val green = Color(0xFF34C759)
     val searchFieldBackground = Color(0xFFE9E9EB)
     val segmentedTrack = Color(0xFFE9E9EB)
     val chipBackground = Color(0xFFE9E9EB)
-    val translucentBar = Color(0xD9FFFFFF)
 }
 
 val LocalIosContentColor = compositionLocalOf { IosColors.label }
@@ -150,21 +151,33 @@ fun IosIconButton(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    Box(
-        modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) { content() }
+    val backdrop = LocalGlassBackdrop.current
+    if (backdrop != null) {
+        LiquidButton(
+            onClick = onClick,
+            backdrop = backdrop,
+            modifier = modifier.size(44.dp),
+            height = 44.dp,
+            horizontalPadding = 0.dp,
+            surfaceColor = Color(0xFFFAFAFA).copy(alpha = 0.4f),
+        ) { content() }
+    } else {
+        Box(
+            modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) { content() }
+    }
 }
 
-/** iOS 填充按钮：蓝色圆角矩形白字。 */
+/** iOS 26 主按钮：蓝色染色玻璃胶囊白字。 */
 @Composable
 fun IosButton(
     text: String,
@@ -172,15 +185,29 @@ fun IosButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    Box(
-        modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (enabled) IosColors.blue else IosColors.tertiaryLabel)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        IosText(text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    val backdrop = LocalGlassBackdrop.current
+    if (backdrop != null && enabled) {
+        LiquidButton(
+            onClick = onClick,
+            backdrop = backdrop,
+            modifier = modifier,
+            height = 48.dp,
+            horizontalPadding = 22.dp,
+            tint = IosColors.blue,
+        ) {
+            IosText(text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        }
+    } else {
+        Box(
+            modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (enabled) IosColors.blue else IosColors.tertiaryLabel)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .padding(horizontal = 22.dp, vertical = 13.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            IosText(text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -201,7 +228,7 @@ fun IosTextButton(
     }
 }
 
-/** iOS 分段控件：浅灰轨道、选中白底小阴影块。 */
+/** iOS 26 分段胶囊：玻璃容器 + 液态选中块（可拖动），选中文字黑色、未选灰色。 */
 @Composable
 fun <T> IosSegmentedControl(
     items: List<T>,
@@ -209,75 +236,64 @@ fun <T> IosSegmentedControl(
     label: (T) -> String,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    height: androidx.compose.ui.unit.Dp = 44.dp,
 ) {
-    Row(
-        modifier
-            .clip(RoundedCornerShape(9.dp))
-            .background(IosColors.segmentedTrack)
-            .padding(2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        for (item in items) {
-            val isSelected = item == selected
-            Box(
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (isSelected) Color.White else Color.Transparent)
-                    .clickable(role = Role.Tab) { onSelect(item) }
-                    .padding(vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                IosText(
-                    label(item),
-                    color = IosColors.label,
-                    fontSize = 14.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-data class IosTabItem<T>(val value: T, val label: String, val icon: ImageVector)
-
-/** iOS 底部标签栏：半透明白底、顶部分隔线、选中蓝未选灰。 */
-@Composable
-fun <T> IosTabBar(
-    items: List<IosTabItem<T>>,
-    selected: T?,
-    onSelect: (T) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier.fillMaxWidth().background(IosColors.translucentBar)) {
-        Box(Modifier.fillMaxWidth().height(0.5.dp).background(IosColors.separator))
-        Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(top = 6.dp, bottom = 4.dp),
+    val backdrop = LocalGlassBackdrop.current
+    if (backdrop != null) {
+        LiquidTabs(
+            selectedIndex = { items.indexOf(selected).coerceAtLeast(0) },
+            onSelect = { index -> items.getOrNull(index)?.let(onSelect) },
+            backdrop = backdrop,
+            tabsCount = items.size,
+            modifier = modifier,
+            height = height,
+            accentColor = IosColors.label,
         ) {
             for (item in items) {
-                val isSelected = item.value == selected
-                val tint = if (isSelected) IosColors.blue else IosColors.secondaryLabel
-                Column(
+                LiquidTabItem(onClick = { onSelect(item) }) {
+                    IosText(
+                        label(item),
+                        color = IosColors.secondaryLabel,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier
+                .clip(RoundedCornerShape(50))
+                .background(IosColors.segmentedTrack)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            for (item in items) {
+                val isSelected = item == selected
+                Box(
                     Modifier
                         .weight(1f)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            role = Role.Tab,
-                        ) { onSelect(item.value) }
-                        .padding(vertical = 2.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                        .clip(RoundedCornerShape(50))
+                        .background(if (isSelected) Color.White else Color.Transparent)
+                        .clickable(role = Role.Tab) { onSelect(item) }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    IosIcon(item.icon, item.label, Modifier.size(24.dp), tint = tint)
-                    IosText(item.label, color = tint, fontSize = 11.sp)
+                    IosText(
+                        label(item),
+                        color = IosColors.label,
+                        fontSize = 14.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                    )
                 }
             }
         }
     }
 }
 
-/** iOS 搜索框：圆角浅灰底、放大镜图标、占位文字。 */
+/** iOS 26 搜索框：玻璃面板内的胶囊输入框（面板已采样折射，框内不再叠 backdrop）。 */
 @Composable
 fun IosSearchField(
     value: String,
@@ -288,9 +304,10 @@ fun IosSearchField(
 ) {
     Row(
         modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(IosColors.searchFieldBackground)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.6f))
+            .border(0.5.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(50))
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IosIcon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = IosColors.secondaryLabel)
@@ -344,7 +361,7 @@ fun IosDivider(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(0.5.dp).background(IosColors.separator))
 }
 
-/** iOS 分组列表卡：白色圆角卡 + 组标题（灰色小字）。 */
+/** iOS 26 分组列表卡：大圆角（26dp，同心圆角观感）白卡 + 组标题。 */
 @Composable
 fun IosGroupedSection(
     title: String? = null,
@@ -363,7 +380,7 @@ fun IosGroupedSection(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(26.dp))
                 .background(IosColors.card),
         ) { content() }
     }
@@ -382,7 +399,7 @@ fun IosListRow(
         modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 18.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IosText(title, color = titleColor, fontSize = 16.sp, modifier = Modifier.weight(1f))
@@ -393,19 +410,29 @@ fun IosListRow(
     }
 }
 
-/** iOS 开关：绿色轨道、白滑块。 */
+/** iOS 26 开关：液态玻璃 toggle（可拖动，滑块按压折射）。 */
 @Composable
 fun IosSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
-    Box(
-        modifier
-            .size(width = 51.dp, height = 31.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (checked) IosColors.green else Color(0xFFE9E9EB))
-            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
-            .padding(2.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-    ) {
-        Box(Modifier.size(27.dp).clip(CircleShape).background(Color.White))
+    val backdrop = LocalGlassBackdrop.current
+    if (backdrop != null) {
+        LiquidToggle(
+            selected = { checked },
+            onSelect = onCheckedChange,
+            backdrop = backdrop,
+            modifier = modifier.size(width = 64.dp, height = 28.dp),
+        )
+    } else {
+        Box(
+            modifier
+                .size(width = 51.dp, height = 31.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (checked) IosColors.green else Color(0xFFE9E9EB))
+                .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+                .padding(2.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(Modifier.size(27.dp).clip(CircleShape).background(Color.White))
+        }
     }
 }
 
@@ -458,7 +485,8 @@ fun IosChip(
 }
 
 /**
- * iOS sheet：底部圆角白卡 + 抓手 + 半透明遮罩，点遮罩或下滑关闭。
+ * iOS 26 sheet：浮动内嵌玻璃卡（四边留距、大圆角、高光边）+ 抓手 + 遮罩，
+ * 点遮罩或下滑关闭。无采样源时退高透白底。
  */
 @Composable
 fun IosSheet(
@@ -474,21 +502,35 @@ fun IosSheet(
         var dragOffset by remember { mutableFloatStateOf(0f) }
         Box(
             Modifier.fillMaxSize()
-                .background(Color(0x66000000))
+                .background(Color(0x3D000000))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss,
                 ),
         ) {
+            val backdrop = LocalGlassBackdrop.current
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
                     .heightIn(max = 640.dp)
                     .offset { IntOffset(0, dragOffset.roundToInt().coerceAtLeast(0)) }
-                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-                    .background(Color.White)
+                    .then(
+                        if (backdrop != null) {
+                            Modifier.glassPanel(
+                                backdrop,
+                                cornerRadius = 36.dp,
+                                surfaceColor = Color.White.copy(alpha = 0.62f),
+                            )
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(36.dp))
+                                .background(Color.White.copy(alpha = 0.92f))
+                        },
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -504,8 +546,7 @@ fun IosSheet(
                         ) { _, dragAmount ->
                             dragOffset = (dragOffset + dragAmount).coerceAtLeast(0f)
                         }
-                    }
-                    .navigationBarsPadding(),
+                    },
             ) {
                 Box(
                     Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -523,7 +564,7 @@ fun IosSheet(
     }
 }
 
-/** 底部 toast（替代 Material Snackbar）：深色胶囊。 */
+/** 底部 toast（替代 Material Snackbar）：玻璃胶囊。 */
 /** 自动更新局内通知：一条横幅原地更新下载进度，不连弹多条。 */
 @Composable
 fun IosUpdateBanner(text: String, progress: Float?, modifier: Modifier = Modifier) {
@@ -533,21 +574,33 @@ fun IosUpdateBanner(text: String, progress: Float?, modifier: Modifier = Modifie
         exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 2 },
         modifier = modifier,
     ) {
+        val backdrop = LocalGlassBackdrop.current
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xE62C2C2E))
+                .then(
+                    if (backdrop != null) {
+                        Modifier.glassPanel(
+                            backdrop,
+                            cornerRadius = 24.dp,
+                            surfaceColor = Color.White.copy(alpha = 0.6f),
+                        )
+                    } else {
+                        Modifier
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color.White.copy(alpha = 0.92f))
+                    },
+                )
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
-            IosText(text, color = Color.White, fontSize = 14.sp)
+            IosText(text, color = IosColors.label, fontSize = 14.sp)
             Box(
                 Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(Color.White.copy(alpha = 0.25f)),
+                    .background(Color.Black.copy(alpha = 0.12f)),
             ) {
                 val fraction = (progress ?: 0f).coerceIn(0f, 1f)
                 if (fraction > 0f) {
@@ -572,13 +625,24 @@ fun IosToast(message: String?, modifier: Modifier = Modifier) {
         exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 },
         modifier = modifier,
     ) {
+        val backdrop = LocalGlassBackdrop.current
         Box(
             Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xE62C2C2E))
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .then(
+                    if (backdrop != null) {
+                        Modifier.glassCapsule(
+                            backdrop,
+                            surfaceColor = Color.White.copy(alpha = 0.55f),
+                        )
+                    } else {
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.92f))
+                    },
+                )
+                .padding(horizontal = 18.dp, vertical = 12.dp),
         ) {
-            IosText(message ?: "", color = Color.White, fontSize = 14.sp)
+            IosText(message ?: "", color = IosColors.label, fontSize = 14.sp)
         }
     }
 }
@@ -593,6 +657,7 @@ fun IosPullRefresh(
     canPull: () -> Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    indicatorTopPadding: androidx.compose.ui.unit.Dp = 10.dp,
     content: @Composable () -> Unit,
 ) {
     var pull by remember { mutableFloatStateOf(0f) }
@@ -625,7 +690,7 @@ fun IosPullRefresh(
         if (pull > 8f || refreshing) {
             Box(
                 Modifier.align(Alignment.TopCenter)
-                    .padding(top = 10.dp)
+                    .padding(top = indicatorTopPadding)
                     .alpha(if (refreshing) 1f else (pull / 72f).coerceIn(0f, 1f)),
             ) {
                 IosProgress()

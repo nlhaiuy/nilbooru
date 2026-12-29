@@ -7,7 +7,10 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -21,10 +24,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
@@ -42,6 +51,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +71,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.SingletonImageLoader
+import com.kyant.backdrop.backdrops.LayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import kotlinx.coroutines.CancellationException
@@ -161,7 +173,7 @@ enum class HomeTab(val label: String) {
     FAV("我的收藏"),
 }
 
-private enum class BottomTab { GALLERY, SEARCH, SETTINGS }
+private enum class BottomTab { GALLERY, SETTINGS }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -181,6 +193,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onVisibleRangeChange: (IntRange) -> Unit,
     tagData: TagDataController,
+    backdrop: LayerBackdrop,
 ) {
     var searchPanelOpen by remember { mutableStateOf(false) }
     var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -213,74 +226,16 @@ fun HomeScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
-        // iOS 大标题导航栏
-        Row(
-            Modifier.fillMaxWidth()
-                .then(chromeModifier)
-                .statusBarsPadding()
-                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (isSearch) {
-                IosIconButton(onClick = onExitSearch) {
-                    IosIcon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "退出搜索",
-                        tint = IosColors.blue,
-                    )
-                }
-                IosText(
-                    feed.query.title,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            } else {
-                IosText(
-                    "nilbooru",
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            IosIconButton(onClick = onOpenSettings) {
-                IosIcon(Icons.Filled.Settings, contentDescription = "设置", tint = IosColors.blue)
-            }
-        }
+    // iOS 26 布局：瀑布流全屏铺到悬浮玻璃 chrome 下面，
+    // 内容层登记为玻璃采样源，顶/底 chrome 与搜索面板在层外采样折射。
+    CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
+    Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val gridTopPadding = statusTop + if (isSearch) 68.dp else 120.dp
+        val gridBottomPadding = navBottom + 92.dp
 
-        if (!isSearch) {
-            val tabs = if (loggedIn) {
-                listOf(HomeTab.LATEST, HomeTab.HOT, HomeTab.FAV)
-            } else {
-                listOf(HomeTab.LATEST, HomeTab.HOT)
-            }
-            IosSegmentedControl(
-                items = tabs,
-                selected = tab,
-                label = { it.label },
-                onSelect = onTabChange,
-                modifier = chromeModifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        }
-
-        AnimatedVisibility(visible = searchPanelOpen) {
-            SearchPanel(
-                tagData = tagData,
-                tags = searchTags,
-                onTagsChange = { searchTags = it },
-                rating = rating,
-                onRatingChange = { rating = it },
-                onExecute = { finalTags ->
-                    searchPanelOpen = false
-                    onSearch(finalTags, rating)
-                },
-            )
-        }
-
-        Box(Modifier.weight(1f)) {
+        Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
             IosPullRefresh(
                 refreshing = feed.loading && feed.posts.isNotEmpty(),
                 canPull = {
@@ -289,16 +244,23 @@ fun HomeScreen(
                 },
                 onRefresh = { feed.refresh() },
                 modifier = Modifier.fillMaxSize(),
+                indicatorTopPadding = gridTopPadding + 6.dp,
             ) {
                 when {
                     feed.posts.isEmpty() && feed.loading -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.fillMaxSize()
+                                .padding(top = gridTopPadding, bottom = gridBottomPadding),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             IosProgress()
                         }
                     }
                     feed.posts.isEmpty() && feed.error != null -> {
                         Column(
-                            Modifier.fillMaxSize().padding(24.dp),
+                            Modifier.fillMaxSize()
+                                .padding(top = gridTopPadding, bottom = gridBottomPadding)
+                                .padding(horizontal = 24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
@@ -310,7 +272,11 @@ fun HomeScreen(
                         }
                     }
                     feed.posts.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.fillMaxSize()
+                                .padding(top = gridTopPadding, bottom = gridBottomPadding),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             IosText("没有结果", color = IosColors.secondaryLabel)
                         }
                     }
@@ -318,7 +284,12 @@ fun HomeScreen(
                         LazyVerticalStaggeredGrid(
                             columns = StaggeredGridCells.Fixed(2),
                             state = gridState,
-                            contentPadding = PaddingValues(8.dp),
+                            contentPadding = PaddingValues(
+                                start = 8.dp,
+                                end = 8.dp,
+                                top = gridTopPadding,
+                                bottom = gridBottomPadding,
+                            ),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalItemSpacing = 8.dp,
                             modifier = Modifier.fillMaxSize(),
@@ -367,22 +338,155 @@ fun HomeScreen(
             }
         }
 
-        IosTabBar(
-            items = listOf(
-                IosTabItem(BottomTab.GALLERY, "图库", Icons.Filled.Home),
-                IosTabItem(BottomTab.SEARCH, "搜索", Icons.Filled.Search),
-                IosTabItem(BottomTab.SETTINGS, "设置", Icons.Filled.Settings),
-            ),
-            selected = if (searchPanelOpen) BottomTab.SEARCH else BottomTab.GALLERY,
-            modifier = chromeModifier,
-            onSelect = { item ->
-                when (item) {
-                    BottomTab.GALLERY -> searchPanelOpen = false
-                    BottomTab.SEARCH -> searchPanelOpen = !searchPanelOpen
-                    BottomTab.SETTINGS -> onOpenSettings()
+        // 顶部悬浮：玻璃标题胶囊 + 玻璃分段胶囊
+        Column(
+            Modifier.align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .then(chromeModifier)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            if (isSearch) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IosIconButton(onClick = onExitSearch) {
+                        IosIcon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "退出搜索",
+                            tint = IosColors.label,
+                        )
+                    }
+                    Spacer(Modifier.size(8.dp))
+                    Box(
+                        Modifier.weight(1f)
+                            .height(44.dp)
+                            .glassCapsule(backdrop)
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        IosText(
+                            feed.query.title,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            },
-        )
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.height(44.dp)
+                            .glassCapsule(backdrop)
+                            .padding(horizontal = 18.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        IosText("nilbooru", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(Modifier.size(8.dp))
+                val tabs = if (loggedIn) {
+                    listOf(HomeTab.LATEST, HomeTab.HOT, HomeTab.FAV)
+                } else {
+                    listOf(HomeTab.LATEST, HomeTab.HOT)
+                }
+                IosSegmentedControl(
+                    items = tabs,
+                    selected = tab,
+                    label = { it.label },
+                    onSelect = onTabChange,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        // 搜索面板：悬浮玻璃卡压在网格上、底栏上方，不推挤网格
+        AnimatedVisibility(
+            visible = searchPanelOpen,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 3 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 3 },
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .then(chromeModifier)
+                .imePadding()
+                .padding(horizontal = 12.dp)
+                .padding(bottom = navBottom + 86.dp),
+        ) {
+            SearchPanel(
+                tagData = tagData,
+                tags = searchTags,
+                onTagsChange = { searchTags = it },
+                rating = rating,
+                onRatingChange = { rating = it },
+                onExecute = { finalTags ->
+                    searchPanelOpen = false
+                    onSearch(finalTags, rating)
+                },
+            )
+        }
+
+        // 底部悬浮：液态玻璃标签胶囊 + 独立玻璃搜索圆钮（iOS 26 pattern）
+        Row(
+            Modifier.align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .then(chromeModifier)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LiquidTabs(
+                selectedIndex = { 0 },
+                onSelect = { index ->
+                    when (BottomTab.entries[index]) {
+                        BottomTab.GALLERY -> searchPanelOpen = false
+                        BottomTab.SETTINGS -> onOpenSettings()
+                    }
+                },
+                backdrop = backdrop,
+                tabsCount = 2,
+                modifier = Modifier.weight(1f),
+                height = 64.dp,
+            ) {
+                LiquidTabItem(onClick = { searchPanelOpen = false }) {
+                    IosIcon(
+                        Icons.Filled.Home,
+                        contentDescription = "图库",
+                        modifier = Modifier.size(24.dp),
+                        tint = IosColors.secondaryLabel,
+                    )
+                    IosText("图库", color = IosColors.secondaryLabel, fontSize = 11.sp)
+                }
+                LiquidTabItem(onClick = onOpenSettings) {
+                    IosIcon(
+                        Icons.Filled.Settings,
+                        contentDescription = "设置",
+                        modifier = Modifier.size(24.dp),
+                        tint = IosColors.secondaryLabel,
+                    )
+                    IosText("设置", color = IosColors.secondaryLabel, fontSize = 11.sp)
+                }
+            }
+            Spacer(Modifier.size(12.dp))
+            LiquidButton(
+                onClick = { searchPanelOpen = !searchPanelOpen },
+                backdrop = backdrop,
+                modifier = Modifier.size(64.dp),
+                height = 64.dp,
+                horizontalPadding = 0.dp,
+                tint = if (searchPanelOpen) IosColors.blue else Color.Unspecified,
+                surfaceColor = if (searchPanelOpen) {
+                    Color.Unspecified
+                } else {
+                    Color(0xFFFAFAFA).copy(alpha = 0.4f)
+                },
+            ) {
+                IosIcon(
+                    Icons.Filled.Search,
+                    contentDescription = "搜索",
+                    modifier = Modifier.size(26.dp),
+                    tint = if (searchPanelOpen) Color.White else IosColors.label,
+                )
+            }
+        }
+    }
     }
 }
 
@@ -417,7 +521,7 @@ private fun PostCard(
                     )
                 },
             )
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(Color.White)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -464,11 +568,13 @@ private fun PostCard(
             else -> null
         }
         if (badge != null) {
+            // 类型徽章：深色玻璃小胶囊（列表内不逐个上 backdrop，高光边模拟）
             Box(
-                Modifier.align(Alignment.TopEnd).padding(6.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xAA000000))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                Modifier.align(Alignment.TopEnd).padding(8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
             ) {
                 IosText(badge, color = Color.White, fontSize = 11.sp)
             }
@@ -545,12 +651,19 @@ private fun SearchPanel(
         onExecute(finalTags)
     }
 
+    val backdrop = LocalGlassBackdrop.current
     Column(
         Modifier.fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White)
-            .padding(12.dp),
+            .then(
+                if (backdrop != null) {
+                    Modifier.glassPanel(backdrop, cornerRadius = 28.dp)
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Color.White.copy(alpha = 0.92f))
+                },
+            )
+            .padding(16.dp),
     ) {
         if (tags.isNotEmpty()) {
             FlowRow(
@@ -596,7 +709,7 @@ private fun SearchPanel(
         if (suggestions.isNotEmpty()) {
             Column(
                 Modifier.fillMaxWidth()
-                    .heightIn(max = 264.dp)
+                    .heightIn(max = 200.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(top = 4.dp),
             ) {
@@ -658,6 +771,7 @@ private fun SearchPanel(
                 label = { it.label },
                 onSelect = onRatingChange,
                 modifier = Modifier.weight(1f),
+                height = 38.dp,
             )
         }
         Row(
@@ -694,6 +808,7 @@ fun SettingsScreen(
     tagData: TagDataController,
     onBack: () -> Unit,
     showMessage: (String) -> Unit,
+    backdrop: LayerBackdrop,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -702,28 +817,19 @@ fun SettingsScreen(
     var verifying by remember { mutableStateOf(false) }
     var loginError by remember { mutableStateOf<String?>(null) }
 
+    // iOS 26：分组列表滚动到悬浮玻璃顶栏下面，内容层登记为采样源
+    CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
+    Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
     Column(
         Modifier.fillMaxSize()
-            .background(IosColors.groupedBackground)
+            .layerBackdrop(backdrop)
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
-            .padding(bottom = 32.dp),
+            .padding(
+                top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp,
+                bottom = 32.dp,
+            ),
     ) {
-        Row(
-            Modifier.fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 8.dp, end = 16.dp, top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IosIconButton(onClick = onBack) {
-                IosIcon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回",
-                    tint = IosColors.blue,
-                )
-            }
-            IosText("设置", fontSize = 32.sp, fontWeight = FontWeight.Bold)
-        }
 
         IosGroupedSection("Danbooru 账号") {
             if (loginName != null) {
@@ -850,8 +956,36 @@ fun SettingsScreen(
                     "瀑布流用 sample、查看器用 sample、查看原图与下载用 original。",
                 color = IosColors.secondaryLabel,
                 fontSize = 13.sp,
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(18.dp),
             )
         }
+    }
+
+    // 悬浮玻璃顶栏：返回圆钮 + 标题胶囊
+    Row(
+        Modifier.align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IosIconButton(onClick = onBack) {
+            IosIcon(
+                Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "返回",
+                tint = IosColors.label,
+            )
+        }
+        Spacer(Modifier.size(8.dp))
+        Box(
+            Modifier.height(44.dp)
+                .glassCapsule(backdrop)
+                .padding(horizontal = 18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            IosText("设置", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+    }
     }
 }

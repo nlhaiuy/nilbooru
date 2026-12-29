@@ -81,6 +81,8 @@ dependencies {
     implementation(libs.sqlite.framework)
     implementation(libs.sqlite.async)
     ksp(libs.room3.compiler)
+    implementation(libs.backdrop)
+    implementation(libs.kyant.shapes)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     testImplementation(libs.junit)
