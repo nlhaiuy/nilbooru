@@ -287,6 +287,14 @@ fun LiquidTabs(
             )
         }
 
+        // 手势挂容器本身（父级），与条目点按同在命中路径共存；
+        // 透明覆盖层会挡住条目点按（compare-51 设备发现：点图库回不去）
+        Box(
+            Modifier
+                .matchParentSize()
+                .then(interactiveHighlight.gestureModifier)
+                .then(dampedDragAnimation.modifier),
+        ) {
         Row(
             Modifier
                 .graphicsLayer {
@@ -411,13 +419,7 @@ fun LiquidTabs(
                 .fillMaxWidth(1f / tabsCount),
         )
 
-        // 整条胶囊手势层（透明，不消费点按）：任意位置按下拖动选中块跟手
-        Box(
-            Modifier
-                .matchParentSize()
-                .then(interactiveHighlight.gestureModifier)
-                .then(dampedDragAnimation.modifier),
-        )
+        }
     }
 }
 
