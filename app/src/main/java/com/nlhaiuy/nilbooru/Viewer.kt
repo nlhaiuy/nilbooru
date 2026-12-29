@@ -83,6 +83,8 @@ import androidx.compose.ui.graphics.vector.PathData
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -285,7 +287,35 @@ fun ViewerScreen(
     // iOS 26：图片全屏铺到悬浮玻璃控件下面，pager 层登记为玻璃采样源；
     // 共享转场节点/fitted 矩形/overlay 接法与时长一字不动。
     CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
-    Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
+    Box(
+        Modifier.fillMaxSize().background(IosColors.groupedBackground)
+            // 上滑显示详情：只观察不消费，缩放状态（pagerScrollEnabled=false）不触发
+            .pointerInput(pagerScrollEnabled) {
+                if (!pagerScrollEnabled) return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitPointerEvent(
+                            androidx.compose.ui.input.pointer.PointerEventPass.Initial,
+                        ).changes.firstOrNull { it.changedToDown() } ?: continue
+                        val start = down.position
+                        var opened = false
+                        while (true) {
+                            val event = awaitPointerEvent(
+                                androidx.compose.ui.input.pointer.PointerEventPass.Initial,
+                            )
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            val dy = change.position.y - start.y
+                            val dx = change.position.x - start.x
+                            if (!opened && dy < -120f && kotlin.math.abs(dx) < 80f) {
+                                opened = true
+                                detailOpen = true
+                            }
+                            if (change.changedToUpOrCanceled()) break
+                        }
+                    }
+                }
+            },
+    ) {
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
         // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退）
         CompositionLocalProvider(LocalGlassBackdrop provides null) {
@@ -504,31 +534,6 @@ fun ViewerScreen(
                         tint = if (isFav) IosColors.red else IosColors.label,
                         onClick = { post?.let { toggleFavorite(it) } },
                     )
-                    ViewerAction(
-                        icon = SfHandThumbsup,
-                        label = "点赞",
-                        onClick = {
-                            if (post != null) {
-                                if (loginName == null || apiKey == null) {
-                                    onNeedLogin()
-                                } else {
-                                    scope.launch {
-                                        try {
-                                            withContext(Dispatchers.IO) {
-                                                DanbooruApi.votePost(post.id, 1, loginName, apiKey)
-                                            }
-                                            haptics.confirm()
-                                            showMessage("已点赞")
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            showMessage("点赞失败：${e.message ?: e.javaClass.simpleName}")
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                    )
                     if (post != null && !post.isVideo && !post.isGif && !post.isUgoira) {
                         val alreadyOriginal = post.viewerUrl == post.originalUrl
                         val requested = originalPostId == post.id
@@ -572,11 +577,6 @@ fun ViewerScreen(
                                 }
                             }
                         },
-                    )
-                    ViewerAction(
-                        icon = SfSquareAndArrowUp,
-                        label = "分享",
-                        onClick = { post?.let { sharePostLink(context, it) } },
                     )
                 }
             }
