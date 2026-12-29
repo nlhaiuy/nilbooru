@@ -286,8 +286,9 @@ fun ViewerScreen(
     // iOS 26：图片全屏铺到悬浮玻璃控件下面，pager 层登记为玻璃采样源；
     // 共享转场节点/fitted 矩形/overlay 接法与时长一字不动。
     CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
+    // 手势放最外层：详情弹窗是同级覆盖层，放图片层收不到弹窗内的滑动
     Box(
-        Modifier.fillMaxSize().background(IosColors.groupedBackground)
+        Modifier.fillMaxSize()
             // 上滑详情/下滑关闭：先判方向，横向占优立刻放弃（归翻页），
             // 纵向锁定后才消费事件；缩放状态不触发
             .pointerInput(pagerScrollEnabled, detailOpen) {
@@ -319,6 +320,7 @@ fun ViewerScreen(
                                 if (kotlin.math.abs(dx) > 16f &&
                                     kotlin.math.abs(dx) >= kotlin.math.abs(dy)
                                 ) {
+    Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
                                     abandoned = true
                                     continue
                                 }
@@ -636,6 +638,7 @@ fun ViewerScreen(
                 onShare = { sharePostLink(context, post) },
             )
         }
+    }
     }
     }
 }
