@@ -19,6 +19,7 @@ import androidx.compose.animation.core.SnapSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +32,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -52,17 +55,24 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -134,6 +144,7 @@ fun ViewerScreen(
         pageCount = { posts.size },
     )
     var chromeVisible by remember { mutableStateOf(true) }
+    var videoMuted by remember { mutableStateOf(Prefs(context).videoMuted) }
     var detailOpen by remember { mutableStateOf(false) }
     var pagerScrollEnabled by remember { mutableStateOf(true) }
     var favStates by remember { mutableStateOf<Map<Long, Boolean>>(emptyMap()) }
@@ -235,6 +246,12 @@ fun ViewerScreen(
                             post = post,
                             isCurrent = page == pagerState.currentPage,
                             chromeVisible = chromeVisible,
+                            muted = videoMuted,
+                            onMutedChange = { value ->
+                                videoMuted = value
+                                Prefs(context).videoMuted = value
+                            },
+                            onTap = { chromeVisible = !chromeVisible },
                             onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
                         )
                         post.isGif -> GifPage(
@@ -592,7 +609,7 @@ private fun UgoiraPage(
 
 /**
  * 视频：Media3 ExoPlayer + 官方 Compose PlayerSurface（TextureView）。
- * 只给当前页建播放器，静音起播、循环、点按暂停/继续，离页释放。
+ * 只给当前页建播放器，循环播放，离页释放；点画面显隐栏，控制条管播放/进度/静音。
  * 海报兜底首帧并承担打开转场，返回时视频本身缩回缩略图。
  */
 @OptIn(UnstableApi::class)
@@ -601,13 +618,20 @@ private fun VideoPage(
     post: Post,
     isCurrent: Boolean,
     chromeVisible: Boolean,
+    muted: Boolean,
+    onMutedChange: (Boolean) -> Unit,
+    onTap: () -> Unit,
     onZoomedOutChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     var error by remember(post.id) { mutableStateOf<String?>(null) }
     var isPlaying by remember(post.id) { mutableStateOf(false) }
-    var muted by remember(post.id) { mutableStateOf(true) }
     var firstFrameRendered by remember(post.id, isCurrent) { mutableStateOf(false) }
+    var buffering by remember(post.id) { mutableStateOf(false) }
+    var showBuffering by remember(post.id) { mutableStateOf(false) }
+    var positionMs by remember(post.id) { mutableLongStateOf(0L) }
+    var durationMs by remember(post.id) { mutableLongStateOf(0L) }
+    var scrubFraction by remember(post.id) { mutableStateOf<Float?>(null) }
 
     LaunchedEffect(isCurrent) {
         if (isCurrent) onZoomedOutChange(true)
@@ -627,7 +651,7 @@ private fun VideoPage(
                 )
                 .build()
                 .apply {
-                    volume = 0f
+                    volume = if (muted) 0f else 1f
                     repeatMode = Player.REPEAT_MODE_ONE
                     setMediaItem(MediaItem.fromUri(url))
                     prepare()
@@ -644,6 +668,10 @@ private fun VideoPage(
                     isPlaying = playing
                 }
 
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    buffering = playbackState == Player.STATE_BUFFERING
+                }
+
                 override fun onRenderedFirstFrame() {
                     firstFrameRendered = true
                 }
@@ -657,6 +685,28 @@ private fun VideoPage(
                 player.removeListener(listener)
                 player.release()
             }
+        }
+    }
+
+    LaunchedEffect(player, muted) {
+        player?.volume = if (muted) 0f else 1f
+    }
+    // 缓冲指示：等满 200ms 还没好才显示（与原图加载同一阈值）
+    LaunchedEffect(buffering) {
+        if (buffering) {
+            delay(200)
+            showBuffering = true
+        } else {
+            showBuffering = false
+        }
+    }
+    LaunchedEffect(player) {
+        while (player != null) {
+            if (scrubFraction == null) {
+                positionMs = player.currentPosition.coerceAtLeast(0L)
+                durationMs = player.duration.takeIf { it > 0 } ?: 0L
+            }
+            delay(250)
         }
     }
 
@@ -697,25 +747,48 @@ private fun VideoPage(
             }
         }
         if (player != null) {
-            // 点按层：暂停/继续
-            Box(
-                Modifier.fillMaxSize().clickable {
-                    if (player.isPlaying) player.pause() else player.play()
-                },
-            )
-            if (chromeVisible) {
-                Row(
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+            // 点按画面显隐栏，与静态图一致；暂停走控制条/中央按钮
+            Box(Modifier.fillMaxSize().clickable { onTap() })
+            if (showBuffering && firstFrameRendered) {
+                IosProgress(
+                    modifier = Modifier.align(Alignment.Center).size(28.dp),
+                    color = Color.White,
+                )
+            } else if (!isPlaying && firstFrameRendered && error == null) {
+                // 暂停态中央播放按钮，栏隐藏时也可见
+                Box(
+                    Modifier.align(Alignment.Center).size(56.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Color(0x73000000))
+                        .clickable { player.play() },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    IosButton(if (isPlaying) "暂停" else "播放", onClick = {
-                        if (player.isPlaying) player.pause() else player.play()
-                    })
-                    IosButton(if (muted) "取消静音" else "静音", onClick = {
-                        muted = !muted
-                        player.volume = if (muted) 0f else 1f
-                    })
+                    PlayGlyph(Modifier.size(28.dp))
                 }
+            }
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn(tween(120)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                VideoControlBar(
+                    isPlaying = isPlaying,
+                    muted = muted,
+                    positionMs = scrubFraction?.let { (it * durationMs).toLong() } ?: positionMs,
+                    durationMs = durationMs,
+                    fraction = scrubFraction
+                        ?: if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
+                    onPlayPause = {
+                        if (player.isPlaying) player.pause() else player.play()
+                    },
+                    onMuteToggle = { onMutedChange(!muted) },
+                    onScrub = { scrubFraction = it },
+                    onScrubEnd = { fraction ->
+                        if (durationMs > 0) player.seekTo((fraction * durationMs).toLong())
+                        scrubFraction = null
+                    },
+                )
             }
         }
         error?.let { message ->
@@ -729,6 +802,156 @@ private fun VideoPage(
             }
         }
     }
+}
+
+
+/** 视频控制条：播放/暂停、进度拖动、时长、静音，随查看器栏显隐。 */
+@Composable
+private fun VideoControlBar(
+    isPlaying: Boolean,
+    muted: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    fraction: Float,
+    onPlayPause: () -> Unit,
+    onMuteToggle: () -> Unit,
+    onScrub: (Float) -> Unit,
+    onScrubEnd: (Float) -> Unit,
+) {
+    Row(
+        Modifier.padding(horizontal = 12.dp).padding(bottom = 76.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xB3000000))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable { onPlayPause() },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isPlaying) PauseGlyph(Modifier.size(22.dp)) else PlayGlyph(Modifier.size(22.dp))
+        }
+        IosText(formatVideoTime(positionMs), color = Color.White, fontSize = 12.sp)
+        VideoScrubber(
+            fraction = fraction.coerceIn(0f, 1f),
+            onScrub = onScrub,
+            onScrubEnd = onScrubEnd,
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+        )
+        IosText(formatVideoTime(durationMs), color = Color.White, fontSize = 12.sp)
+        Box(
+            Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable { onMuteToggle() },
+            contentAlignment = Alignment.Center,
+        ) {
+            SpeakerGlyph(muted = muted, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+@Composable
+private fun VideoScrubber(
+    fraction: Float,
+    onScrub: (Float) -> Unit,
+    onScrubEnd: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    BoxWithConstraints(
+        modifier.height(28.dp).pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val down = awaitPointerEvent().changes.firstOrNull { it.pressed }
+                        ?: continue
+                    var current = (down.position.x / size.width).coerceIn(0f, 1f)
+                    onScrub(current)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: break
+                        current = (change.position.x / size.width).coerceIn(0f, 1f)
+                        onScrub(current)
+                        if (!change.pressed) break
+                    }
+                    onScrubEnd(current)
+                }
+            }
+        },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                .background(Color(0x59FFFFFF)),
+        )
+        Box(
+            Modifier.width(maxWidth * fraction).height(4.dp).clip(RoundedCornerShape(2.dp))
+                .background(Color.White),
+        )
+        Box(
+            Modifier.offset {
+                IntOffset(
+                    x = with(density) { (maxWidth * fraction - 6.dp).roundToPx() },
+                    y = 0,
+                )
+            }.size(12.dp).clip(RoundedCornerShape(6.dp)).background(Color.White),
+        )
+    }
+}
+
+@Composable
+private fun PlayGlyph(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val path = Path().apply {
+            moveTo(size.width * 0.32f, size.height * 0.22f)
+            lineTo(size.width * 0.78f, size.height * 0.5f)
+            lineTo(size.width * 0.32f, size.height * 0.78f)
+            close()
+        }
+        drawPath(path, Color.White)
+    }
+}
+
+@Composable
+private fun PauseGlyph(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val barW = size.width * 0.16f
+        drawRect(Color.White, Offset(size.width * 0.28f, size.height * 0.24f),
+            androidx.compose.ui.geometry.Size(barW, size.height * 0.52f))
+        drawRect(Color.White, Offset(size.width * 0.56f, size.height * 0.24f),
+            androidx.compose.ui.geometry.Size(barW, size.height * 0.52f))
+    }
+}
+
+@Composable
+private fun SpeakerGlyph(muted: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val path = Path().apply {
+            moveTo(size.width * 0.14f, size.height * 0.4f)
+            lineTo(size.width * 0.34f, size.height * 0.4f)
+            lineTo(size.width * 0.58f, size.height * 0.22f)
+            lineTo(size.width * 0.58f, size.height * 0.78f)
+            lineTo(size.width * 0.34f, size.height * 0.6f)
+            lineTo(size.width * 0.14f, size.height * 0.6f)
+            close()
+        }
+        drawPath(path, Color.White)
+        if (muted) {
+            drawLine(Color.White, Offset(size.width * 0.66f, size.height * 0.38f),
+                Offset(size.width * 0.88f, size.height * 0.62f), strokeWidth = size.width * 0.09f)
+            drawLine(Color.White, Offset(size.width * 0.88f, size.height * 0.38f),
+                Offset(size.width * 0.66f, size.height * 0.62f), strokeWidth = size.width * 0.09f)
+        } else {
+            drawArc(Color.White, startAngle = -50f, sweepAngle = 100f, useCenter = false,
+                topLeft = Offset(size.width * 0.52f, size.height * 0.3f),
+                size = androidx.compose.ui.geometry.Size(size.width * 0.36f, size.height * 0.4f),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = size.width * 0.09f))
+        }
+    }
+}
+
+private fun formatVideoTime(ms: Long): String {
+    val totalSeconds = (ms / 1000).coerceAtLeast(0)
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return "%d:%02d".format(minutes, seconds)
 }
 
 @OptIn(ExperimentalLayoutApi::class)

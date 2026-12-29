@@ -26,6 +26,13 @@ class Prefs(context: Context) {
             sp.edit().putBoolean(KEY_AUTO_UPDATE, value).apply()
         }
 
+    /** 视频静音偏好（默认静音，跨视频记住）。 */
+    var videoMuted: Boolean
+        get() = sp.getBoolean(KEY_VIDEO_MUTED, true)
+        set(value) {
+            sp.edit().putBoolean(KEY_VIDEO_MUTED, value).apply()
+        }
+
     fun clearLogin() {
         sp.edit().remove(KEY_LOGIN).remove(KEY_API_KEY).apply()
     }
@@ -42,5 +49,6 @@ class Prefs(context: Context) {
         const val KEY_API_KEY = "api_key"
         const val KEY_QUALITY_SAMPLE = "viewer_quality_sample"
         const val KEY_AUTO_UPDATE = "auto_update"
+        const val KEY_VIDEO_MUTED = "video_muted"
     }
 }
