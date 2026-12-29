@@ -1251,6 +1251,8 @@ private fun DetailContent(
         if (post.isBanned) InfoRow("状态", "已封禁")
 
         FavoriteGroupSection(post, loginName, apiKey, showMessage)
+        PoolSection(post, onTagSearch)
+        CommentSection(post, loginName, apiKey, showMessage)
 
         val groups = listOf(
             Triple("画师", post.artistTags, TagColorArtist),
@@ -1602,5 +1604,121 @@ private fun FavoriteGroupSection(
                 }
             }
         })
+    }
+}
+
+@Composable
+private fun PoolSection(post: Post, onTagSearch: (String) -> Unit) {
+    var pools by remember(post.id) { mutableStateOf<List<Pool>>(emptyList()) }
+    var loaded by remember(post.id) { mutableStateOf(false) }
+    LaunchedEffect(post.id) {
+        pools = withContext(Dispatchers.IO) {
+            runCatching { DanbooruApi.fetchPoolsForPost(post.id) }.getOrDefault(emptyList())
+        }
+        loaded = true
+    }
+    if (!loaded || pools.isEmpty()) return
+    Spacer(Modifier.size(16.dp))
+    IosText("所属图集", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.size(8.dp))
+    for (pool in pools) {
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IosText(
+                pool.name.replace('_', ' '),
+                fontSize = 16.sp,
+                color = IosColors.blue,
+                maxLines = 1,
+                modifier = Modifier.weight(1f).clickable { onTagSearch("pool:${pool.id}") },
+            )
+            IosText("${pool.postCount} 张", color = IosColors.secondaryLabel, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun CommentSection(
+    post: Post,
+    loginName: String?,
+    apiKey: String?,
+    showMessage: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var comments by remember(post.id) { mutableStateOf<List<PostComment>>(emptyList()) }
+    var loaded by remember(post.id) { mutableStateOf(false) }
+    var draft by remember(post.id) { mutableStateOf("") }
+    var refreshKey by remember(post.id) { mutableStateOf(0) }
+    LaunchedEffect(post.id, refreshKey) {
+        comments = withContext(Dispatchers.IO) {
+            runCatching { DanbooruApi.fetchComments(post.id) }.getOrDefault(emptyList())
+        }
+        loaded = true
+    }
+    Spacer(Modifier.size(16.dp))
+    IosText("评论", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.size(8.dp))
+    if (!loaded) {
+        IosText("加载中…", color = IosColors.secondaryLabel, fontSize = 14.sp)
+    } else if (comments.isEmpty()) {
+        IosText("暂无评论", color = IosColors.secondaryLabel, fontSize = 14.sp)
+    } else {
+        for (comment in comments) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IosText(comment.creatorName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.size(8.dp))
+                    IosText(
+                        formatCreatedAt(comment.createdAt),
+                        color = IosColors.secondaryLabel,
+                        fontSize = 12.sp,
+                    )
+                    if (comment.score != 0) {
+                        Spacer(Modifier.size(8.dp))
+                        IosText("${comment.score}", color = IosColors.secondaryLabel, fontSize = 12.sp)
+                    }
+                }
+                IosText(comment.body, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+    }
+    if (loginName != null && apiKey != null) {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.foundation.text.BasicTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                textStyle = androidx.compose.ui.text.TextStyle(color = IosColors.label, fontSize = 16.sp),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(IosColors.blue),
+                modifier = Modifier.weight(1f),
+                decorationBox = { inner ->
+                    if (draft.isEmpty()) {
+                        IosText("写评论…", color = IosColors.tertiaryLabel, fontSize = 16.sp)
+                    }
+                    inner()
+                },
+            )
+            IosTextButton("发送", onClick = {
+                val text = draft.trim()
+                if (text.isEmpty()) return@IosTextButton
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            DanbooruApi.postComment(post.id, text, loginName, apiKey)
+                        }
+                        draft = ""
+                        refreshKey++
+                        showMessage("评论已发送")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        showMessage("发送失败：${e.message ?: e.javaClass.simpleName}")
+                    }
+                }
+            })
+        }
     }
 }

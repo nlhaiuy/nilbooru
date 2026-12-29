@@ -181,6 +181,9 @@ fun normalizeTagInput(raw: String): String =
 fun buildSearchTags(tags: List<String>, rating: RatingFilter): String =
     (tags.filter { it.isNotBlank() } + listOfNotNull(rating.tag)).joinToString(" ")
 
+data class Pool(val id: Long, val name: String, val postCount: Int)
+data class PostComment(val id: Long, val creatorName: String, val body: String, val score: Int, val createdAt: String)
+
 data class FavoriteGroup(val id: Long, val name: String, val postCount: Int)
 
 data class FeedQuery(val tagsQuery: String, val title: String, val isSearch: Boolean)
@@ -353,6 +356,51 @@ object DanbooruApi {
             "PUT",
             "/favorite_groups/$groupId/add_post.json",
             mapOf("post_id" to postId.toString(), "login" to login, "api_key" to apiKey),
+        )
+    }
+
+    fun fetchPoolsForPost(postId: Long): List<Pool> {
+        val body = request(
+            "GET",
+            "/pools.json",
+            mapOf("search[post_ids]" to postId.toString(), "limit" to "20"),
+        )
+        val array = org.json.JSONArray(body)
+        return (0 until array.length()).map { i ->
+            val json = array.getJSONObject(i)
+            Pool(json.optLong("id"), json.optString("name"), json.optInt("post_count"))
+        }
+    }
+
+    fun fetchComments(postId: Long): List<PostComment> {
+        val body = request(
+            "GET",
+            "/comments.json",
+            mapOf("search[post_id]" to postId.toString(), "limit" to "50"),
+        )
+        val array = org.json.JSONArray(body)
+        return (0 until array.length()).map { i ->
+            val json = array.getJSONObject(i)
+            PostComment(
+                id = json.optLong("id"),
+                creatorName = json.optString("creator_name", "匿名"),
+                body = json.optString("body"),
+                score = json.optInt("score"),
+                createdAt = json.optString("created_at"),
+            )
+        }
+    }
+
+    fun postComment(postId: Long, text: String, login: String, apiKey: String) {
+        request(
+            "POST",
+            "/comments.json",
+            mapOf(
+                "comment[post_id]" to postId.toString(),
+                "comment[body]" to text,
+                "login" to login,
+                "api_key" to apiKey,
+            ),
         )
     }
 
