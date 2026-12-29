@@ -83,7 +83,7 @@ data class TagSearchRow(
     val zh: String,
     val category: Int,
     val count: Int,
-    val rank: Int,
+    val match_rank: Int,
 )
 
 @Dao
@@ -120,11 +120,11 @@ interface TagDao {
         SELECT t.tag AS tag, t.zh AS zh, t.category AS category, t.count AS count,
           MIN(CASE WHEN a.alias_norm = :exact THEN 0
                    WHEN a.alias_norm LIKE :prefix ESCAPE '\' THEN 1
-                   ELSE 2 END) AS rank
+                   ELSE 2 END) AS match_rank
         FROM aliases a JOIN tags t ON t.tag = a.tag
         WHERE a.alias_norm LIKE :contains ESCAPE '\'
         GROUP BY t.tag
-        ORDER BY rank, t.count DESC
+        ORDER BY match_rank, t.count DESC
         LIMIT :limit
         """,
     )

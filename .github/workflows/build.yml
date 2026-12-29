@@ -17,7 +17,7 @@ jobs:
         # compare-12 恢复重建消耗 run 33；主分支回到 compare 系列后
         # 发布号 = run-21（run 34 = compare-13），versionCode 与 N 同步递增。
         # tag 继续 compare-<N>：已装版 updater 只认这种标签。
-        run: echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER - 21))" >> "$GITHUB_ENV"
+        run: echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER - 22))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with:
