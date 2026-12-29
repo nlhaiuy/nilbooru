@@ -615,95 +615,45 @@ fun IosChip(
 }
 
 /**
- * iOS 26 sheet：浮动内嵌玻璃卡（四边留距、大圆角、高光边）+ 抓手 + 遮罩，
- * 点遮罩或下滑关闭。无采样源时退高透白底。
+ * iOS 26 sheet 外观 + 官方 ModalBottomSheet 机制：
+ * 拖拽跟手、两档位（半屏/全屏）、嵌套滚动（内容先滚、滚到顶下滑关弹窗）、
+ * 速度判定、遮罩点击关闭，全部由官方组件处理，不手写手势。
+ * 取舍：官方弹窗无玻璃折射采样，材质为 85% 不透明面板 + 边缘圆角。
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun IosSheet(
     visible: Boolean,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = slideInVertically(spring(dampingRatio = 0.9f, stiffness = 300f)) { it } +
-            fadeIn(tween(150)),
-        exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(180)),
-    ) {
-        var dragOffset by remember { mutableFloatStateOf(0f) }
-        // 两档位：半屏 0.62 / 全屏 0.92，上滑展开、下滑收起或关闭
-        var expanded by remember { mutableStateOf(false) }
-        val heightFraction by animateFloatAsState(
-            targetValue = if (expanded) 0.92f else 0.62f,
-            animationSpec = tween(280),
-            label = "sheet-detent",
-        )
-        Box(
-            Modifier.fillMaxSize()
-                .background(Color(0x3D000000))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
-        ) {
-            val backdrop = LocalGlassBackdrop.current
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 16.dp)
-                    .fillMaxHeight(heightFraction)
-                    .offset { IntOffset(0, dragOffset.roundToInt().coerceAtLeast(0)) }
-                    .then(
-                        if (backdrop != null) {
-                            Modifier.glassPanel(
-                                backdrop,
-                                cornerRadius = 34.dp,
-                                surfaceColor = IosColors.sheetPanel,
-                            )
-                        } else {
-                            Modifier
-                                .clip(RoundedRectangle(34.dp))
-                                .background(IosColors.solidPanel)
-                        },
-                    )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    ),
+    if (!visible) return
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(
+        skipPartiallyExpanded = false,
+    )
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedRectangle(34.dp),
+        containerColor = IosColors.sheetPanel,
+        scrimColor = Color(0x3D000000),
+        dragHandle = {
+            Box(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                // 拖拽只在顶部条区域，内容区滚动不抢手势（iOS sheet）
                 Box(
-                    Modifier.fillMaxWidth()
-                        .pointerInput(Unit) {
-                            detectVerticalDragGestures(
-                                onDragEnd = {
-                                    when {
-                                        dragOffset < -80f -> expanded = true
-                                        dragOffset > 160f && !expanded -> onDismiss()
-                                        dragOffset > 80f -> expanded = false
-                                    }
-                                    dragOffset = 0f
-                                },
-                                onDragCancel = { dragOffset = 0f },
-                            ) { _, dragAmount ->
-                                dragOffset = (dragOffset + dragAmount).coerceIn(-240f, 480f)
-                            }
-                        }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        Modifier.size(width = 36.dp, height = 5.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(IosColors.separator),
-                    )
-                }
-                content()
+                    Modifier.size(width = 36.dp, height = 5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(IosColors.separator),
+                )
             }
+        },
+        modifier = Modifier.padding(horizontal = 16.dp),
+        contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0) },
+    ) {
+        Box(Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
+            content()
         }
     }
 }

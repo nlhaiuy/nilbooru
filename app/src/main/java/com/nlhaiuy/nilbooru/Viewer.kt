@@ -26,6 +26,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -286,77 +290,34 @@ fun ViewerScreen(
     // iOS 26：图片全屏铺到悬浮玻璃控件下面，pager 层登记为玻璃采样源；
     // 共享转场节点/fitted 矩形/overlay 接法与时长一字不动。
     CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
-    // 手势放最外层：详情弹窗是同级覆盖层，放图片层收不到弹窗内的滑动
+    // 上滑详情/下滑关闭：官方 draggable 跟手拖拽，纵向锁定后才接管，
+    // 横向翻页由 pager 方向判定胜出；缩放/详情打开时禁用
+    val dragOffsetY = remember { androidx.compose.animation.core.Animatable(0f) }
+    val dragScope = rememberCoroutineScope()
     Box(
-        Modifier.fillMaxSize()
-            // 上滑详情/下滑关闭：先判方向，横向占优立刻放弃（归翻页），
-            // 纵向锁定后才消费事件；缩放状态不触发
-            .pointerInput(pagerScrollEnabled, detailOpen) {
-                if (!pagerScrollEnabled) return@pointerInput
-                awaitPointerEventScope {
-                    while (true) {
-                        val down = awaitPointerEvent(
-                            androidx.compose.ui.input.pointer.PointerEventPass.Initial,
-                        ).changes.firstOrNull { it.changedToDown() } ?: continue
-                        val start = down.position
-                        var locked = false
-                        var abandoned = false
-                        var fired = false
-                        while (true) {
-                            val event = awaitPointerEvent(
-                                androidx.compose.ui.input.pointer.PointerEventPass.Initial,
-                            )
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            if (abandoned) continue
-                            if (fired) {
-                                // 触发后继续消费剩余移动，防顺带翻页
-                                change.consume()
-                                continue
-                            }
-                            val dy = change.position.y - start.y
-                            val dx = change.position.x - start.x
-                            if (!locked) {
-                                // 详情打开时只接管下滑关闭，上滑放行给弹窗展开/内容滚动
-                                if (detailOpen && dy < -16f) {
-                                    abandoned = true
-                                    continue
-                                }
-                                if (kotlin.math.abs(dx) > 16f &&
-                                    kotlin.math.abs(dx) >= kotlin.math.abs(dy)
-                                ) {
-                                    abandoned = true
-                                    continue
-                                }
-                                if (kotlin.math.abs(dy) > 16f &&
-                                    kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.2f
-                                ) {
-                                    locked = true
-                                }
-                            }
-                            if (locked) {
-                                change.consume()
-                                when {
-                                    detailOpen && dy > 140f -> {
-                                        fired = true
-                                        detailOpen = false
-                                    }
-                                    !detailOpen && dy < -120f -> {
-                                        fired = true
-                                        detailOpen = true
-                                    }
-                                    !detailOpen && dy > 160f -> {
-                                        fired = true
-                                        onClose()
-                                    }
-                                }
-                            }
-                        }
+        Modifier.fillMaxSize().background(IosColors.groupedBackground)
+            .offset { IntOffset(0, dragOffsetY.value.roundToInt()) }
+            .draggable(
+                state = rememberDraggableState { delta ->
+                    dragScope.launch { dragOffsetY.snapTo(dragOffsetY.value + delta) }
+                },
+                orientation = Orientation.Vertical,
+                enabled = pagerScrollEnabled && !detailOpen,
+                onDragStopped = { velocity ->
+                    val offset = dragOffsetY.value
+                    when {
+                        offset < -120f || velocity < -800f -> detailOpen = true
+                        offset > 160f || velocity > 800f -> onClose()
                     }
-                }
-            },
+                    dragScope.launch {
+                        dragOffsetY.animateTo(
+                            0f,
+                            spring(dampingRatio = 0.9f, stiffness = 300f),
+                        )
+                    }
+                },
+            ),
     ) {
-    Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
         // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退）
         CompositionLocalProvider(LocalGlassBackdrop provides null) {
@@ -643,7 +604,6 @@ fun ViewerScreen(
                 onShare = { sharePostLink(context, post) },
             )
         }
-    }
     }
     }
 }
