@@ -112,8 +112,8 @@ object IosColors {
     var glassSurface by mutableStateOf(Color(0xFFFAFAFA).copy(alpha = 0.4f)); private set
     var glassPanel by mutableStateOf(Color.White.copy(alpha = 0.62f)); private set
     var solidPanel by mutableStateOf(Color.White.copy(alpha = 0.92f)); private set
-    // 内容型 sheet 材质：接近不透明，边缘保留折射（iOS 26）
-    var sheetPanel by mutableStateOf(Color.White.copy(alpha = 0.85f)); private set
+    // 内容型 sheet 全不透明（iOS 式）：半透明无模糊会让底图透上来、文字发虚
+    var sheetPanel by mutableStateOf(Color.White); private set
 
     fun apply(darkMode: Boolean) {
         dark = darkMode
@@ -133,7 +133,7 @@ object IosColors {
             glassSurface = Color(0xFF1C1C1E).copy(alpha = 0.45f)
             glassPanel = Color(0xFF2C2C2E).copy(alpha = 0.62f)
             solidPanel = Color(0xFF2C2C2E).copy(alpha = 0.94f)
-            sheetPanel = Color(0xFF2C2C2E).copy(alpha = 0.85f)
+            sheetPanel = Color(0xFF2C2C2E)
         } else {
             groupedBackground = Color(0xFFF2F2F7)
             card = Color.White
@@ -150,7 +150,7 @@ object IosColors {
             glassSurface = Color(0xFFFAFAFA).copy(alpha = 0.4f)
             glassPanel = Color.White.copy(alpha = 0.62f)
             solidPanel = Color.White.copy(alpha = 0.92f)
-            sheetPanel = Color.White.copy(alpha = 0.85f)
+            sheetPanel = Color.White
         }
     }
 }
