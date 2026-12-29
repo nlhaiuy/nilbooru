@@ -19,13 +19,18 @@ jobs:
         # tag 继续 compare-<N>：已装版 updater 只认这种标签。
         run: echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER - 22))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
+        with:
+          submodules: true
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "9.9.4"
+      - name: Install NDK/CMake for Glasmio
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" "cmake;3.22.1" > /dev/null
       - name: Prepare signing
         env:
           QIANMING: ${{ secrets.qianming }}

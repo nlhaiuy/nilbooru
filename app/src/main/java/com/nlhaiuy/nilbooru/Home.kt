@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -632,10 +631,6 @@ private fun SearchPanel(
     onExecute: (List<String>) -> Unit,
 ) {
     var suggestions by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
-    var selectedZh by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
-    LaunchedEffect(tags, tagData.readyVersion) {
-        selectedZh = withContext(Dispatchers.IO) { tagData.lookup(tags) }
-    }
     var suggestError by remember { mutableStateOf<String?>(null) }
     // 保存的搜索看更新：打开面板时逐条查最新帖，与上次看到的 id 比较
     var savedNewCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
@@ -723,31 +718,6 @@ private fun SearchPanel(
             .padding(horizontal = 16.dp)
             .padding(top = 12.dp, bottom = 86.dp),
     ) {
-        if (tags.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(bottom = 8.dp),
-            ) {
-                for (tag in tags) {
-                    Row(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(GlasmioTheme.colors.accent)
-                            .clickable { onTagsChange(tags - tag) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            selectedZh[tag]?.zh?.takeIf { it.isNotBlank() } ?: tag,
-                            color = Color.White,
-                            style = GlasmioTheme.typography.bodyMedium,
-                        )
-                        Spacer(Modifier.size(4.dp))
-                        SfIcon("xmark", contentDescription = "删除标签 $tag", size = 12.dp, tint = Color.White)
-                    }
-                }
-            }
-        }
         Row(
             Modifier.fillMaxWidth().padding(bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,

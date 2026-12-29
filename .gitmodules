@@ -1,0 +1,3 @@
+[submodule "glasmio"]
+	path = glasmio
+	url = https://github.com/NEORUAA/Glasmio.git
