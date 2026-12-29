@@ -611,7 +611,7 @@ fun GlassBottomBar(
             Spacer(Modifier.size(12.dp))
             Row(
                 Modifier.weight(1f).height(62.dp)
-                    .glassCapsule(backdrop)
+                    .glassCapsule(backdrop, surfaceColor = IosColors.solidPanel)
                     .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -896,7 +896,7 @@ private fun SearchPanel(
         Modifier.fillMaxWidth()
             .then(
                 if (backdrop != null) {
-                    Modifier.glassPanel(backdrop, cornerRadius = 28.dp)
+                    Modifier.glassPanel(backdrop, cornerRadius = 28.dp, surfaceColor = IosColors.solidPanel)
                 } else {
                     Modifier
                         .clip(RoundedRectangle(28.dp))
