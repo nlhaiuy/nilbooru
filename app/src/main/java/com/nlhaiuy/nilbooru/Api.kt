@@ -266,16 +266,25 @@ object DanbooruApi {
         }
     }
 
-    fun fetchPosts(tagsQuery: String, page: Int, limit: Int = 40): List<Post> {
-        val body = request(
-            "GET",
-            "/posts.json",
-            mapOf(
-                "limit" to limit.toString(),
-                "page" to page.toString(),
-                "tags" to tagsQuery,
-            ),
+    fun fetchPosts(
+        tagsQuery: String,
+        page: Int,
+        limit: Int = 40,
+        login: String? = null,
+        apiKey: String? = null,
+    ): List<Post> {
+        val params = mutableMapOf(
+            "limit" to limit.toString(),
+            "page" to page.toString(),
+            "tags" to tagsQuery,
         )
+        // favgroup:<名字> 按当前登录用户解析分组，私有分组/收藏也要求
+        // 请求带 current user；匿名请求查不到，表现为分组里没图
+        if (login != null && apiKey != null) {
+            params["login"] = login
+            params["api_key"] = apiKey
+        }
+        val body = request("GET", "/posts.json", params)
         return parsePosts(body)
     }
 
@@ -523,9 +532,15 @@ object DanbooruApi {
         }
     }
 
-    /** fav:用户 + id:帖子 能查到即已收藏（匿名可查，不带 key）。 */
-    fun isFavorited(postId: Long, username: String): Boolean {
-        val posts = fetchPosts("fav:$username id:$postId", page = 1, limit = 1)
+    /** fav:用户 + id:帖子 能查到即已收藏（带 key，私有收藏也查得到）。 */
+    fun isFavorited(postId: Long, username: String, apiKey: String? = null): Boolean {
+        val posts = fetchPosts(
+            "fav:$username id:$postId",
+            page = 1,
+            limit = 1,
+            login = username,
+            apiKey = apiKey,
+        )
         return posts.any { it.id == postId }
     }
 }

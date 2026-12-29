@@ -92,6 +92,7 @@ import kotlinx.coroutines.withContext
 class FeedController(
     private val scope: CoroutineScope,
     private val blacklist: () -> Set<String> = { emptySet() },
+    private val credentials: () -> Pair<String, String>? = { null },
 ) {
     var query by mutableStateOf(latestQuery())
         private set
@@ -144,8 +145,14 @@ class FeedController(
         if (refresh) loading = true else loadingMore = true
         scope.launch {
             try {
+                val auth = credentials()
                 val result = withContext(Dispatchers.IO) {
-                    DanbooruApi.fetchPosts(currentQuery.tagsQuery, nextPage)
+                    DanbooruApi.fetchPosts(
+                        currentQuery.tagsQuery,
+                        nextPage,
+                        login = auth?.first,
+                        apiKey = auth?.second,
+                    )
                 }
                 if (gen != generation) return@launch
                 page = nextPage
@@ -214,7 +221,7 @@ fun HomeScreen(
     onMarkSavedSeen: (String, Long) -> Unit = { _, _ -> },
     loginName: String? = null,
     apiKey: String? = null,
-    onBrowseGroup: (String) -> Unit = {},
+    onBrowseGroup: (Long, String) -> Unit = { _, _ -> },
     showMessage: (String) -> Unit = {},
 ) {
     var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -473,6 +480,8 @@ fun HomeScreen(
                 .padding(bottom = bottomBarGap + 70.dp),
         ) {
             SearchPanel(
+                loginName = loginName,
+                apiKey = apiKey,
                 savedSearches = savedSearches,
                 savedSearchSeen = savedSearchSeen,
                 onMarkSavedSeen = onMarkSavedSeen,
@@ -687,6 +696,8 @@ private fun PostCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchPanel(
+    loginName: String? = null,
+    apiKey: String? = null,
     savedSearches: List<String>,
     onSaveSearch: (String) -> Unit,
     onDeleteSavedSearch: (String) -> Unit,
@@ -715,7 +726,9 @@ private fun SearchPanel(
         val latests = mutableMapOf<String, Long>()
         for (saved in savedSearches) {
             val posts = withContext(Dispatchers.IO) {
-                runCatching { DanbooruApi.fetchPosts(saved, 1, 20) }.getOrDefault(emptyList())
+                runCatching {
+                    DanbooruApi.fetchPosts(saved, 1, 20, login = loginName, apiKey = apiKey)
+                }.getOrDefault(emptyList())
             }
             val latest = posts.maxOfOrNull { it.id } ?: continue
             latests[saved] = latest
@@ -1237,7 +1250,7 @@ fun SettingsScreen(
 private fun FavoriteGroupManageSection(
     loginName: String,
     apiKey: String,
-    onBrowseGroup: (String) -> Unit,
+    onBrowseGroup: (Long, String) -> Unit,
     showMessage: (String) -> Unit,
     horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
     titleTopPadding: androidx.compose.ui.unit.Dp = 22.dp,
@@ -1322,7 +1335,7 @@ private fun FavoriteGroupManageSection(
                             group.name,
                             fontSize = 17.sp,
                             maxLines = 1,
-                            modifier = Modifier.weight(1f).clickable { onBrowseGroup(group.name) },
+                            modifier = Modifier.weight(1f).clickable { onBrowseGroup(group.id, group.name) },
                         )
                         IosText(
                             "${group.postCount} 张",

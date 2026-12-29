@@ -210,7 +210,7 @@ fun ViewerScreen(
         val user = loginName ?: return@LaunchedEffect
         if (favStates.containsKey(post.id)) return@LaunchedEffect
         val fav = try {
-            withContext(Dispatchers.IO) { DanbooruApi.isFavorited(post.id, user) }
+            withContext(Dispatchers.IO) { DanbooruApi.isFavorited(post.id, user, apiKey) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

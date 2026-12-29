@@ -75,13 +75,23 @@ private fun AppRoot(activity: MainActivity) {
     var blacklistTags by remember { mutableStateOf(prefs.blacklistTags) }
     var savedSearches by remember { mutableStateOf(prefs.savedSearches) }
     var savedSearchSeen by remember { mutableStateOf(prefs.savedSearchSeen) }
-    val feed = remember { FeedController(scope) { blacklistTags } }
+    var loginName by remember { mutableStateOf(prefs.loginName) }
+    var apiKey by remember { mutableStateOf(prefs.apiKey) }
+    val feed = remember {
+        FeedController(
+            scope,
+            blacklist = { blacklistTags },
+            credentials = {
+                val name = loginName
+                val key = apiKey
+                if (name != null && key != null) name to key else null
+            },
+        )
+    }
     val gridState = rememberLazyStaggeredGridState()
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
     var tab by remember { mutableStateOf(HomeTab.LATEST) }
-    var loginName by remember { mutableStateOf(prefs.loginName) }
-    var apiKey by remember { mutableStateOf(prefs.apiKey) }
     var autoUpdate by remember { mutableStateOf(prefs.autoUpdate) }
     var settingsOpen by remember { mutableStateOf(false) }
     var searchPanelOpen by remember { mutableStateOf(false) }
@@ -310,12 +320,13 @@ private fun AppRoot(activity: MainActivity) {
                         onDeleteSavedSearch = { saved -> deleteSavedSearchEverywhere(saved) },
                         loginName = loginName,
                         apiKey = apiKey,
-                        onBrowseGroup = { name ->
-                            // 分组在收藏页内打开，返回落点仍是收藏
+                        onBrowseGroup = { groupId, name ->
+                            // 分组在收藏页内打开，返回落点仍是收藏；
+                            // 用 favgroup:<id> 查，不靠名字解析
                             tab = HomeTab.FAV
                             feed.load(
                                 FeedQuery(
-                                    tagsQuery = "favgroup:$name",
+                                    tagsQuery = "favgroup:$groupId",
                                     title = name,
                                     isSearch = true,
                                 ),
