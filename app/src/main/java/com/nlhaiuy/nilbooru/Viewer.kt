@@ -648,6 +648,7 @@ fun ViewerScreen(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -1004,7 +1005,7 @@ private fun VideoPage(
                         .clickable { player.play() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    PlayGlyph(Modifier.size(28.dp))
+                    SfIcon("play.fill", contentDescription = "播放", tint = Color.White, size = 28.dp)
                 }
             }
         }
