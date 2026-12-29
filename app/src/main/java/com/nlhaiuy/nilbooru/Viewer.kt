@@ -149,6 +149,7 @@ fun ViewerScreen(
     onTagSearch: (String) -> Unit,
     onNeedLogin: () -> Unit,
     showMessage: (String) -> Unit,
+    tagData: TagDataController,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -522,7 +523,8 @@ fun ViewerScreen(
         settledPost?.let { post ->
             DetailContent(
                 post = post,
-                onTagClick = { tag ->
+                tagData = tagData,
+                onTagSearch = { tag ->
                     detailOpen = false
                     onTagSearch(tag)
                 },
@@ -1091,11 +1093,32 @@ private fun formatVideoTime(ms: Long): String {
 @Composable
 private fun DetailContent(
     post: Post,
-    onTagClick: (String) -> Unit,
+    tagData: TagDataController,
+    onTagSearch: (String) -> Unit,
     onCopyLink: () -> Unit,
     onShare: () -> Unit,
 ) {
     val context = LocalContext.current
+    var tagInfos by remember(post.id) { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
+    var selectedTag by remember(post.id) { mutableStateOf<String?>(null) }
+    var selectedInfo by remember(post.id) { mutableStateOf<TagInfo?>(null) }
+    LaunchedEffect(post.id, tagData.readyVersion) {
+        tagInfos = withContext(Dispatchers.IO) {
+            tagData.lookup(
+                post.artistTags + post.copyrightTags + post.characterTags +
+                    post.generalTags + post.metaTags,
+            )
+        }
+    }
+    LaunchedEffect(selectedTag, tagData.readyVersion) {
+        val tag = selectedTag
+        selectedInfo = if (tag == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) { tagData.info(tag) }
+        }
+    }
+    Box {
     Column(
         Modifier.fillMaxWidth()
             .verticalScroll(rememberScrollState())
@@ -1136,13 +1159,21 @@ private fun DetailContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (tag in tags) {
+                    val zh = tagInfos[tag]?.zh?.takeIf { it.isNotBlank() && it != tag }
                     Box(
                         Modifier.clip(RoundedCornerShape(50))
                             .background(color.copy(alpha = 0.12f))
-                            .clickable { onTagClick(tag) }
+                            .clickable { selectedTag = tag }
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
-                        IosText(tag, color = color, fontSize = 13.sp)
+                        if (zh == null) {
+                            IosText(tag, color = color, fontSize = 13.sp)
+                        } else {
+                            Column {
+                                IosText(zh, color = color, fontSize = 13.sp)
+                                IosText(tag, color = color.copy(alpha = 0.65f), fontSize = 11.sp)
+                            }
+                        }
                     }
                 }
             }
@@ -1160,6 +1191,74 @@ private fun DetailContent(
         }
         if (post.source != null && !post.source.startsWith("http")) {
             InfoRow("来源", post.source)
+        }
+    }
+    IosSheet(visible = selectedTag != null, onDismiss = { selectedTag = null }) {
+        val tag = selectedTag
+        if (tag != null) {
+            TagInfoContent(
+                tag = tag,
+                info = selectedInfo,
+                onSearch = {
+                    selectedTag = null
+                    onTagSearch(tag)
+                },
+                onCopy = {
+                    copyToClipboard(context, tag)
+                    selectedTag = null
+                },
+            )
+        }
+    }
+    }
+}
+
+/** 标签信息页：译名/原名/分类/图数/别名/注释 + 搜索与复制。 */
+@Composable
+private fun TagInfoContent(
+    tag: String,
+    info: TagInfo?,
+    onSearch: () -> Unit,
+    onCopy: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 36.dp),
+    ) {
+        IosText(info?.zh?.takeIf { it.isNotBlank() } ?: tag, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        if (info != null && info.zh != tag) {
+            Spacer(Modifier.size(4.dp))
+            IosText(tag, color = IosColors.secondaryLabel, fontSize = 14.sp)
+        }
+        Spacer(Modifier.size(12.dp))
+        if (info == null) {
+            IosText(
+                "中文数据里没有这条标签（未下载或未收录）。",
+                color = IosColors.secondaryLabel,
+                fontSize = 14.sp,
+            )
+        } else {
+            InfoRow("分类", tagCategoryName(info.category))
+            InfoRow("图数", formatCount(info.count))
+            if (info.notes.isNotBlank()) {
+                Spacer(Modifier.size(8.dp))
+                IosText("注释", color = IosColors.secondaryLabel, fontSize = 14.sp)
+                Spacer(Modifier.size(4.dp))
+                IosText(info.notes, fontSize = 15.sp)
+            }
+            if (info.aliases.isNotEmpty()) {
+                Spacer(Modifier.size(12.dp))
+                IosText("别名", color = IosColors.secondaryLabel, fontSize = 14.sp)
+                Spacer(Modifier.size(4.dp))
+                IosText(info.aliases.joinToString("、"), fontSize = 14.sp)
+            }
+        }
+        Spacer(Modifier.size(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            IosButton("搜索此标签", onClick = onSearch)
+            IosTextButton("复制原名", onClick = onCopy)
         }
     }
 }

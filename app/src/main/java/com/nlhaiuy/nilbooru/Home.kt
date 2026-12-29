@@ -177,6 +177,7 @@ fun HomeScreen(
     onSearch: (List<String>, RatingFilter) -> Unit,
     onOpenSettings: () -> Unit,
     onVisibleRangeChange: (IntRange) -> Unit,
+    tagData: TagDataController,
 ) {
     var searchPanelOpen by remember { mutableStateOf(false) }
     var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -264,6 +265,7 @@ fun HomeScreen(
 
         AnimatedVisibility(visible = searchPanelOpen) {
             SearchPanel(
+                tagData = tagData,
                 tags = searchTags,
                 onTagsChange = { searchTags = it },
                 rating = rating,
@@ -474,6 +476,7 @@ private fun PostCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchPanel(
+    tagData: TagDataController,
     tags: List<String>,
     onTagsChange: (List<String>) -> Unit,
     rating: RatingFilter,
@@ -482,23 +485,47 @@ private fun SearchPanel(
 ) {
     var input by remember { mutableStateOf("") }
     var suggestions by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
+    var selectedZh by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
+    LaunchedEffect(tags, tagData.readyVersion) {
+        selectedZh = withContext(Dispatchers.IO) { tagData.lookup(tags) }
+    }
     var suggestError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(input) {
+    LaunchedEffect(input, tagData.readyVersion) {
         val query = input.trim()
         if (query.isEmpty()) {
             suggestions = emptyList()
             suggestError = null
             return@LaunchedEffect
         }
+        // 本地中文数据先出（译名/别名/原名），英文补全随后合并去重
+        val local = withContext(Dispatchers.IO) {
+            tagData.search(query).map { hit ->
+                TagSuggestion(
+                    value = hit.tag,
+                    label = hit.tag,
+                    category = hit.category,
+                    postCount = hit.count,
+                    zh = hit.zh.takeIf { it.isNotBlank() && it != hit.tag },
+                )
+            }
+        }
+        suggestions = local
         delay(300)
         try {
-            val result = withContext(Dispatchers.IO) { DanbooruApi.autocomplete(query) }
-            suggestions = result
+            val remote = withContext(Dispatchers.IO) { DanbooruApi.autocomplete(query) }
+            val localValues = local.map { it.value }.toSet()
+            val zhByTag = withContext(Dispatchers.IO) {
+                tagData.lookup(remote.map { it.value })
+            }
+            suggestions = local + remote.filter { it.value !in localValues }.map { item ->
+                item.copy(zh = zhByTag[item.value]?.zh?.takeIf { it.isNotBlank() && it != item.value })
+            }
             suggestError = null
         } catch (e: Exception) {
-            suggestions = emptyList()
-            suggestError = "补全失败：${e.message ?: e.javaClass.simpleName}"
+            if (local.isEmpty()) {
+                suggestError = "补全失败：${e.message ?: e.javaClass.simpleName}"
+            }
         }
     }
 
@@ -532,7 +559,7 @@ private fun SearchPanel(
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IosText(tag, color = Color.White, fontSize = 14.sp)
+                        IosText(selectedZh[tag]?.zh?.takeIf { it.isNotBlank() } ?: tag, color = Color.White, fontSize = 14.sp)
                         Spacer(Modifier.size(4.dp))
                         IosIcon(
                             Icons.Filled.Close,
@@ -547,7 +574,7 @@ private fun SearchPanel(
         IosSearchField(
             value = input,
             onValueChange = { input = it },
-            placeholder = "输入标签，如 hatsune_miku",
+            placeholder = "输入标签，中英文都可以",
             onSearch = { execute() },
             modifier = Modifier.fillMaxWidth(),
         )
@@ -586,13 +613,23 @@ private fun SearchPanel(
                                 .background(tagCategoryColor(suggestion.category)),
                         )
                         Spacer(Modifier.size(10.dp))
-                        IosText(
-                            suggestion.value,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Column(Modifier.weight(1f)) {
+                            IosText(
+                                suggestion.zh ?: suggestion.value,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (suggestion.zh != null) {
+                                IosText(
+                                    suggestion.value,
+                                    color = IosColors.secondaryLabel,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         IosText(
                             formatCount(suggestion.postCount),
                             color = IosColors.secondaryLabel,
@@ -647,6 +684,7 @@ fun SettingsScreen(
     onLogin: (String, String) -> Unit,
     onLogout: () -> Unit,
     updater: UpdateController,
+    tagData: TagDataController,
     onBack: () -> Unit,
     showMessage: (String) -> Unit,
 ) {
@@ -775,10 +813,31 @@ fun SettingsScreen(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
         )
 
+        IosGroupedSection("标签中文数据") {
+            IosListRow("数据条数", value = if (tagData.entryCount > 0) "${tagData.entryCount} 条" else "未下载")
+            IosDivider(Modifier.padding(start = 16.dp))
+            IosListRow("更新时间", value = tagData.updatedAtText)
+            IosDivider(Modifier.padding(start = 16.dp))
+            IosListRow("占用空间", value = tagData.databaseSizeText())
+            IosDivider(Modifier.padding(start = 16.dp))
+            IosListRow(
+                if (tagData.busy) "更新中…" else "检查更新",
+                titleColor = if (tagData.busy) IosColors.tertiaryLabel else IosColors.blue,
+                onClick = { if (!tagData.busy) tagData.checkAndUpdate(manual = true) },
+            )
+        }
+        IosText(
+            tagData.status + "。译名、别名与注释来自 amenorira/danbooru-tags-data-zh" +
+                "（MITNC-1.0），回前台自动检查、按分类增量更新。",
+            color = IosColors.secondaryLabel,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        )
+
         IosGroupedSection("关于") {
             IosText(
                 "nilbooru 是 danbooru.donmai.us 的第三方客户端，内容来自该站点。" +
-                    "标签保持英文原文：Danbooru 没有中文标签接口。" +
+                    "标签中文译名来自社区数据 danbooru-tags-data-zh。" +
                     "瀑布流用 sample、查看器用 sample、查看原图与下载用 original。",
                 color = IosColors.secondaryLabel,
                 fontSize = 13.sp,

@@ -140,6 +140,7 @@ data class TagSuggestion(
     val label: String,
     val category: Int,
     val postCount: Int,
+    val zh: String? = null,
 )
 
 fun parseAutocomplete(body: String): List<TagSuggestion> {

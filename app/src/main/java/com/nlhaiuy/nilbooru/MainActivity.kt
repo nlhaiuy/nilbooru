@@ -86,18 +86,21 @@ private fun AppRoot(activity: MainActivity) {
 
     // 自动更新只在不在查看器时安装，避免打断看图
     val updater = remember { UpdateController(activity, scope) { !viewerOpen } }
+    val tagData = remember { TagDataController(activity, scope) }
 
     LaunchedEffect(Unit) {
         feed.load(latestQuery())
         if (prefs.autoUpdate) updater.autoCheck()
+        tagData.checkAndUpdate()
     }
 
     // 非冷启动回到前台也检查更新，每次都查
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && prefs.autoUpdate) {
-                updater.autoCheck()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (prefs.autoUpdate) updater.autoCheck()
+                tagData.checkAndUpdate()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -192,6 +195,7 @@ private fun AppRoot(activity: MainActivity) {
                         onSearch = { tags, rating -> startSearch(tags, rating) },
                         onOpenSettings = { settingsOpen = true },
                         onVisibleRangeChange = { range -> lastVisibleRange = range },
+                        tagData = tagData,
                     )
                 } else {
                     ViewerScreen(
@@ -216,6 +220,7 @@ private fun AppRoot(activity: MainActivity) {
                             showMessage("先登录 Danbooru 账号再收藏")
                         },
                         showMessage = showMessage,
+                        tagData = tagData,
                     )
                 }
             }
@@ -247,19 +252,21 @@ private fun AppRoot(activity: MainActivity) {
                     showMessage("已退出登录")
                 },
                 updater = updater,
+                tagData = tagData,
                 onBack = { settingsOpen = false },
                 showMessage = showMessage,
             )
         }
 
-        IosUpdateBanner(
-            text = updater.status,
-            progress = updater.downloadProgress,
-            modifier = Modifier
+        androidx.compose.foundation.layout.Column(
+            Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
                 .padding(top = 8.dp, start = 16.dp, end = 16.dp),
-        )
+        ) {
+            IosUpdateBanner(text = updater.status, progress = updater.downloadProgress)
+            IosUpdateBanner(text = tagData.status, progress = tagData.progress)
+        }
 
         IosToast(
             message = toastMessage,
