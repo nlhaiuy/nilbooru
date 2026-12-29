@@ -4,7 +4,7 @@ danbooru.donmai.us 的 Android 客户端（Kotlin / Jetpack Compose）。
 
 - 首页瀑布流：最新 / 热门（order:rank）/ 我的收藏（登录后），无限分页、下拉刷新
 - 搜索：标签补全（分类色点 + 帖子数）、多标签叠加、分级筛选（全部/g/s/q/e）
-- 清晰度分工：瀑布流 sample（缺档退 720/360/180）、查看器 full（缺档退 sample/original）、
+- 清晰度分工：瀑布流 sample（缺档退 720/360/180）、查看器 sample（缺档退 original）、
   点「查看原图」或下载才用 original
 - 查看器：Telephoto 子采样、sample 占位、共享元素转场（sharedElement hero）、
   横滑翻页、双击/捏合缩放；mp4/webm 用 Media3 播放，gif 动图播放，

@@ -751,7 +751,7 @@ fun SettingsScreen(
             IosText(
                 "nilbooru 是 danbooru.donmai.us 的第三方客户端，内容来自该站点。" +
                     "标签保持英文原文：Danbooru 没有中文标签接口。" +
-                    "瀑布流用 sample、查看器用 full、查看原图与下载用 original。",
+                    "瀑布流用 sample、查看器用 sample、查看原图与下载用 original。",
                 color = IosColors.secondaryLabel,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(16.dp),

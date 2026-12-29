@@ -14,10 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Compute build number
-        # run 5、7 构建失败消耗了编号，发布号 = run-2（compare-8 = run 10）。
-        # tag 继续 compare-<N>：compare-8 已装版的 updater 只认这种标签，
-        # 这样它能自动更新到 Danbooru 客户端版；versionCode 与 N 同步递增。
-        run: echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER - 2))" >> "$GITHUB_ENV"
+        # compare-12 恢复重建消耗 run 33；主分支回到 compare 系列后
+        # 发布号 = run-21（run 34 = compare-13），versionCode 与 N 同步递增。
+        # tag 继续 compare-<N>：已装版 updater 只认这种标签。
+        run: echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER - 21))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with:
@@ -50,7 +50,7 @@ jobs:
             echo "## nilbooru Danbooru 客户端 compare-${{ env.BUILD_NUMBER }} (0.2.${{ env.BUILD_NUMBER }})"
             echo
             echo "danbooru.donmai.us 客户端：浅色 iOS 风格界面（大标题/分段控件/底部标签栏/分组列表/sheet），"
-            echo "瀑布流用 sample、查看器用 full、点查看原图或下载用 original；标签搜索与补全、分级筛选、"
+            echo "瀑布流与查看器用 sample、点查看原图或下载用 original；标签搜索与补全、分级筛选、"
             echo "Telephoto 子采样查看器（共享元素转场）、视频/GIF 播放、详情标签、下载到相册、登录后收藏。"
             echo "支持 Shizuku 自动更新（授权一次后静默安装，无 Shizuku 时回退系统安装器）。"
             echo

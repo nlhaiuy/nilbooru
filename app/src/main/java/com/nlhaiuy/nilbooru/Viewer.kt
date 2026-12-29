@@ -132,7 +132,7 @@ fun ViewerScreen(
     var pagerScrollEnabled by remember { mutableStateOf(true) }
     var favStates by remember { mutableStateOf<Map<Long, Boolean>>(emptyMap()) }
     var favBusy by remember { mutableStateOf(false) }
-    // 「查看原图」只对当前 settled 页生效；翻页后回到 full 档
+    // 「查看原图」只对当前 settled 页生效；翻页后回到 sample 档
     var originalPostId by remember { mutableStateOf<Long?>(null) }
     var originalDisplayed by remember { mutableStateOf(false) }
 
@@ -425,7 +425,7 @@ private fun ViewerAction(
 }
 
 /**
- * 静态图：默认 full 档（无 full 退 sample、再无退 original）；
+ * 静态图：默认 sample 档（无 sample 退 original）；
  * 点「查看原图」后当前页切 original，Telephoto 子采样。
  * 占位用网格同图 sample（同缓存键），就绪后撤掉。
  */

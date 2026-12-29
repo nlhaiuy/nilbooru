@@ -86,7 +86,7 @@ class DanbooruTest {
     @Test
     fun variantSelection() {
         val post = parsePost(JSONObject(postJson))
-        // 瀑布流 sample 优先；查看器无 full 退 sample；占位与网格同图
+        // 瀑布流与查看器都 sample；占位与网格同图
         assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.gridUrl)
         assertEquals(post.gridUrl, post.placeholderUrl)
         assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.viewerUrl)
@@ -113,9 +113,9 @@ class DanbooruTest {
 
     @Test
     fun viewerFallbackChain() {
-        // 查看器 full 优先，无 full 退 sample，再无退 original
+        // 查看器 sample（有 full 也不用），无 sample 退 original
         assertEquals(
-            "https://cdn.donmai.us/full/aabb.jpg",
+            "https://cdn.donmai.us/sample/aabb.jpg",
             postWithVariants("sample", "full", "original").viewerUrl,
         )
         assertEquals(

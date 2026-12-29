@@ -59,11 +59,10 @@ data class Post(
     val placeholderUrl: String? get() = gridUrl
 
     /**
-     * 查看器静态图默认档：full 优先；full 很少有（原尺寸转 jpg），
-     * 无 full 退 sample；再无退 original（小图本身即原图）。
+     * 查看器静态图默认档：sample；无 sample 退 original（小图本身即原图）。
      */
     val viewerUrl: String?
-        get() = variantUrl("full") ?: variantUrl("sample") ?: originalUrl
+        get() = variantUrl("sample") ?: originalUrl
 
     val originalUrl: String? get() = variantUrl("original") ?: fileUrl
 }
