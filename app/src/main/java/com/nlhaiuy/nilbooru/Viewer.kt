@@ -648,7 +648,6 @@ fun ViewerScreen(
             )
         }
     }
-    }
 }
 
 @Composable
@@ -1747,12 +1746,84 @@ private fun CommentSection(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.weight(1f)) {
-                    GlasmioTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        placeholder = "写评论…",
-                    )
-                } {
+                        GlasmioTextField(
+                            value = draft,
+                            onValueChange = { draft = it },
+                            placeholder = "写评论…",
+                        )
+                    }
+                    GlasmioButton(onClick = {
+                        val text = draft.trim()
+                        if (text.isEmpty()) return@GlasmioButton
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    DanbooruApi.postComment(post.id, text, loginName, apiKey)
+                                }
+                                draft = ""
+                                refreshKey++
+                                showMessage("评论已发送")
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                showMessage("发送失败：${e.message ?: e.javaClass.simpleName}")
+                            }
+                        }
+                    }, size = GlasmioButtonSize.Small) { Text("发送") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SimilarSection(
+    post: Post,
+    loginName: String?,
+    apiKey: String?,
+    showMessage: (String) -> Unit,
+    onTagSearch: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var results by remember(post.id) { mutableStateOf<List<Pair<Long, Double>>?>(null) }
+    var loading by remember(post.id) { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("相似图", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        GlasmioButton(onClick = {
+            if (loginName == null || apiKey == null) {
+                showMessage("登录后可使用以图搜图")
+                return@GlasmioButton
+            }
+            loading = true
+            scope.launch {
+                try {
+                    results = withContext(Dispatchers.IO) {
+                        DanbooruApi.fetchSimilarPosts(post.id, loginName, apiKey)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    showMessage("查询失败：${e.message ?: e.javaClass.simpleName}")
+                } finally {
+                    loading = false
+                }
+            }
+        }, size = GlasmioButtonSize.Small) { Text(if (loading) "查询中…" else "以图搜图") }
+    }
+    val list = results
+    if (list != null) {
+        Spacer(Modifier.size(4.dp))
+        if (list.isEmpty()) {
+            Text("没有找到相似图", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
+        } else {
+            for ((id, score) in list) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         "#$id",
                         fontSize = 16.sp,
