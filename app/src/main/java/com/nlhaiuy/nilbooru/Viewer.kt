@@ -291,7 +291,7 @@ fun ViewerScreen(
             // 上滑详情/下滑关闭：先判方向，横向占优立刻放弃（归翻页），
             // 纵向锁定后才消费事件；缩放状态不触发
             .pointerInput(pagerScrollEnabled, detailOpen) {
-                if (!pagerScrollEnabled || detailOpen) return@pointerInput
+                if (!pagerScrollEnabled) return@pointerInput
                 awaitPointerEventScope {
                     while (true) {
                         val down = awaitPointerEvent(
@@ -307,18 +307,23 @@ fun ViewerScreen(
                             )
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) break
-                            if (abandoned || fired) continue
+                            if (abandoned) continue
+                            if (fired) {
+                                // 触发后继续消费剩余移动，防顺带翻页
+                                change.consume()
+                                continue
+                            }
                             val dy = change.position.y - start.y
                             val dx = change.position.x - start.x
                             if (!locked) {
-                                if (kotlin.math.abs(dx) > 24f &&
+                                if (kotlin.math.abs(dx) > 16f &&
                                     kotlin.math.abs(dx) >= kotlin.math.abs(dy)
                                 ) {
                                     abandoned = true
                                     continue
                                 }
-                                if (kotlin.math.abs(dy) > 24f &&
-                                    kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.5f
+                                if (kotlin.math.abs(dy) > 16f &&
+                                    kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.2f
                                 ) {
                                     locked = true
                                 }
@@ -326,11 +331,15 @@ fun ViewerScreen(
                             if (locked) {
                                 change.consume()
                                 when {
-                                    dy < -120f -> {
+                                    detailOpen && dy > 140f -> {
+                                        fired = true
+                                        detailOpen = false
+                                    }
+                                    !detailOpen && dy < -120f -> {
                                         fired = true
                                         detailOpen = true
                                     }
-                                    dy > 160f -> {
+                                    !detailOpen && dy > 160f -> {
                                         fired = true
                                         onClose()
                                     }
