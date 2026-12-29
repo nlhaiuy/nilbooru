@@ -532,6 +532,7 @@ fun GlassBottomBar(
     searchInput: String,
     onSearchInputChange: (String) -> Unit,
     onSearchSubmit: () -> Unit,
+    canSearch: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -606,7 +607,8 @@ fun GlassBottomBar(
             Spacer(Modifier.size(12.dp))
             Row(
                 Modifier.weight(1f).height(62.dp)
-                    .glassCapsule(backdrop, surfaceColor = IosColors.solidPanel)
+                    .clip(RoundedCornerShape(50))
+                    .background(IosColors.solidPanel)
                     .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -653,15 +655,25 @@ fun GlassBottomBar(
                         )
                     }
                 }
+            if (canSearch) {
+                Spacer(Modifier.size(8.dp))
+                Box(
+                    Modifier.clip(RoundedCornerShape(50))
+                        .background(IosColors.blue)
+                        .clickable { onSearchSubmit() }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                ) {
+                    IosText("搜索", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
             }
             Spacer(Modifier.size(12.dp))
-            LiquidButton(
-                onClick = onSearchClose,
-                backdrop = backdrop,
-                modifier = Modifier.size(62.dp),
-                height = 62.dp,
-                horizontalPadding = 0.dp,
-                surfaceColor = IosColors.glassSurface,
+            Box(
+                Modifier.size(62.dp)
+                    .clip(CircleShape)
+                    .background(IosColors.solidPanel)
+                    .clickable { onSearchClose() },
+                contentAlignment = Alignment.Center,
             ) {
                 IosIcon(
                     SfXmark,
@@ -921,6 +933,21 @@ private fun SearchPanel(
                 }
             }
         }
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IosText("分级", fontSize = 14.sp, color = IosColors.secondaryLabel)
+            Spacer(Modifier.size(10.dp))
+            IosSegmentedControl(
+                items = RatingFilter.entries,
+                selected = rating,
+                label = { it.label },
+                onSelect = onRatingChange,
+                modifier = Modifier.weight(1f),
+                height = 38.dp,
+            )
+        }
         suggestError?.let { message ->
             IosText(
                 message,
@@ -1027,22 +1054,6 @@ private fun SearchPanel(
             Modifier.fillMaxWidth().padding(top = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IosText("分级", fontSize = 14.sp, color = IosColors.secondaryLabel)
-            Spacer(Modifier.size(10.dp))
-            IosSegmentedControl(
-                items = RatingFilter.entries,
-                selected = rating,
-                label = { it.label },
-                onSelect = onRatingChange,
-                modifier = Modifier.weight(1f),
-                height = 38.dp,
-            )
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 12.dp),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
             if (tags.isNotEmpty() || rating != RatingFilter.ALL) {
                 IosTextButton("清空", onClick = {
                     onTagsChange(emptyList())
@@ -1054,7 +1065,6 @@ private fun SearchPanel(
                 IosTextButton("保存此搜索", onClick = { onSaveSearch(tags.joinToString(" ")) })
                 Spacer(Modifier.size(8.dp))
             }
-            IosButton("搜索", onClick = { execute() })
         }
     }
     }

@@ -495,6 +495,7 @@ private fun AppRoot(activity: MainActivity) {
                 searchInput = searchInput,
                 onSearchInputChange = { searchInput = it },
                 onSearchSubmit = { executeSearch() },
+                canSearch = searchInput.isNotBlank() || searchTags.isNotEmpty(),
             )
         }
         CompositionLocalProvider(LocalGlassBackdrop provides activeBackdrop) {
