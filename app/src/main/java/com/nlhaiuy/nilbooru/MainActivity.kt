@@ -56,7 +56,7 @@ private fun queryForTab(tab: HomeTab, loginName: String?): FeedQuery = when (tab
 
 /**
  * 根组织：网格与查看器同一转场面（compare-8 接法）。
- * SharedTransitionLayout + AnimatedContent(open)，容器淡化打开 300 / 关闭 220，
+ * SharedTransitionLayout + AnimatedContent(open)，容器淡化打开 220 / 关闭 170，
  * 共享元素在 overlay 渲染、不受父级 alpha 影响；不叠整屏缩放。
  * feed / gridState / 搜索状态全部 hoist 到 AnimatedContent 之外，
  * 开关查看器不丢列表与滚动位置。
@@ -166,7 +166,7 @@ private fun AppRoot(activity: MainActivity) {
             AnimatedContent(
                 targetState = viewerOpen,
                 transitionSpec = {
-                    val containerMs = if (targetState) 300 else 220
+                    val containerMs = if (targetState) 220 else 170
                     fadeIn(tween(containerMs)) togetherWith fadeOut(tween(containerMs))
                 },
                 label = "gallery",

@@ -217,9 +217,9 @@ fun ViewerScreen(
                             boundsTransform = { initial, target ->
                                 tween(
                                     if (target.width * target.height > initial.width * initial.height) {
-                                        320
+                                        240
                                     } else {
-                                        260
+                                        200
                                     },
                                 )
                             },
@@ -266,8 +266,8 @@ fun ViewerScreen(
 
         AnimatedVisibility(
             visible = chromeVisible,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(150)),
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(120)),
             modifier = Modifier.fillMaxSize(),
         ) {
             Column(Modifier.fillMaxSize()) {
@@ -279,8 +279,8 @@ fun ViewerScreen(
                                     Modifier
                                         .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
                                         .animateEnterExit(
-                                            enter = fadeIn(tween(200, delayMillis = 60)),
-                                            exit = fadeOut(tween(140)),
+                                            enter = fadeIn(tween(150, delayMillis = 40)),
+                                            exit = fadeOut(tween(100)),
                                         )
                                 }
                             },
@@ -320,8 +320,8 @@ fun ViewerScreen(
                                     Modifier
                                         .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
                                         .animateEnterExit(
-                                            enter = fadeIn(tween(200, delayMillis = 60)),
-                                            exit = fadeOut(tween(140)),
+                                            enter = fadeIn(tween(150, delayMillis = 40)),
+                                            exit = fadeOut(tween(100)),
                                         )
                                 }
                             },

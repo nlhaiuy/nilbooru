@@ -203,8 +203,8 @@ fun HomeScreen(
             Modifier
                 .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
                 .animateEnterExit(
-                    enter = fadeIn(tween(200, delayMillis = 60)),
-                    exit = fadeOut(tween(140)),
+                    enter = fadeIn(tween(150, delayMillis = 40)),
+                    exit = fadeOut(tween(100)),
                 )
         }
     }
@@ -405,9 +405,9 @@ private fun PostCard(
                 boundsTransform = { initial, target ->
                     tween(
                         if (target.width * target.height > initial.width * initial.height) {
-                            320
+                            240
                         } else {
-                            260
+                            200
                         },
                     )
                 },
