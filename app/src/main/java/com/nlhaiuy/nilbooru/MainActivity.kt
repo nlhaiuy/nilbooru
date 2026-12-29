@@ -19,6 +19,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -49,9 +51,12 @@ import androidx.compose.ui.text.input.TextFieldValue
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.icons.SfSymbol
-import io.github.neoruaa.glasmio.ui.GlasmioNavigationBarWithTrailingItem
+import io.github.neoruaa.glasmio.glass.BottomNavigationContact
+import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalBackdrop
+import io.github.neoruaa.glasmio.scaffold.GlasmioFloatingSearchButton
+import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
+import io.github.neoruaa.glasmio.ui.GlasmioNavigationBar
 import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
-import io.github.neoruaa.glasmio.ui.GlasmioSearchToken
 import io.github.neoruaa.glasmio.ui.GlasmioTabItem
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -492,46 +497,54 @@ private fun AppRoot(activity: MainActivity) {
             exit = fadeOut(tween(100)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            GlasmioNavigationBarWithTrailingItem(
-                items = listOf(
-                    GlasmioTabItem("gallery", "图库", SfSymbol.House),
-                    GlasmioTabItem("favorites", "收藏", SfSymbol.Heart),
-                    GlasmioTabItem("settings", "设置", SfSymbol.Gearshape),
-                ),
-                trailingItem = GlasmioTabItem("search", "搜索", SfSymbol.Search),
-                selectedKey = when {
-                    settingsOpen -> "settings"
-                    tab == HomeTab.FAV -> "favorites"
-                    else -> "gallery"
-                },
-                onSelected = { key ->
-                    when (key) {
-                        "gallery" -> {
-                            settingsOpen = false
-                            searchPanelOpen = false
-                            if (tab == HomeTab.FAV) {
-                                tab = HomeTab.LATEST
-                                feed.load(queryForTab(HomeTab.LATEST, loginName))
-                                pendingGridScroll = 0
-                            }
-                        }
-                        "favorites" -> openFavorites()
-                        "settings" -> settingsOpen = true
-                        "search" -> {
-                            settingsOpen = false
-                            searchPanelOpen = true
-                        }
-                    }
-                },
-                onReselect = {},
-                onExpand = {},
-                compactProgress = navCompact,
-                detachTrailingItem = true,
+            BottomNavigationContact(
+                backdrop = GlasmioLocalBackdrop.current,
                 modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 8.dp)
                     .windowInsetsPadding(WindowInsets.navigationBars),
-            )
+            ) {
+                GlasmioNavigationBar(
+                    items = listOf(
+                        GlasmioTabItem("gallery", "图库", SfSymbol.House),
+                        GlasmioTabItem("favorites", "收藏", SfSymbol.Heart),
+                        GlasmioTabItem("settings", "设置", SfSymbol.Gearshape),
+                    ),
+                    selectedKey = when {
+                        settingsOpen -> "settings"
+                        tab == HomeTab.FAV -> "favorites"
+                        else -> "gallery"
+                    },
+                    onSelected = { key: String ->
+                        when (key) {
+                            "gallery" -> {
+                                settingsOpen = false
+                                searchPanelOpen = false
+                                if (tab == HomeTab.FAV) {
+                                    tab = HomeTab.LATEST
+                                    feed.load(queryForTab(HomeTab.LATEST, loginName))
+                                    pendingGridScroll = 0
+                                }
+                            }
+                            "favorites" -> openFavorites()
+                            "settings" -> settingsOpen = true
+                        }
+                    },
+                    onExpand = {},
+                    compactProgress = navCompact,
+                    compactSize = CompactBottomControlSize,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.size(12.dp))
+                GlasmioFloatingSearchButton(
+                    compactProgress = navCompact,
+                    onClick = {
+                        settingsOpen = false
+                        searchPanelOpen = true
+                    },
+                    contentDescription = "搜索",
+                )
+            }
         }
         // 搜索打开：GlasmioSearchBar 在页底，已选标签作 tokens
         AnimatedVisibility(
@@ -549,12 +562,6 @@ private fun AppRoot(activity: MainActivity) {
                 onSearch = { executeSearch() },
                 placeholder = "搜索标签",
                 closeContentDescription = "关闭搜索",
-                clearLabel = "清除",
-                tokens = if (searchTags.isEmpty()) null else ({
-                    for (tag in searchTags) {
-                        GlasmioSearchToken(tag, onRemove = { searchTags = searchTags - tag })
-                    }
-                }),
                 modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 8.dp)
