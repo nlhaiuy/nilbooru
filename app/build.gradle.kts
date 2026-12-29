@@ -85,8 +85,6 @@ dependencies {
     implementation(libs.glasmio.scaffold)
     implementation(libs.glasmio.preference)
     implementation(libs.glasmio.icons)
-    implementation(libs.backdrop)
-    implementation(libs.kyant.shapes)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     testImplementation(libs.junit)

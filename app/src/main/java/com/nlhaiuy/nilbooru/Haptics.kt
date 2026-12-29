@@ -12,7 +12,7 @@ import androidx.compose.ui.platform.LocalView
  * 用系统触感常量模拟 Taptic Engine 的刻度/开关/确认感，
  * 新常量按 API 级别降级到 CLOCK_TICK / VIRTUAL_KEY。
  */
-class IosHaptics(private val view: View) {
+class AppHaptics(private val view: View) {
     /** 选择刻度：tab/分段切换、拖动滑过每个选项 */
     fun tick() = perform(
         if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK
@@ -52,7 +52,7 @@ class IosHaptics(private val view: View) {
 }
 
 @Composable
-fun rememberIosHaptics(): IosHaptics {
+fun rememberHaptics(): AppHaptics {
     val view = LocalView.current
-    return remember(view) { IosHaptics(view) }
+    return remember(view) { AppHaptics(view) }
 }

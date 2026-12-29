@@ -48,7 +48,6 @@ import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.kyant.shapes.RoundedRectangle
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -99,8 +98,6 @@ import io.github.neoruaa.glasmio.ui.GlasmioTextField
 import io.github.neoruaa.glasmio.preference.GlasmioPreferenceGroupTitle
 import io.github.neoruaa.glasmio.preference.GlasmioSwitchPreference
 import coil3.SingletonImageLoader
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import kotlinx.coroutines.CancellationException
@@ -242,7 +239,6 @@ fun HomeScreen(
     onSearchRatingChange: (RatingFilter) -> Unit,
     onVisibleRangeChange: (IntRange) -> Unit,
     tagData: TagDataController,
-    backdrop: LayerBackdrop,
     savedSearches: List<String> = emptyList(),
     onSaveSearch: (String) -> Unit = {},
     onDeleteSavedSearch: (String) -> Unit = {},
@@ -283,7 +279,7 @@ fun HomeScreen(
 
     // iOS 26 布局：瀑布流全屏铺到悬浮玻璃 chrome 下面，
     // 内容层登记为玻璃采样源，顶/底 chrome 与搜索面板在层外采样折射。
-    CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
+    Box {
     Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -293,9 +289,9 @@ fun HomeScreen(
         val bottomBarGap = maxOf(21.dp, navBottom + 4.dp)
         val gridBottomPadding = bottomBarGap + 74.dp
 
-        Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+        Box(Modifier.fillMaxSize()) {
           // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退），如重试按钮走实色
-          CompositionLocalProvider(LocalGlassBackdrop provides null) {
+          Box {
             GlasmioPullToRefreshBox(
                 isRefreshing = feed.loading && feed.posts.isNotEmpty(),
                 onRefresh = { feed.refresh() },
@@ -555,7 +551,7 @@ private fun PostCard(
                     )
                 },
             )
-            .clip(RoundedRectangle(18.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(GlasmioTheme.colors.elevatedBackground)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -719,7 +715,7 @@ private fun SearchPanel(
         onExecute(finalTags)
     }
 
-    CompositionLocalProvider(LocalGlassBackdrop provides null) {
+    Box {
     Column(
         Modifier.fillMaxSize()
             .background(GlasmioTheme.colors.groupedBackground)
@@ -914,7 +910,6 @@ fun SettingsScreen(
     onFavorites: () -> Boolean,
     onSearch: () -> Unit,
     showMessage: (String) -> Unit,
-    backdrop: LayerBackdrop,
     blacklistTags: Set<String> = emptySet(),
     onBlacklistChange: (Set<String>) -> Unit = {},
     savedSearches: List<String> = emptyList(),

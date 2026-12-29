@@ -62,7 +62,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.kyant.shapes.RoundedRectangle
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -92,7 +91,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.PathData
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
@@ -112,9 +110,19 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
+import androidx.compose.material3.Text
+import io.github.neoruaa.glasmio.core.GlasmioTheme
+import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
+import io.github.neoruaa.glasmio.ui.GlasmioButton
+import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
+import io.github.neoruaa.glasmio.ui.GlasmioIconButton
+import io.github.neoruaa.glasmio.ui.GlasmioSlider
+import io.github.neoruaa.glasmio.ui.GlasmioTextField
+import io.github.neoruaa.glasmio.scaffold.GlasmioProgressIndicator
 import coil3.compose.AsyncImage
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import java.net.HttpURLConnection
@@ -179,11 +187,10 @@ fun ViewerScreen(
     onNeedLogin: () -> Unit,
     showMessage: (String) -> Unit,
     tagData: TagDataController,
-    backdrop: LayerBackdrop,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val haptics = rememberIosHaptics()
+    val haptics = rememberHaptics()
     val pagerState = rememberPagerState(
         initialPage = initialIndex.coerceIn(0, (posts.size - 1).coerceAtLeast(0)),
         pageCount = { posts.size },
@@ -301,7 +308,6 @@ fun ViewerScreen(
 
     // iOS 26：图片全屏铺到悬浮玻璃控件下面，pager 层登记为玻璃采样源；
     // 共享转场节点/fitted 矩形/overlay 接法与时长一字不动。
-    CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
     // 上滑详情/下滑关闭：官方 AnchoredDraggableState 三锚点（与弹窗同一套机制），
     // 上下都跟手，松手按位置阈值+速度投影落锚点；横向翻页由 pager 方向判定胜出；
     // 缩放/详情打开时禁用。下滑时整页随进度渐隐，露出底下网格。
@@ -332,7 +338,7 @@ fun ViewerScreen(
         }
     }
     Box(
-        Modifier.fillMaxSize().background(IosColors.groupedBackground)
+        Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)
             .graphicsLayer {
                 val offset = dragState.requireOffset()
                 translationY = offset
@@ -353,9 +359,8 @@ fun ViewerScreen(
                 ),
             ),
     ) {
-        Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+        Box(Modifier.fillMaxSize()) {
         // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退）
-        CompositionLocalProvider(LocalGlassBackdrop provides null) {
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = pagerScrollEnabled,
@@ -460,28 +465,27 @@ fun ViewerScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IosIconButton(onClick = onClose) {
-                        IosIcon(
-                            SfChevronLeft,
-                            contentDescription = "返回",
-                            tint = IosColors.label,
-                        )
+                    GlasmioIconButton(onClick = onClose, backdrop = emptyBackdrop()) {
+                        SfIcon("chevron.left", contentDescription = "返回", tint = Color.White)
                     }
                     Spacer(Modifier.size(12.dp))
-                    Box(
-                        Modifier.height(44.dp)
-                            .glassCapsule(backdrop)
-                            .padding(horizontal = 16.dp),
-                        contentAlignment = Alignment.Center,
+                    GlassSurface(
+                        modifier = Modifier.height(44.dp),
+                        backdrop = emptyBackdrop(),
+                        shape = RoundedCornerShape(50),
                     ) {
-                        IosText(
-                            (settledPost?.let { "#${it.id}" } ?: "") +
-                                "  ·  ${pagerState.currentPage + 1} / ${posts.size}",
-                            color = IosColors.label,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
+                        Box(
+                            Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                (settledPost?.let { "#${it.id}" } ?: "") +
+                                    "  ·  ${pagerState.currentPage + 1} / ${posts.size}",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.weight(1f))
@@ -558,7 +562,8 @@ fun ViewerScreen(
                         .padding(horizontal = 21.dp)
                         .padding(bottom = maxOf(21.dp, navBottom + 4.dp))
                         .height(62.dp)
-                        .glassCapsule(backdrop)
+                        .clip(RoundedCornerShape(50))
+                        .background(GlasmioTheme.colors.elevatedBackground.copy(alpha = 0.92f))
                         .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
@@ -566,37 +571,37 @@ fun ViewerScreen(
                     val post = settledPost
                     val isFav = post != null && favStates[post.id] == true
                     ViewerAction(
-                        icon = if (isFav) SfHeart else SfHeart,
+                        icon = if (isFav) "heart.fill" else "heart",
                         label = if (isFav) "已收藏" else "收藏",
-                        tint = if (isFav) IosColors.red else IosColors.label,
+                        tint = if (isFav) GlasmioTheme.colors.destructive else GlasmioTheme.colors.content,
                         onClick = { post?.let { toggleFavorite(it) } },
                     )
                     if (post != null && !post.isVideo && !post.isGif && !post.isUgoira) {
                         val alreadyOriginal = post.viewerUrl == post.originalUrl
                         val requested = originalPostId == post.id
                         ViewerAction(
-                            icon = ExpandIcon,
+                            icon = "arrow.up.left.and.arrow.down.right",
                             label = when {
                                 alreadyOriginal || (requested && originalDisplayed) -> "已加载原图"
                                 requested -> "加载原图中"
                                 else -> "查看原图"
                             },
                             tint = if (alreadyOriginal || requested) {
-                                IosColors.secondaryLabel
+                                GlasmioTheme.colors.secondaryContent
                             } else {
-                                IosColors.label
+                                GlasmioTheme.colors.content
                             },
                             enabled = !alreadyOriginal && !requested,
                             onClick = { originalPostId = post.id },
                         )
                     }
                     ViewerAction(
-                        icon = SfInfoCircle,
+                        icon = "info.circle",
                         label = "详情",
                         onClick = { detailOpen = true },
                     )
                     ViewerAction(
-                        icon = DownloadIcon,
+                        icon = "arrow.down.circle",
                         label = "下载",
                         onClick = {
                             if (post != null) {
@@ -620,7 +625,12 @@ fun ViewerScreen(
         }
     }
 
-    IosSheet(visible = detailOpen && settledPost != null, onDismiss = { detailOpen = false }) {
+    GlasmioBottomSheet(
+        visible = detailOpen && settledPost != null,
+        onDismissRequest = { detailOpen = false },
+        skipPartiallyExpanded = true,
+        title = "详情",
+    ) {
         settledPost?.let { post ->
             DetailContent(
                 post = post,
@@ -639,59 +649,35 @@ fun ViewerScreen(
             )
         }
     }
-    }
 }
 
 @Composable
 private fun ViewerAction(
-    icon: ImageVector,
+    icon: String,
     label: String,
-    tint: Color = IosColors.label,
+    tint: Color = GlasmioTheme.colors.content,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .clip(RoundedRectangle(10.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
     ) {
-        IosIcon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
-        IosText(label, color = tint, fontSize = 10.sp)
+        SfIcon(icon, contentDescription = label, tint = tint, size = 24.dp)
+        Text(label, color = tint, fontSize = 10.sp)
     }
 }
 
-/**
- * SF Symbols 风格描边图标（material-icons-core 无 expand/download，
- * 字符字形 ⤢/⬇ 大小粗细与其它图标不一致，改矢量描边统一 24dp）。
- */
-private val ExpandIcon: ImageVector = ImageVector.Builder(
-    name = "Expand", defaultWidth = 24.dp, defaultHeight = 24.dp,
-    viewportWidth = 24f, viewportHeight = 24f,
-).addPath(
-    pathData = PathData {
-        moveTo(9f, 4f); horizontalLineTo(4f); verticalLineTo(9f)
-        moveTo(4f, 4f); lineTo(10f, 10f)
-        moveTo(15f, 20f); horizontalLineTo(20f); verticalLineTo(15f)
-        moveTo(20f, 20f); lineTo(14f, 14f)
-    },
-    fill = null, stroke = SolidColor(Color.Black),
-    strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
-).build()
-
-private val DownloadIcon: ImageVector = ImageVector.Builder(
-    name = "Download", defaultWidth = 24.dp, defaultHeight = 24.dp,
-    viewportWidth = 24f, viewportHeight = 24f,
-).addPath(
-    pathData = PathData {
-        moveTo(12f, 3f); verticalLineTo(15f)
-        moveTo(7f, 10f); lineTo(12f, 15f); lineTo(17f, 10f)
-        moveTo(5f, 17f); verticalLineTo(20f); horizontalLineTo(19f); verticalLineTo(17f)
-    },
-    fill = null, stroke = SolidColor(Color.Black),
-    strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
-).build()
+@Composable
+private fun GlasmioDivider() {
+    Box(
+        Modifier.fillMaxWidth().height(0.5.dp)
+            .background(GlasmioTheme.colors.separator),
+    )
+}
 
 /**
  * 静态图：默认 sample 档（无 sample 退 original）；
@@ -773,11 +759,11 @@ private fun StaticPage(
                 Modifier.fillMaxSize().clickable { onTap() },
                 contentAlignment = Alignment.Center,
             ) {
-                IosText("原图不可用（可能已删除或被封禁）", color = IosColors.secondaryLabel, fontSize = 14.sp)
+                Text("原图不可用（可能已删除或被封禁）", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
             }
         }
         if (showLoading) {
-            IosProgress(
+            GlasmioProgressIndicator(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(20.dp),
             )
         }
@@ -841,7 +827,7 @@ private fun UgoiraPage(
                 .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
                 .padding(horizontal = 14.dp, vertical = 7.dp),
         ) {
-            IosText("ugoira 动图（zip）暂不支持播放，显示静态样本", color = Color.White, fontSize = 13.sp)
+            Text("ugoira 动图（zip）暂不支持播放，显示静态样本", color = Color.White, fontSize = 13.sp)
         }
     }
 }
@@ -1005,7 +991,7 @@ private fun VideoPage(
             // 点按画面显隐栏，与静态图一致；暂停走控制条/中央按钮
             Box(Modifier.fillMaxSize().clickable { onTap() })
             if (showBuffering && firstFrameRendered) {
-                IosProgress(
+                GlasmioProgressIndicator(
                     modifier = Modifier.align(Alignment.Center).size(28.dp),
                     color = Color.White,
                 )
@@ -1025,12 +1011,12 @@ private fun VideoPage(
         }
         error?.let { message ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                IosText(message, color = IosColors.red, fontSize = 14.sp)
+                Text(message, color = GlasmioTheme.colors.destructive, fontSize = 14.sp)
             }
         }
         if (post.originalUrl == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                IosText("视频不可用（可能已删除或被封禁）", color = IosColors.secondaryLabel, fontSize = 14.sp)
+                Text("视频不可用（可能已删除或被封禁）", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
             }
         }
     }
@@ -1052,23 +1038,11 @@ private fun VideoControlBar(
     onScrub: (Float) -> Unit,
     onScrubEnd: (Float) -> Unit,
 ) {
-    val backdrop = LocalGlassBackdrop.current
     Row(
         Modifier.fillMaxWidth()
-            // iOS 26 底部工具栏胶囊高 48（实测值）
             .height(48.dp)
-            .then(
-                if (backdrop != null) {
-                    Modifier.glassCapsule(
-                        backdrop,
-                        surfaceColor = Color.Black.copy(alpha = 0.35f),
-                    )
-                } else {
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xB3000000))
-                },
-            )
+            .clip(RoundedCornerShape(50))
+            .background(Color.Black.copy(alpha = 0.45f))
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1076,151 +1050,42 @@ private fun VideoControlBar(
             Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable { onPlayPause() },
             contentAlignment = Alignment.Center,
         ) {
-            if (isPlaying) PauseGlyph(Modifier.size(22.dp)) else PlayGlyph(Modifier.size(22.dp))
+            SfIcon(
+                if (isPlaying) "pause.fill" else "play.fill",
+                contentDescription = if (isPlaying) "暂停" else "播放",
+                tint = Color.White,
+                size = 22.dp,
+            )
         }
-        IosText(formatVideoTime(positionMs), color = Color.White, fontSize = 12.sp)
-        VideoScrubber(
-            fraction = fraction.coerceIn(0f, 1f),
-            onScrub = onScrub,
-            onScrubEnd = onScrubEnd,
+        Text(formatVideoTime(positionMs), color = Color.White, fontSize = 12.sp)
+        GlasmioSlider(
+            value = fraction.coerceIn(0f, 1f),
+            onValueChange = onScrub,
+            onValueChangeFinished = { onScrubEnd(fraction) },
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
         )
-        IosText(formatVideoTime(durationMs), color = Color.White, fontSize = 12.sp)
+        Text(formatVideoTime(durationMs), color = Color.White, fontSize = 12.sp)
         Box(
             Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable { onMuteToggle() },
             contentAlignment = Alignment.Center,
         ) {
-            SpeakerGlyph(muted = muted, modifier = Modifier.size(22.dp))
+            SfIcon(
+                if (muted) "speaker.slash.fill" else "speaker.wave.2.fill",
+                contentDescription = if (muted) "取消静音" else "静音",
+                tint = Color.White,
+                size = 22.dp,
+            )
         }
         Box(
             Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable { onFullscreenToggle() },
             contentAlignment = Alignment.Center,
         ) {
-            FullscreenGlyph(fullscreen = fullscreen, modifier = Modifier.size(22.dp))
-        }
-    }
-}
-
-@Composable
-private fun FullscreenGlyph(fullscreen: Boolean, modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val stroke = size.width * 0.09f
-        val inset = size.width * 0.18f
-        val arm = size.width * 0.22f
-        val corners = listOf(
-            Offset(inset, inset) to (1f to 1f),
-            Offset(size.width - inset, inset) to (-1f to 1f),
-            Offset(inset, size.height - inset) to (1f to -1f),
-            Offset(size.width - inset, size.height - inset) to (-1f to -1f),
-        )
-        // 进入全屏：四角向外张；退出：四角向内收
-        for ((corner, dir) in corners) {
-            val sign = if (fullscreen) -1f else 1f
-            drawLine(
-                Color.White, corner,
-                Offset(corner.x + dir.first * arm * sign, corner.y), strokeWidth = stroke,
+            SfIcon(
+                if (fullscreen) "arrow.down.right.and.arrow.up.left" else "arrow.up.left.and.arrow.down.right",
+                contentDescription = if (fullscreen) "退出全屏" else "全屏",
+                tint = Color.White,
+                size = 20.dp,
             )
-            drawLine(
-                Color.White, corner,
-                Offset(corner.x, corner.y + dir.second * arm * sign), strokeWidth = stroke,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun VideoScrubber(
-    fraction: Float,
-    onScrub: (Float) -> Unit,
-    onScrubEnd: (Float) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val sliderState = rememberSliderState(fraction)
-    // 播放进度推进时跟随外部值；用户按住拖动时不抢
-    LaunchedEffect(fraction, pressed) {
-        if (!pressed) sliderState.value = fraction
-    }
-    Slider(
-        state = sliderState,
-        onValueChange = { value ->
-            sliderState.value = value
-            onScrub(value)
-        },
-        onValueChangeFinished = { onScrubEnd(sliderState.value) },
-        modifier = modifier.height(28.dp),
-        interactionSource = interactionSource,
-        thumb = {
-            Box(
-                Modifier.size(12.dp).clip(RoundedCornerShape(6.dp))
-                    .background(Color.White),
-            )
-        },
-        track = { state ->
-            Box(
-                Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
-                    .background(Color(0x59FFFFFF)),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Box(
-                    Modifier.fillMaxWidth(state.value.coerceIn(0f, 1f))
-                        .height(4.dp).clip(RoundedCornerShape(2.dp))
-                        .background(Color.White),
-                )
-            }
-        },
-    )
-}
-
-@Composable
-private fun PlayGlyph(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val path = Path().apply {
-            moveTo(size.width * 0.32f, size.height * 0.22f)
-            lineTo(size.width * 0.78f, size.height * 0.5f)
-            lineTo(size.width * 0.32f, size.height * 0.78f)
-            close()
-        }
-        drawPath(path, Color.White)
-    }
-}
-
-@Composable
-private fun PauseGlyph(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val barW = size.width * 0.16f
-        drawRect(Color.White, Offset(size.width * 0.28f, size.height * 0.24f),
-            androidx.compose.ui.geometry.Size(barW, size.height * 0.52f))
-        drawRect(Color.White, Offset(size.width * 0.56f, size.height * 0.24f),
-            androidx.compose.ui.geometry.Size(barW, size.height * 0.52f))
-    }
-}
-
-@Composable
-private fun SpeakerGlyph(muted: Boolean, modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val path = Path().apply {
-            moveTo(size.width * 0.14f, size.height * 0.4f)
-            lineTo(size.width * 0.34f, size.height * 0.4f)
-            lineTo(size.width * 0.58f, size.height * 0.22f)
-            lineTo(size.width * 0.58f, size.height * 0.78f)
-            lineTo(size.width * 0.34f, size.height * 0.6f)
-            lineTo(size.width * 0.14f, size.height * 0.6f)
-            close()
-        }
-        drawPath(path, Color.White)
-        if (muted) {
-            drawLine(Color.White, Offset(size.width * 0.66f, size.height * 0.38f),
-                Offset(size.width * 0.88f, size.height * 0.62f), strokeWidth = size.width * 0.09f)
-            drawLine(Color.White, Offset(size.width * 0.88f, size.height * 0.38f),
-                Offset(size.width * 0.66f, size.height * 0.62f), strokeWidth = size.width * 0.09f)
-        } else {
-            drawArc(Color.White, startAngle = -50f, sweepAngle = 100f, useCenter = false,
-                topLeft = Offset(size.width * 0.52f, size.height * 0.3f),
-                size = androidx.compose.ui.geometry.Size(size.width * 0.36f, size.height * 0.4f),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = size.width * 0.09f))
         }
     }
 }
@@ -1271,12 +1136,12 @@ private fun DetailContent(
             .padding(bottom = 36.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IosText("#${post.id}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("#${post.id}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
             if (post.isDeleted || post.isBanned) {
                 Spacer(Modifier.size(10.dp))
-                IosText(
+                Text(
                     if (post.isBanned) "已封禁" else "已删除",
-                    color = IosColors.red,
+                    color = GlasmioTheme.colors.destructive,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1290,34 +1155,34 @@ private fun DetailContent(
             "e" -> "露骨"
             else -> post.rating
         }
-        IosText(
+        Text(
             "分数 ${post.score} · 收藏 ${post.favCount} · " +
                 "${post.width} × ${post.height} · $ratingName · ${formatBytes(post.fileSize)}",
-            color = IosColors.secondaryLabel,
+            color = GlasmioTheme.colors.secondaryContent,
             fontSize = 14.sp,
         )
         Spacer(Modifier.size(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IosText(
+            Text(
                 formatCreatedAt(post.createdAt),
-                color = IosColors.tertiaryLabel,
+                color = GlasmioTheme.colors.tertiaryContent,
                 fontSize = 13.sp,
             )
             val parentId = post.parentId
             if (parentId != null) {
                 Spacer(Modifier.size(12.dp))
-                IosText(
+                Text(
                     "父帖 #$parentId",
-                    color = IosColors.blue,
+                    color = GlasmioTheme.colors.accent,
                     fontSize = 13.sp,
                     modifier = Modifier.clickable { onTagSearch("id:$parentId") },
                 )
             }
             if (post.hasChildren) {
                 Spacer(Modifier.size(12.dp))
-                IosText(
+                Text(
                     "子帖",
-                    color = IosColors.blue,
+                    color = GlasmioTheme.colors.accent,
                     fontSize = 13.sp,
                     modifier = Modifier.clickable { onTagSearch("parent:${post.id}") },
                 )
@@ -1333,7 +1198,7 @@ private fun DetailContent(
         )
         for ((label, tags, color) in groups) {
             if (tags.isEmpty()) continue
-            IosText(
+            Text(
                 label,
                 color = color,
                 fontWeight = FontWeight.Bold,
@@ -1353,36 +1218,41 @@ private fun DetailContent(
                             .padding(horizontal = 10.dp, vertical = 5.dp),
                     ) {
                         // 单行 chip：中文优先，原名在标签信息里看
-                        IosText(zh ?: tag, color = color, fontSize = 13.sp)
+                        Text(zh ?: tag, color = color, fontSize = 13.sp)
                     }
                 }
             }
         }
 
         Spacer(Modifier.size(20.dp))
-        IosDivider()
+        GlasmioDivider()
         FavoriteGroupSection(post, loginName, apiKey, showMessage)
         PoolSection(post, onTagSearch)
-        IosDivider()
+        GlasmioDivider()
         CommentSection(post, loginName, apiKey, showMessage)
-        IosDivider()
+        GlasmioDivider()
         SimilarSection(post, loginName, apiKey, showMessage, onTagSearch)
-        IosDivider()
+        GlasmioDivider()
 
         Spacer(Modifier.size(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IosTextButton("原帖链接", onClick = { openUrl(context, post.pageUrl) })
+            GlasmioButton(onClick = { openUrl(context, post.pageUrl) }, size = GlasmioButtonSize.Small) { Text("原帖链接") }
             val source = post.source
             if (source != null && source.startsWith("http")) {
-                IosTextButton("来源链接", onClick = { openUrl(context, source) })
+                GlasmioButton(onClick = { openUrl(context, source) }, size = GlasmioButtonSize.Small) { Text("来源链接") }
             }
-            IosTextButton("复制链接", onClick = onCopyLink)
+            GlasmioButton(onClick = onCopyLink, size = GlasmioButtonSize.Small) { Text("复制链接") }
         }
         if (post.source != null && !post.source.startsWith("http")) {
             InfoRow("来源", post.source)
         }
     }
-    IosSheet(visible = selectedTag != null, onDismiss = { selectedTag = null }) {
+    GlasmioBottomSheet(
+        visible = selectedTag != null,
+        onDismissRequest = { selectedTag = null },
+        skipPartiallyExpanded = false,
+        title = "标签",
+    ) {
         val tag = selectedTag
         if (tag != null) {
             TagInfoContent(
@@ -1416,16 +1286,16 @@ private fun TagInfoContent(
             .padding(horizontal = 20.dp)
             .padding(bottom = 36.dp),
     ) {
-        IosText(info?.zh?.takeIf { it.isNotBlank() } ?: tag, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(info?.zh?.takeIf { it.isNotBlank() } ?: tag, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         if (info != null && info.zh != tag) {
             Spacer(Modifier.size(4.dp))
-            IosText(tag, color = IosColors.secondaryLabel, fontSize = 14.sp)
+            Text(tag, color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
         }
         Spacer(Modifier.size(12.dp))
         if (info == null) {
-            IosText(
+            Text(
                 "中文数据里没有这条标签（未下载或未收录）。",
-                color = IosColors.secondaryLabel,
+                color = GlasmioTheme.colors.secondaryContent,
                 fontSize = 14.sp,
             )
         } else {
@@ -1433,21 +1303,21 @@ private fun TagInfoContent(
             InfoRow("图数", formatCount(info.count))
             if (info.notes.isNotBlank()) {
                 Spacer(Modifier.size(8.dp))
-                IosText("注释", color = IosColors.secondaryLabel, fontSize = 14.sp)
+                Text("注释", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
                 Spacer(Modifier.size(4.dp))
-                IosText(info.notes, fontSize = 15.sp)
+                Text(info.notes, fontSize = 15.sp)
             }
             if (info.aliases.isNotEmpty()) {
                 Spacer(Modifier.size(12.dp))
-                IosText("别名", color = IosColors.secondaryLabel, fontSize = 14.sp)
+                Text("别名", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
                 Spacer(Modifier.size(4.dp))
-                IosText(info.aliases.joinToString("、"), fontSize = 14.sp)
+                Text(info.aliases.joinToString("、"), fontSize = 14.sp)
             }
         }
         Spacer(Modifier.size(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            IosButton("搜索此标签", onClick = onSearch)
-            IosTextButton("复制原名", onClick = onCopy)
+            GlasmioButton(onClick = onSearch) { Text("搜索此标签") }
+            GlasmioButton(onClick = onCopy, size = GlasmioButtonSize.Small) { Text("复制原名") }
         }
     }
 }
@@ -1455,8 +1325,8 @@ private fun TagInfoContent(
 @Composable
 private fun InfoRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-        IosText(label, color = IosColors.secondaryLabel, fontSize = 14.sp, modifier = Modifier.size(width = 84.dp, height = 20.dp))
-        IosText(value, fontSize = 14.sp)
+        Text(label, color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp, modifier = Modifier.size(width = 84.dp, height = 20.dp))
+        Text(value, fontSize = 14.sp)
     }
 }
 
@@ -1593,21 +1463,21 @@ private fun DetailDisclosureRow(
         Modifier.fillMaxWidth().clickable { onToggle() }.padding(vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IosText(
+        Text(
             title,
             fontSize = 17.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
         if (value != null) {
-            IosText(value, color = IosColors.secondaryLabel, fontSize = 14.sp)
+            Text(value, color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
             Spacer(Modifier.size(6.dp))
         }
-        IosIcon(
-            SfChevronRight,
+        SfIcon(
+            "chevron.right",
             contentDescription = if (expanded) "收起$title" else "展开$title",
             modifier = Modifier.size(16.dp).rotate(rotation),
-            tint = IosColors.tertiaryLabel,
+            tint = GlasmioTheme.colors.tertiaryContent,
         )
     }
 }
@@ -1659,22 +1529,22 @@ private fun FavoriteGroupSection(
     ) {
         Column(Modifier.padding(bottom = 14.dp)) {
             if (loginName == null || apiKey == null) {
-                IosText("登录后可加入收藏分组", color = IosColors.secondaryLabel, fontSize = 14.sp)
+                Text("登录后可加入收藏分组", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
                 return@Column
             }
             if (loadFailed) {
-                IosText(
+                Text(
                     "加载失败，点按重试",
-                    color = IosColors.red,
+                    color = GlasmioTheme.colors.destructive,
                     fontSize = 14.sp,
                     modifier = Modifier.clickable { reloadKey++ },
                 )
                 return@Column
             }
             if (!loaded) {
-                IosText("加载中…", color = IosColors.secondaryLabel, fontSize = 14.sp)
+                Text("加载中…", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
             } else if (groups.isEmpty()) {
-                IosText("暂无分组，在下面新建", color = IosColors.secondaryLabel, fontSize = 14.sp)
+                Text("暂无分组，在下面新建", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
             } else {
                 for (group in groups) {
                     val joined = post.id in group.postIds
@@ -1682,10 +1552,10 @@ private fun FavoriteGroupSection(
                         Modifier.fillMaxWidth().padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IosText(group.name, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
-                        IosText("${group.postCount} 张", color = IosColors.secondaryLabel, fontSize = 13.sp)
+                        Text(group.name, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                        Text("${group.postCount} 张", color = GlasmioTheme.colors.secondaryContent, fontSize = 13.sp)
                         Spacer(Modifier.size(8.dp))
-                        IosTextButton(if (joined) "已加入 · 移出" else "加入", onClick = {
+                        GlasmioButton(onClick = {
                             scope.launch {
                                 try {
                                     withContext(Dispatchers.IO) {
@@ -1710,7 +1580,9 @@ private fun FavoriteGroupSection(
                                     showMessage("操作失败：${e.message ?: e.javaClass.simpleName}")
                                 }
                             }
-                        })
+                        }, size = GlasmioButtonSize.Small) {
+                            Text(if (joined) "已加入 · 移出" else "加入")
+                        }
                     }
                 }
             }
@@ -1718,23 +1590,16 @@ private fun FavoriteGroupSection(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                androidx.compose.foundation.text.BasicTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(color = IosColors.label, fontSize = 16.sp),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(IosColors.blue),
-                    modifier = Modifier.weight(1f),
-                    decorationBox = { inner ->
-                        if (newName.isEmpty()) {
-                            IosText("新建分组名", color = IosColors.tertiaryLabel, fontSize = 16.sp)
-                        }
-                        inner()
-                    },
-                )
-                IosTextButton("新建并加入", onClick = {
+                Box(Modifier.weight(1f)) {
+                    GlasmioTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        placeholder = "新建分组名",
+                    )
+                }
+                GlasmioButton(onClick = {
                     val name = newName.trim()
-                    if (name.isEmpty()) return@IosTextButton
+                    if (name.isEmpty()) return@GlasmioButton
                     scope.launch {
                         try {
                             val existing = groups.firstOrNull { it.name.equals(name, ignoreCase = true) }
@@ -1762,7 +1627,7 @@ private fun FavoriteGroupSection(
                             showMessage("新建失败：${e.message ?: e.javaClass.simpleName}")
                         }
                     }
-                })
+                }, size = GlasmioButtonSize.Small) { Text("新建并加入") }
             }
         }
     }
@@ -1779,8 +1644,8 @@ private fun PoolSection(post: Post, onTagSearch: (String) -> Unit) {
         loaded = true
     }
     if (!loaded || pools.isEmpty()) return
-    IosDivider()
-    IosText(
+    GlasmioDivider()
+    Text(
         "所属图集",
         fontSize = 17.sp,
         fontWeight = FontWeight.SemiBold,
@@ -1791,14 +1656,14 @@ private fun PoolSection(post: Post, onTagSearch: (String) -> Unit) {
             Modifier.fillMaxWidth().padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IosText(
+            Text(
                 pool.name.replace('_', ' '),
                 fontSize = 16.sp,
-                color = IosColors.blue,
+                color = GlasmioTheme.colors.accent,
                 maxLines = 1,
                 modifier = Modifier.weight(1f).clickable { onTagSearch("pool:${pool.id}") },
             )
-            IosText("${pool.postCount} 张", color = IosColors.secondaryLabel, fontSize = 13.sp)
+            Text("${pool.postCount} 张", color = GlasmioTheme.colors.secondaryContent, fontSize = 13.sp)
         }
     }
     Spacer(Modifier.size(10.dp))
@@ -1846,33 +1711,33 @@ private fun CommentSection(
     ) {
         Column(Modifier.padding(bottom = 14.dp)) {
             if (loadFailed) {
-                IosText(
+                Text(
                     "加载失败，点按重试",
-                    color = IosColors.red,
+                    color = GlasmioTheme.colors.destructive,
                     fontSize = 14.sp,
                     modifier = Modifier.clickable { refreshKey++ },
                 )
             } else if (!loaded) {
-                IosText("加载中…", color = IosColors.secondaryLabel, fontSize = 14.sp)
+                Text("加载中…", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
             } else if (comments.isEmpty()) {
-                IosText("暂无评论", color = IosColors.secondaryLabel, fontSize = 14.sp)
+                Text("暂无评论", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
             } else {
                 for (comment in comments) {
                     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IosText(comment.creatorName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(comment.creatorName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.size(8.dp))
-                            IosText(
+                            Text(
                                 formatCreatedAt(comment.createdAt),
-                                color = IosColors.secondaryLabel,
+                                color = GlasmioTheme.colors.secondaryContent,
                                 fontSize = 12.sp,
                             )
                             if (comment.score != 0) {
                                 Spacer(Modifier.size(8.dp))
-                                IosText("${comment.score}", color = IosColors.secondaryLabel, fontSize = 12.sp)
+                                Text("${comment.score}", color = GlasmioTheme.colors.secondaryContent, fontSize = 12.sp)
                             }
                         }
-                        IosText(comment.body, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
+                        Text(comment.body, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
                     }
                 }
             }
@@ -1881,100 +1746,22 @@ private fun CommentSection(
                     Modifier.fillMaxWidth().padding(top = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    androidx.compose.foundation.text.BasicTextField(
+                    Box(Modifier.weight(1f)) {
+                    GlasmioTextField(
                         value = draft,
                         onValueChange = { draft = it },
-                        textStyle = androidx.compose.ui.text.TextStyle(color = IosColors.label, fontSize = 16.sp),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(IosColors.blue),
-                        modifier = Modifier.weight(1f),
-                        decorationBox = { inner ->
-                            if (draft.isEmpty()) {
-                                IosText("写评论…", color = IosColors.tertiaryLabel, fontSize = 16.sp)
-                            }
-                            inner()
-                        },
+                        placeholder = "写评论…",
                     )
-                    IosTextButton("发送", onClick = {
-                        val text = draft.trim()
-                        if (text.isEmpty()) return@IosTextButton
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    DanbooruApi.postComment(post.id, text, loginName, apiKey)
-                                }
-                                draft = ""
-                                refreshKey++
-                                showMessage("评论已发送")
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                showMessage("发送失败：${e.message ?: e.javaClass.simpleName}")
-                            }
-                        }
-                    })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SimilarSection(
-    post: Post,
-    loginName: String?,
-    apiKey: String?,
-    showMessage: (String) -> Unit,
-    onTagSearch: (String) -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    var results by remember(post.id) { mutableStateOf<List<Pair<Long, Double>>?>(null) }
-    var loading by remember(post.id) { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IosText("相似图", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        IosTextButton(if (loading) "查询中…" else "以图搜图", onClick = {
-            if (loginName == null || apiKey == null) {
-                showMessage("登录后可使用以图搜图")
-                return@IosTextButton
-            }
-            loading = true
-            scope.launch {
-                try {
-                    results = withContext(Dispatchers.IO) {
-                        DanbooruApi.fetchSimilarPosts(post.id, loginName, apiKey)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    showMessage("查询失败：${e.message ?: e.javaClass.simpleName}")
-                } finally {
-                    loading = false
-                }
-            }
-        })
-    }
-    val list = results
-    if (list != null) {
-        Spacer(Modifier.size(4.dp))
-        if (list.isEmpty()) {
-            IosText("没有找到相似图", color = IosColors.secondaryLabel, fontSize = 14.sp)
-        } else {
-            for ((id, score) in list) {
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IosText(
+                } {
+                    Text(
                         "#$id",
                         fontSize = 16.sp,
-                        color = IosColors.blue,
+                        color = GlasmioTheme.colors.accent,
                         modifier = Modifier.weight(1f).clickable { onTagSearch("id:$id") },
                     )
-                    IosText(
+                    Text(
                         "相似度 ${(score * 100).toInt()}%",
-                        color = IosColors.secondaryLabel,
+                        color = GlasmioTheme.colors.secondaryContent,
                         fontSize = 13.sp,
                     )
                 }

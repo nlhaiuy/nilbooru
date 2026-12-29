@@ -12,11 +12,15 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Spacer
@@ -41,15 +45,16 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.material3.Text
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
+import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.glass.BottomNavigationContact
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalBackdrop
@@ -69,9 +74,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             GlasmioTheme(isDark = isSystemInDarkTheme()) {
-                IosTheme {
-                    AppRoot(this)
-                }
+                AppRoot(this)
             }
         }
     }
@@ -132,9 +135,6 @@ private fun AppRoot(activity: MainActivity) {
     var lastVisibleRange by remember { mutableStateOf(0..0) }
 
     // 每屏一个玻璃采样源（内容层登记，chrome/横幅/toast 采样折射）
-    val homeBackdrop = rememberLayerBackdrop()
-    val viewerBackdrop = rememberLayerBackdrop()
-    val settingsBackdrop = rememberLayerBackdrop()
 
     // 自动更新只在不在查看器时安装，避免打断看图
     val updater = remember { UpdateController(activity, scope) { !viewerOpen } }
@@ -306,11 +306,11 @@ private fun AppRoot(activity: MainActivity) {
     BackHandler(enabled = !viewerOpen && !settingsOpen && feed.query.isSearch) { exitSearch() }
 
     // 键盘高度只在根容器消费一次：页面与底栏一起让位，任何输入法都走同一机制
-    Box(Modifier.fillMaxSize().imePadding().background(IosColors.groupedBackground)) {
+    Box(Modifier.fillMaxSize().imePadding().background(GlasmioTheme.colors.groupedBackground)) {
       GlasmioBackdropHost(
         modifier = Modifier.fillMaxSize(),
         sampledContent = {
-        SharedTransitionLayout(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
+        SharedTransitionLayout(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
             val sharedScope = this
             AnimatedContent(
                 targetState = viewerOpen,
@@ -353,7 +353,6 @@ private fun AppRoot(activity: MainActivity) {
                         onSearchRatingChange = { searchRating = it },
                         onVisibleRangeChange = { range -> lastVisibleRange = range },
                         tagData = tagData,
-                        backdrop = homeBackdrop,
                         savedSearches = savedSearches,
                         savedSearchSeen = savedSearchSeen,
                         onMarkSavedSeen = { saved, latestId ->
@@ -411,7 +410,6 @@ private fun AppRoot(activity: MainActivity) {
                         },
                         showMessage = showMessage,
                         tagData = tagData,
-                        backdrop = viewerBackdrop,
                     )
                 }
             }
@@ -451,7 +449,6 @@ private fun AppRoot(activity: MainActivity) {
                     searchPanelOpen = true
                 },
                 showMessage = showMessage,
-                backdrop = settingsBackdrop,
                 blacklistTags = blacklistTags,
                 onBlacklistChange = { updated ->
                     blacklistTags = updated
@@ -483,12 +480,6 @@ private fun AppRoot(activity: MainActivity) {
 
         },
         overlayContent = {
-        val activeBackdrop = when {
-            settingsOpen -> settingsBackdrop
-            viewerOpen -> viewerBackdrop
-            else -> homeBackdrop
-        }
-
         // Glasmio 底栏：图库/收藏/设置 + 分离搜索圆钮（融合接触面）
         val navCompact = remember { mutableFloatStateOf(0f) }
         AnimatedVisibility(
@@ -568,18 +559,18 @@ private fun AppRoot(activity: MainActivity) {
                     .windowInsetsPadding(WindowInsets.navigationBars),
             )
         }
-        CompositionLocalProvider(LocalGlassBackdrop provides activeBackdrop) {
+        Box(Modifier.fillMaxSize()) {
             androidx.compose.foundation.layout.Column(
                 Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .padding(top = 60.dp, start = 16.dp, end = 16.dp),
             ) {
-                IosUpdateBanner(text = updater.status, progress = updater.downloadProgress)
-                IosUpdateBanner(text = tagData.status, progress = tagData.progress)
+                GlasmioUpdateBanner(text = updater.status, progress = updater.downloadProgress)
+                GlasmioUpdateBanner(text = tagData.status, progress = tagData.progress)
             }
 
-            IosToast(
+            GlasmioToast(
                 message = toastMessage,
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .padding(bottom = 95.dp),
@@ -587,5 +578,62 @@ private fun AppRoot(activity: MainActivity) {
         }
         },
       )
+    }
+}
+
+/** 更新/标签数据进度横幅：Glasmio 玻璃面板 + 进度条。 */
+@Composable
+private fun GlasmioUpdateBanner(text: String, progress: Float?, modifier: Modifier = Modifier) {
+    AnimatedVisibility(
+        visible = progress != null,
+        enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it / 2 },
+        exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it / 2 },
+        modifier = modifier,
+    ) {
+        GlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            backdrop = GlasmioLocalBackdrop.current,
+            shape = RoundedCornerShape(24.dp),
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(text, style = GlasmioTheme.typography.bodySmall)
+                Box(
+                    Modifier.fillMaxWidth().padding(top = 8.dp).height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(GlasmioTheme.colors.content.copy(alpha = 0.12f)),
+                ) {
+                    val fraction = (progress ?: 0f).coerceIn(0f, 1f)
+                    if (fraction > 0f) {
+                        Box(
+                            Modifier.fillMaxWidth(fraction).height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(GlasmioTheme.colors.accent),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 轻提示胶囊：Glasmio 玻璃。 */
+@Composable
+private fun GlasmioToast(message: String?, modifier: Modifier = Modifier) {
+    AnimatedVisibility(
+        visible = message != null,
+        enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 2 },
+        exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 },
+        modifier = modifier,
+    ) {
+        GlassSurface(
+            backdrop = GlasmioLocalBackdrop.current,
+            shape = RoundedCornerShape(50),
+        ) {
+            Text(
+                message ?: "",
+                style = GlasmioTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+            )
+        }
     }
 }
