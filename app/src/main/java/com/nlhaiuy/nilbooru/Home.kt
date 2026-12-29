@@ -70,7 +70,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -565,11 +564,8 @@ fun GlassBottomBar(
             .padding(bottom = bottomBarGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.width(tabCapsuleWidth).clipToBounds()
-                .alpha((tabCapsuleWidth / 274.dp).coerceIn(0f, 1f)),
-        ) {
-            LiquidTabs(
+        // 胶囊本身宽度弹簧收起（不套 alpha/clip 层，会弄坏玻璃采样露矩形底）
+        LiquidTabs(
                 selectedIndex = { selectedIndex },
                 onSelect = { index ->
                     when (BottomTab.entries[index]) {
@@ -580,9 +576,9 @@ fun GlassBottomBar(
                 },
                 backdrop = backdrop,
                 tabsCount = 3,
-                modifier = Modifier.width(274.dp),
-                height = 62.dp,
-            ) {
+            modifier = Modifier.width(tabCapsuleWidth),
+            height = 62.dp,
+        ) {
                 LiquidTabItem(onClick = { selectTab(0, onGallery) }) {
                     IosIcon(
                         SfHouse,
@@ -610,7 +606,6 @@ fun GlassBottomBar(
                     )
                     IosText("设置", color = IosColors.secondaryLabel, fontSize = 10.sp)
                 }
-            }
         }
         if (searchPanelOpen) {
             Spacer(Modifier.size(12.dp))
