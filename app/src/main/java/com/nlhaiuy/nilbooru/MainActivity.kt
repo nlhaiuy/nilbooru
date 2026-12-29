@@ -328,6 +328,19 @@ private fun AppRoot(activity: MainActivity) {
                     savedSearches = savedSearches - saved
                     prefs.savedSearches = savedSearches
                 },
+                apiKey = apiKey,
+                onBrowseGroup = { name ->
+                    settingsOpen = false
+                    tab = HomeTab.LATEST
+                    feed.load(
+                        FeedQuery(
+                            tagsQuery = "favgroup:$name",
+                            title = name,
+                            isSearch = true,
+                        ),
+                    )
+                    pendingGridScroll = 0
+                },
             )
         }
 

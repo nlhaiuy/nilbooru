@@ -225,7 +225,7 @@ object DanbooruApi {
             conn.setRequestProperty("Accept", "application/json")
             conn.connectTimeout = 15_000
             conn.readTimeout = 30_000
-            if (method == "POST" || method == "PUT") {
+            if (method == "POST" || method == "PUT" || method == "DELETE") {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Length", "0")
                 conn.outputStream.use { }
@@ -353,6 +353,22 @@ object DanbooruApi {
         )
         val json = JSONObject(body)
         return FavoriteGroup(json.optLong("id"), json.optString("name"), json.optInt("post_count"))
+    }
+
+    fun renameFavoriteGroup(groupId: Long, name: String, login: String, apiKey: String) {
+        request(
+            "PUT",
+            "/favorite_groups/$groupId.json",
+            mapOf("favorite_group[name]" to name, "login" to login, "api_key" to apiKey),
+        )
+    }
+
+    fun deleteFavoriteGroup(groupId: Long, login: String, apiKey: String) {
+        request(
+            "DELETE",
+            "/favorite_groups/$groupId.json",
+            mapOf("login" to login, "api_key" to apiKey),
+        )
     }
 
     fun addPostToFavoriteGroup(groupId: Long, postId: Long, login: String, apiKey: String) {

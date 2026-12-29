@@ -972,6 +972,8 @@ fun SettingsScreen(
     onBlacklistChange: (Set<String>) -> Unit = {},
     savedSearches: List<String> = emptyList(),
     onDeleteSavedSearch: (String) -> Unit = {},
+    apiKey: String? = null,
+    onBrowseGroup: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1062,6 +1064,10 @@ fun SettingsScreen(
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
+        }
+
+        if (loginName != null && apiKey != null) {
+            FavoriteGroupManageSection(loginName, apiKey, onBrowseGroup, showMessage)
         }
 
         IosGroupedSection("黑名单") {
@@ -1214,4 +1220,112 @@ fun SettingsScreen(
 
     }
     }
+}
+
+@Composable
+private fun FavoriteGroupManageSection(
+    loginName: String,
+    apiKey: String,
+    onBrowseGroup: (String) -> Unit,
+    showMessage: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var groups by remember { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
+    var loaded by remember { mutableStateOf(false) }
+    var renamingId by remember { mutableStateOf<Long?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    LaunchedEffect(loginName) {
+        groups = withContext(Dispatchers.IO) {
+            runCatching { DanbooruApi.fetchFavoriteGroups(loginName) }.getOrDefault(emptyList())
+        }
+        loaded = true
+    }
+    IosGroupedSection("收藏分组") {
+        if (!loaded) {
+            IosListRow("加载中…", titleColor = IosColors.secondaryLabel)
+        } else if (groups.isEmpty()) {
+            IosListRow("暂无分组，在详情里新建", titleColor = IosColors.secondaryLabel)
+        } else {
+            for (group in groups) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (renamingId == group.id) {
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = renameInput,
+                            onValueChange = { renameInput = it },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = IosColors.label,
+                                fontSize = 17.sp,
+                            ),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(IosColors.blue),
+                            modifier = Modifier.weight(1f),
+                        )
+                        IosTextButton("保存", onClick = {
+                            val name = renameInput.trim()
+                            if (name.isEmpty()) return@IosTextButton
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        DanbooruApi.renameFavoriteGroup(group.id, name, loginName, apiKey)
+                                    }
+                                    groups = groups.map {
+                                        if (it.id == group.id) it.copy(name = name) else it
+                                    }
+                                    renamingId = null
+                                    showMessage("已改名")
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    showMessage("改名失败：${e.message ?: e.javaClass.simpleName}")
+                                }
+                            }
+                        })
+                        IosTextButton("取消", onClick = { renamingId = null })
+                    } else {
+                        IosText(
+                            group.name,
+                            fontSize = 17.sp,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f).clickable { onBrowseGroup(group.name) },
+                        )
+                        IosText(
+                            "${group.postCount} 张",
+                            color = IosColors.secondaryLabel,
+                            fontSize = 13.sp,
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        IosTextButton("改名", onClick = {
+                            renamingId = group.id
+                            renameInput = group.name
+                        })
+                        IosTextButton("删除", color = IosColors.red, onClick = {
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        DanbooruApi.deleteFavoriteGroup(group.id, loginName, apiKey)
+                                    }
+                                    groups = groups - group
+                                    showMessage("已删除分组「${group.name}」")
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    showMessage("删除失败：${e.message ?: e.javaClass.simpleName}")
+                                }
+                            }
+                        })
+                    }
+                }
+                IosDivider(Modifier.padding(start = 16.dp))
+            }
+        }
+    }
+    IosText(
+        "点分组名浏览该分组的帖子。",
+        color = IosColors.secondaryLabel,
+        fontSize = 13.sp,
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+    )
 }
