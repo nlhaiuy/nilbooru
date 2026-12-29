@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -555,7 +554,6 @@ fun GlassBottomBar(
     Row(
         modifier
             .fillMaxWidth()
-            .imePadding()
             .padding(horizontal = 21.dp)
             .padding(bottom = bottomBarGap),
         verticalAlignment = Alignment.CenterVertically,
@@ -903,7 +901,6 @@ private fun SearchPanel(
         Modifier.fillMaxSize()
             .background(IosColors.groupedBackground)
             .statusBarsPadding()
-            .imePadding()
             .padding(horizontal = 16.dp)
             .padding(top = 12.dp, bottom = 86.dp),
     ) {

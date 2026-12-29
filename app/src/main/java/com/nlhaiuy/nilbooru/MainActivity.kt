@@ -19,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
@@ -282,7 +283,8 @@ private fun AppRoot(activity: MainActivity) {
     BackHandler(enabled = settingsOpen) { settingsOpen = false }
     BackHandler(enabled = !viewerOpen && !settingsOpen && feed.query.isSearch) { exitSearch() }
 
-    Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
+    // 键盘高度只在根容器消费一次：页面与底栏一起让位，任何输入法都走同一机制
+    Box(Modifier.fillMaxSize().imePadding().background(IosColors.groupedBackground)) {
         SharedTransitionLayout(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
             val sharedScope = this
             AnimatedContent(
