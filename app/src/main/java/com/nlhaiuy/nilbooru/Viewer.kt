@@ -104,7 +104,7 @@ fun tagCategoryColor(category: Int): Color = when (category) {
  * 查看器：HorizontalPager 横滑同列表图。
  * 共享转场按 compare-8 接法：settled 页的 fitted 矩形节点挂 sharedElement，
  * 两端 Crop、clip 在 sharedElement 右边（缩略图端）、Telephoto clipToBounds=false
- * 让放大溢出 fitted 节点铺满全屏；控件 animateEnterExit 进 200 延迟 60 / 退 140。
+ * 让放大溢出 fitted 节点铺满全屏；控件 renderInSharedTransitionScopeOverlay 保持在飞行图片上层，animateEnterExit 进 200 延迟 60 / 退 140。
  * 缩放与翻页仲裁按 Telephoto 官方状态读法：zoomFraction 判定是否放大，
  * 放大时禁用 pager 横滑（横滑先平移图片），未放大时翻页。
  */
@@ -274,11 +274,15 @@ fun ViewerScreen(
                 Row(
                     Modifier.fillMaxWidth()
                         .then(
-                            with(animatedScope) {
-                                Modifier.animateEnterExit(
-                                    enter = fadeIn(tween(200, delayMillis = 60)),
-                                    exit = fadeOut(tween(140)),
-                                )
+                            with(sharedScope) {
+                                with(animatedScope) {
+                                    Modifier
+                                        .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
+                                        .animateEnterExit(
+                                            enter = fadeIn(tween(200, delayMillis = 60)),
+                                            exit = fadeOut(tween(140)),
+                                        )
+                                }
                             },
                         )
                         .background(IosColors.translucentBar)
@@ -311,11 +315,15 @@ fun ViewerScreen(
                 Row(
                     Modifier.fillMaxWidth()
                         .then(
-                            with(animatedScope) {
-                                Modifier.animateEnterExit(
-                                    enter = fadeIn(tween(200, delayMillis = 60)),
-                                    exit = fadeOut(tween(140)),
-                                )
+                            with(sharedScope) {
+                                with(animatedScope) {
+                                    Modifier
+                                        .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
+                                        .animateEnterExit(
+                                            enter = fadeIn(tween(200, delayMillis = 60)),
+                                            exit = fadeOut(tween(140)),
+                                        )
+                                }
                             },
                         )
                         .background(IosColors.translucentBar)
