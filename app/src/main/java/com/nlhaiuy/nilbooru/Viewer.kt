@@ -623,7 +623,6 @@ fun ViewerScreen(
                 }
             }
         }
-    }
 
     GlasmioBottomSheet(
         visible = detailOpen && settledPost != null,
