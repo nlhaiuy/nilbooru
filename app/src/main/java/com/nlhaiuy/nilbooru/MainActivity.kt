@@ -146,6 +146,22 @@ private fun AppRoot(activity: MainActivity) {
         }
     }
 
+    fun deleteSavedSearchEverywhere(saved: String) {
+        savedSearches = savedSearches - saved
+        prefs.savedSearches = savedSearches
+        val name = loginName
+        val key = apiKey
+        if (name != null && key != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    DanbooruApi.fetchSavedSearches(name, key)
+                        .filter { it.query == saved }
+                        .forEach { DanbooruApi.deleteSavedSearch(it.id, name, key) }
+                }
+            }
+        }
+    }
+
     // 非冷启动回到前台也检查更新，每次都查
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -286,10 +302,7 @@ private fun AppRoot(activity: MainActivity) {
                                 showMessage("已保存搜索")
                             }
                         },
-                        onDeleteSavedSearch = { saved ->
-                            savedSearches = savedSearches - saved
-                            prefs.savedSearches = savedSearches
-                        },
+                        onDeleteSavedSearch = { saved -> deleteSavedSearchEverywhere(saved) },
                     )
                 } else {
                     ViewerScreen(
@@ -381,10 +394,7 @@ private fun AppRoot(activity: MainActivity) {
                     }
                 },
                 savedSearches = savedSearches,
-                onDeleteSavedSearch = { saved ->
-                    savedSearches = savedSearches - saved
-                    prefs.savedSearches = savedSearches
-                },
+                onDeleteSavedSearch = { saved -> deleteSavedSearchEverywhere(saved) },
                 apiKey = apiKey,
                 onBrowseGroup = { name ->
                     settingsOpen = false
