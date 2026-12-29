@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -305,7 +306,6 @@ fun HomeScreen(
                             items(feed.posts, key = { it.id }) { post ->
                                 PostCard(
                                     post = post,
-                                    isSharedTarget = post.id == sharedTargetPostId,
                                     sharedScope = sharedScope,
                                     animatedScope = animatedScope,
                                     onClick = {
@@ -373,17 +373,17 @@ fun HomeScreen(
 @Composable
 private fun PostCard(
     post: Post,
-    isSharedTarget: Boolean,
     sharedScope: SharedTransitionScope,
     animatedScope: AnimatedVisibilityScope,
     onClick: () -> Unit,
 ) {
-    var modifier: Modifier = Modifier
-        .fillMaxWidth()
-        .aspectRatio(post.aspect.coerceIn(0.4f, 2.2f))
-    if (isSharedTarget) {
-        modifier = with(sharedScope) {
-            modifier.sharedElement(
+    // 每张卡片常驻注册 sharedElement：点击时才给目标卡片挂共享节点，
+    // 转场首帧源端未就绪，图片会先闪一下再展开。
+    val sharedModifier = with(sharedScope) {
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(post.aspect.coerceIn(0.4f, 2.2f))
+            .sharedElement(
                 rememberSharedContentState("post-${post.id}"),
                 animatedVisibilityScope = animatedScope,
                 boundsTransform = { initial, target ->
@@ -396,22 +396,28 @@ private fun PostCard(
                     )
                 },
             )
-        }
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
     }
-    modifier = modifier
-        .clip(RoundedCornerShape(12.dp))
-        .background(Color.White)
-        .clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = onClick,
-        )
 
-    Box(modifier) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(post.aspect.coerceIn(0.4f, 2.2f)),
+    ) {
+        Box(sharedModifier) {
         val gridUrl = post.gridUrl
         if (gridUrl != null) {
             AsyncImage(
-                model = gridUrl,
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(gridUrl)
+                    .memoryCacheKey("post-${post.id}-grid")
+                    .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -428,6 +434,7 @@ private fun PostCard(
                     fontSize = 13.sp,
                 )
             }
+        }
         }
         val badge = when {
             post.isVideo -> "▶ 视频"

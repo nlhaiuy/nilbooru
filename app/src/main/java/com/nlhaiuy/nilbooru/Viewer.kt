@@ -73,6 +73,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
@@ -467,11 +469,19 @@ private fun StaticPage(
             showLoading = false
         }
     }
+    val context = LocalContext.current
     Box(Modifier.fillMaxSize()) {
         if (!imageState.isImageDisplayed) {
             post.gridUrl?.let { thumb ->
+                // 占位直接用网格已解码的同一张图（同缓存键、无交叉淡化），
+                // 转场首帧就有图，不闪底色。
                 AsyncImage(
-                    model = thumb,
+                    model = ImageRequest.Builder(context)
+                        .data(thumb)
+                        .memoryCacheKey("post-${post.id}-viewer-placeholder")
+                        .placeholderMemoryCacheKey("post-${post.id}-grid")
+                        .crossfade(false)
+                        .build(),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -480,7 +490,11 @@ private fun StaticPage(
         }
         if (url != null) {
             ZoomableAsyncImage(
-                model = url,
+                model = ImageRequest.Builder(context)
+                    .data(url)
+                    .placeholderMemoryCacheKey("post-${post.id}-grid")
+                    .crossfade(false)
+                    .build(),
                 contentDescription = null,
                 state = imageState,
                 modifier = Modifier.fillMaxSize(),
