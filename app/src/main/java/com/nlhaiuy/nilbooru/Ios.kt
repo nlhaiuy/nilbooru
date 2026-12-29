@@ -455,16 +455,18 @@ fun IosDivider(modifier: Modifier = Modifier) {
 fun IosGroupedSection(
     title: String? = null,
     modifier: Modifier = Modifier,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    titleTopPadding: androidx.compose.ui.unit.Dp = 22.dp,
     content: @Composable () -> Unit,
 ) {
-    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+    Column(modifier.fillMaxWidth().padding(horizontal = horizontalPadding)) {
         if (title != null) {
             IosText(
                 title,
                 color = IosColors.secondaryLabel,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp, top = 22.dp),
+                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp, top = titleTopPadding),
             )
         }
         Column(

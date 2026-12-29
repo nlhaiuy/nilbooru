@@ -212,6 +212,10 @@ fun HomeScreen(
     onDeleteSavedSearch: (String) -> Unit = {},
     savedSearchSeen: Map<String, Long> = emptyMap(),
     onMarkSavedSeen: (String, Long) -> Unit = { _, _ -> },
+    loginName: String? = null,
+    apiKey: String? = null,
+    onBrowseGroup: (String) -> Unit = {},
+    showMessage: (String) -> Unit = {},
 ) {
     var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var rating by remember { mutableStateOf(RatingFilter.ALL) }
@@ -268,90 +272,103 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxSize(),
                 indicatorTopPadding = gridTopPadding + 6.dp,
             ) {
-                when {
-                    feed.posts.isEmpty() && feed.loading -> {
-                        Box(
-                            Modifier.fillMaxSize()
-                                .padding(top = gridTopPadding, bottom = gridBottomPadding),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            IosProgress()
+                // 收藏页：收藏分组作瀑布流整行表头随列表滚走（设置里不再放）；
+                // 收藏为空/加载中/失败时分组照常显示，不被空状态吞掉
+                val showGroups = tab == HomeTab.FAV && !isSearch &&
+                    loginName != null && apiKey != null
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(2),
+                    state = gridState,
+                    contentPadding = PaddingValues(
+                        start = 8.dp,
+                        end = 8.dp,
+                        top = gridTopPadding,
+                        bottom = gridBottomPadding,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalItemSpacing = 8.dp,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    if (showGroups) {
+                        item(span = StaggeredGridItemSpan.FullLine, key = "favgroups") {
+                            FavoriteGroupManageSection(
+                                loginName!!,
+                                apiKey!!,
+                                onBrowseGroup,
+                                showMessage,
+                                horizontalPadding = 0.dp,
+                                titleTopPadding = 2.dp,
+                            )
                         }
                     }
-                    feed.posts.isEmpty() && feed.error != null -> {
-                        Column(
-                            Modifier.fillMaxSize()
-                                .padding(top = gridTopPadding, bottom = gridBottomPadding)
-                                .padding(horizontal = 24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            IosText("加载失败", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.size(8.dp))
-                            IosText(feed.error ?: "", color = IosColors.secondaryLabel, fontSize = 14.sp)
-                            Spacer(Modifier.size(16.dp))
-                            IosButton("重试", onClick = { feed.retry() })
-                        }
-                    }
-                    feed.posts.isEmpty() -> {
-                        Box(
-                            Modifier.fillMaxSize()
-                                .padding(top = gridTopPadding, bottom = gridBottomPadding),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            IosText("没有结果", color = IosColors.secondaryLabel)
-                        }
-                    }
-                    else -> {
-                        LazyVerticalStaggeredGrid(
-                            columns = StaggeredGridCells.Fixed(2),
-                            state = gridState,
-                            contentPadding = PaddingValues(
-                                start = 8.dp,
-                                end = 8.dp,
-                                top = gridTopPadding,
-                                bottom = gridBottomPadding,
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalItemSpacing = 8.dp,
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            items(feed.posts, key = { it.id }) { post ->
-                                PostCard(
-                                    post = post,
-                                    sharedScope = sharedScope,
-                                    animatedScope = animatedScope,
-                                    onClick = {
-                                        if (!transitionRunning) {
-                                            val index = feed.posts.indexOfFirst { it.id == post.id }
-                                            if (index >= 0) onPostClick(index)
-                                        }
-                                    },
-                                )
-                            }
-                            item(span = StaggeredGridItemSpan.FullLine, key = "footer") {
-                                Box(
-                                    Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    when {
-                                        feed.loadingMore -> IosProgress(Modifier.size(22.dp))
-                                        feed.error != null -> Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                        ) {
-                                            IosText(
-                                                "加载更多失败：${feed.error}",
-                                                color = IosColors.red,
-                                                fontSize = 13.sp,
-                                            )
-                                            IosTextButton("重试", onClick = { feed.retry() })
-                                        }
-                                        feed.endReached -> IosText(
-                                            "到底了",
+                    if (feed.posts.isEmpty()) {
+                        item(span = StaggeredGridItemSpan.FullLine, key = "state") {
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .heightIn(min = if (showGroups) 280.dp else 560.dp)
+                                    .padding(horizontal = 24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                when {
+                                    feed.loading -> IosProgress()
+                                    feed.error != null -> Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        IosText(
+                                            "加载失败",
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Spacer(Modifier.size(8.dp))
+                                        IosText(
+                                            feed.error ?: "",
                                             color = IosColors.secondaryLabel,
+                                            fontSize = 14.sp,
+                                        )
+                                        Spacer(Modifier.size(16.dp))
+                                        IosButton("重试", onClick = { feed.retry() })
+                                    }
+                                    else -> IosText("没有结果", color = IosColors.secondaryLabel)
+                                }
+                            }
+                        }
+                    }
+                    items(feed.posts, key = { it.id }) { post ->
+                        PostCard(
+                            post = post,
+                            sharedScope = sharedScope,
+                            animatedScope = animatedScope,
+                            onClick = {
+                                if (!transitionRunning) {
+                                    val index = feed.posts.indexOfFirst { it.id == post.id }
+                                    if (index >= 0) onPostClick(index)
+                                }
+                            },
+                        )
+                    }
+                    if (feed.posts.isNotEmpty()) {
+                        item(span = StaggeredGridItemSpan.FullLine, key = "footer") {
+                            Box(
+                                Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                when {
+                                    feed.loadingMore -> IosProgress(Modifier.size(22.dp))
+                                    feed.error != null -> Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        IosText(
+                                            "加载更多失败：${feed.error}",
+                                            color = IosColors.red,
                                             fontSize = 13.sp,
                                         )
+                                        IosTextButton("重试", onClick = { feed.retry() })
                                     }
+                                    feed.endReached -> IosText(
+                                        "到底了",
+                                        color = IosColors.secondaryLabel,
+                                        fontSize = 13.sp,
+                                    )
                                 }
                             }
                         }
@@ -972,8 +989,6 @@ fun SettingsScreen(
     onBlacklistChange: (Set<String>) -> Unit = {},
     savedSearches: List<String> = emptyList(),
     onDeleteSavedSearch: (String) -> Unit = {},
-    apiKey: String? = null,
-    onBrowseGroup: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1064,10 +1079,6 @@ fun SettingsScreen(
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
-        }
-
-        if (loginName != null && apiKey != null) {
-            FavoriteGroupManageSection(loginName, apiKey, onBrowseGroup, showMessage)
         }
 
         IosGroupedSection("黑名单") {
@@ -1228,21 +1239,43 @@ private fun FavoriteGroupManageSection(
     apiKey: String,
     onBrowseGroup: (String) -> Unit,
     showMessage: (String) -> Unit,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    titleTopPadding: androidx.compose.ui.unit.Dp = 22.dp,
 ) {
     val scope = rememberCoroutineScope()
     var groups by remember { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var reloadKey by remember { mutableStateOf(0) }
     var renamingId by remember { mutableStateOf<Long?>(null) }
     var renameInput by remember { mutableStateOf("") }
-    LaunchedEffect(loginName) {
-        groups = withContext(Dispatchers.IO) {
-            runCatching { DanbooruApi.fetchFavoriteGroups(loginName) }.getOrDefault(emptyList())
+    LaunchedEffect(loginName, reloadKey) {
+        loaded = false
+        loadFailed = false
+        try {
+            groups = withContext(Dispatchers.IO) {
+                DanbooruApi.fetchFavoriteGroups(loginName)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            loadFailed = true
         }
         loaded = true
     }
-    IosGroupedSection("收藏分组") {
+    IosGroupedSection(
+        "收藏分组",
+        horizontalPadding = horizontalPadding,
+        titleTopPadding = titleTopPadding,
+    ) {
         if (!loaded) {
             IosListRow("加载中…", titleColor = IosColors.secondaryLabel)
+        } else if (loadFailed) {
+            IosListRow(
+                "加载失败，点按重试",
+                titleColor = IosColors.red,
+                onClick = { reloadKey++ },
+            )
         } else if (groups.isEmpty()) {
             IosListRow("暂无分组，在详情里新建", titleColor = IosColors.secondaryLabel)
         } else {
@@ -1326,7 +1359,7 @@ private fun FavoriteGroupManageSection(
         "点分组名浏览该分组的帖子。",
         color = IosColors.secondaryLabel,
         fontSize = 13.sp,
-        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        modifier = Modifier.padding(horizontal = horizontalPadding + 4.dp, vertical = 8.dp),
     )
 }
 

@@ -399,11 +399,14 @@ object DanbooruApi {
         return (0 until array.length()).map { i ->
             val json = array.getJSONObject(i)
             val ids = json.optJSONArray("post_ids")
+            val postIds = if (ids == null) emptyList()
+                else (0 until ids.length()).map { ids.optLong(it) }
             FavoriteGroup(
                 id = json.optLong("id"),
                 name = json.optString("name"),
-                postCount = json.optInt("post_count"),
-                postIds = if (ids == null) emptyList() else (0 until ids.length()).map { ids.optLong(it) },
+                // Danbooru 分组 JSON 没有 post_count 字段，只有 post_ids 数组，张数数它
+                postCount = postIds.size,
+                postIds = postIds,
             )
         }
     }
@@ -419,7 +422,10 @@ object DanbooruApi {
             ),
         )
         val json = JSONObject(body)
-        return FavoriteGroup(json.optLong("id"), json.optString("name"), json.optInt("post_count"))
+        val ids = json.optJSONArray("post_ids")
+        val postIds = if (ids == null) emptyList()
+            else (0 until ids.length()).map { ids.optLong(it) }
+        return FavoriteGroup(json.optLong("id"), json.optString("name"), postIds.size, postIds)
     }
 
     fun renameFavoriteGroup(groupId: Long, name: String, login: String, apiKey: String) {

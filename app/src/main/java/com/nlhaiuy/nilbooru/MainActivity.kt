@@ -240,7 +240,12 @@ private fun AppRoot(activity: MainActivity) {
     LaunchedEffect(pendingGridScroll, viewerOpen, feed.posts.size) {
         val target = pendingGridScroll
         if (target != null && !viewerOpen && feed.posts.isNotEmpty()) {
-            gridState.scrollToItem(target.coerceIn(0, feed.posts.lastIndex))
+            // 收藏页分组表头占网格第 0 位，帖子下标整体后移一位
+            val headerOffset = if (tab == HomeTab.FAV && !feed.query.isSearch) 1 else 0
+            val gridIndex = if (target == 0) 0 else target + headerOffset
+            gridState.scrollToItem(
+                gridIndex.coerceIn(0, feed.posts.lastIndex + headerOffset),
+            )
             pendingGridScroll = null
         }
     }
@@ -303,6 +308,21 @@ private fun AppRoot(activity: MainActivity) {
                             }
                         },
                         onDeleteSavedSearch = { saved -> deleteSavedSearchEverywhere(saved) },
+                        loginName = loginName,
+                        apiKey = apiKey,
+                        onBrowseGroup = { name ->
+                            // 分组在收藏页内打开，返回落点仍是收藏
+                            tab = HomeTab.FAV
+                            feed.load(
+                                FeedQuery(
+                                    tagsQuery = "favgroup:$name",
+                                    title = name,
+                                    isSearch = true,
+                                ),
+                            )
+                            pendingGridScroll = 0
+                        },
+                        showMessage = showMessage,
                     )
                 } else {
                     ViewerScreen(
@@ -395,19 +415,6 @@ private fun AppRoot(activity: MainActivity) {
                 },
                 savedSearches = savedSearches,
                 onDeleteSavedSearch = { saved -> deleteSavedSearchEverywhere(saved) },
-                apiKey = apiKey,
-                onBrowseGroup = { name ->
-                    settingsOpen = false
-                    tab = HomeTab.LATEST
-                    feed.load(
-                        FeedQuery(
-                            tagsQuery = "favgroup:$name",
-                            title = name,
-                            isSearch = true,
-                        ),
-                    )
-                    pendingGridScroll = 0
-                },
             )
         }
 
