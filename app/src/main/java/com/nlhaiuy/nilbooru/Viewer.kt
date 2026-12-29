@@ -298,7 +298,8 @@ fun ViewerScreen(
     val dragScope = rememberCoroutineScope()
     Box(
         Modifier.fillMaxSize().background(IosColors.groupedBackground)
-            .offset { IntOffset(0, dragOffsetY.value.roundToInt()) }
+            // 上滑不移图（详情展开本身就是反馈），下滑跟手
+            .offset { IntOffset(0, dragOffsetY.value.coerceAtLeast(0f).roundToInt()) }
             .draggable(
                 state = rememberDraggableState { delta ->
                     dragScope.launch { dragOffsetY.snapTo(dragOffsetY.value + delta) }
