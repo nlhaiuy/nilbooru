@@ -44,6 +44,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.kyant.shapes.RoundedRectangle
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -577,7 +578,7 @@ private fun PostCard(
                     )
                 },
             )
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedRectangle(18.dp))
             .background(Color.White)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -715,7 +716,7 @@ private fun SearchPanel(
                     Modifier.glassPanel(backdrop, cornerRadius = 28.dp)
                 } else {
                     Modifier
-                        .clip(RoundedCornerShape(28.dp))
+                        .clip(RoundedRectangle(28.dp))
                         .background(Color.White.copy(alpha = 0.92f))
                 },
             )

@@ -14,9 +14,11 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.kyant.shapes.RoundedRectangle
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -106,7 +109,11 @@ val LocalIosContentColor = compositionLocalOf { IosColors.label }
 
 @Composable
 fun IosTheme(content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalIosContentColor provides IosColors.label) {
+    CompositionLocalProvider(
+        LocalIosContentColor provides IosColors.label,
+        // 去掉安卓过滚动拉伸（iOS 是橡皮筋回弹，拉伸观感不对）
+        LocalOverscrollConfiguration provides null,
+    ) {
         Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
             content()
         }
@@ -126,7 +133,18 @@ fun IosText(
     androidx.compose.foundation.text.BasicText(
         text = text,
         modifier = modifier,
-        style = TextStyle(color = color, fontSize = fontSize, fontWeight = fontWeight),
+        style = TextStyle(
+            color = color,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            // SF 字距：大字收紧、正文微收
+            letterSpacing = when {
+                fontSize >= 20.sp -> (-0.4).sp
+                fontSize >= 15.sp -> (-0.2).sp
+                else -> 0.sp
+            },
+            lineHeight = fontSize * 1.25f,
+        ),
         maxLines = maxLines,
         overflow = overflow,
     )
@@ -220,13 +238,25 @@ fun IosTextButton(
     modifier: Modifier = Modifier,
     color: Color = IosColors.blue,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
     Box(
         modifier
             .clip(RoundedCornerShape(8.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
-        IosText(text, color = color, fontSize = 16.sp)
+        // iOS 文本按钮按压变淡
+        IosText(
+            text,
+            color = color.copy(alpha = if (pressed) 0.4f else 1f),
+            fontSize = 17.sp,
+        )
     }
 }
 
@@ -380,13 +410,14 @@ fun IosGroupedSection(
                 title,
                 color = IosColors.secondaryLabel,
                 fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 4.dp, bottom = 6.dp, top = 22.dp),
             )
         }
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(26.dp))
+                .clip(RoundedRectangle(26.dp))
                 .background(IosColors.card),
         ) { content() }
     }
@@ -401,10 +432,25 @@ fun IosListRow(
     onClick: (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
     Row(
         modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            // iOS 列表行按压整行灰底高亮，无涟漪
+            .background(if (pressed) Color(0xFFE5E5EA) else Color.Transparent)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -412,7 +458,18 @@ fun IosListRow(
         if (value != null) {
             IosText(value, color = IosColors.secondaryLabel, fontSize = 17.sp)
         }
-        if (trailing != null) trailing()
+        if (trailing != null) {
+            trailing()
+        } else if (onClick != null) {
+            // iOS disclosure chevron
+            IosText(
+                "›",
+                color = IosColors.tertiaryLabel,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
     }
 }
 
@@ -427,7 +484,7 @@ fun IosSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Mo
     )
 }
 
-/** iOS 活动指示器：旋转弧线。 */
+/** iOS 活动指示器：12 根辐条渐隐旋转（UIActivityIndicatorView）。 */
 @Composable
 fun IosProgress(modifier: Modifier = Modifier, color: Color = IosColors.secondaryLabel) {
     val transition = rememberInfiniteTransition(label = "ios-progress")
@@ -435,19 +492,33 @@ fun IosProgress(modifier: Modifier = Modifier, color: Color = IosColors.secondar
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(800, easing = LinearEasing),
+            animation = tween(1000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "ios-progress-angle",
     )
-    Canvas(modifier.size(24.dp)) {
-        drawArc(
-            color = color,
-            startAngle = angle,
-            sweepAngle = 270f,
-            useCenter = false,
-            style = Stroke(width = size.minDimension / 10f, cap = StrokeCap.Round),
-        )
+    Canvas(modifier.size(20.dp)) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val outer = size.minDimension / 2f
+        val inner = outer * 0.55f
+        val step = (angle / 30f).toInt()
+        for (i in 0 until 12) {
+            val rad = Math.toRadians((i * 30).toDouble())
+            val alpha = ((i - step + 12) % 12) / 11f * 0.85f + 0.15f
+            drawLine(
+                color = color.copy(alpha = alpha),
+                start = Offset(
+                    center.x + (inner * kotlin.math.cos(rad)).toFloat(),
+                    center.y + (inner * kotlin.math.sin(rad)).toFloat(),
+                ),
+                end = Offset(
+                    center.x + (outer * kotlin.math.cos(rad)).toFloat(),
+                    center.y + (outer * kotlin.math.sin(rad)).toFloat(),
+                ),
+                strokeWidth = size.minDimension / 10f,
+                cap = StrokeCap.Round,
+            )
+        }
     }
 }
 
@@ -459,17 +530,31 @@ fun IosChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
     Box(
         modifier
+            .graphicsLayer {
+                val scale = if (pressed) 0.94f else 1f
+                scaleX = scale
+                scaleY = scale
+                alpha = if (pressed) 0.75f else 1f
+            }
             .clip(RoundedCornerShape(50))
             .background(if (selected) IosColors.blue else IosColors.chipBackground)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) {
         IosText(
             text,
             color = if (selected) Color.White else IosColors.label,
-            fontSize = 14.sp,
+            fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
         )
     }
@@ -518,7 +603,7 @@ fun IosSheet(
                             )
                         } else {
                             Modifier
-                                .clip(RoundedCornerShape(34.dp))
+                                .clip(RoundedRectangle(34.dp))
                                 .background(Color.White.copy(alpha = 0.92f))
                         },
                     )
@@ -578,7 +663,7 @@ fun IosUpdateBanner(text: String, progress: Float?, modifier: Modifier = Modifie
                         )
                     } else {
                         Modifier
-                            .clip(RoundedCornerShape(24.dp))
+                            .clip(RoundedRectangle(24.dp))
                             .background(Color.White.copy(alpha = 0.92f))
                     },
                 )
