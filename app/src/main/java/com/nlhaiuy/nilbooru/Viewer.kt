@@ -76,6 +76,7 @@ import coil3.compose.AsyncImage
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
@@ -456,6 +457,16 @@ private fun StaticPage(
     LaunchedEffect(imageState.isImageDisplayed, originalRequested) {
         if (originalRequested) onOriginalDisplayed(imageState.isImageDisplayed)
     }
+    // 加载指示：默认打开不显示；点原图后等满 200ms 还没好才显示（Material 阈值）
+    var showLoading by remember(post.id) { mutableStateOf(false) }
+    LaunchedEffect(originalRequested, imageState.isImageDisplayed) {
+        if (originalRequested && !imageState.isImageDisplayed) {
+            delay(200)
+            showLoading = true
+        } else {
+            showLoading = false
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         if (!imageState.isImageDisplayed) {
             post.gridUrl?.let { thumb ->
@@ -485,7 +496,7 @@ private fun StaticPage(
                 IosText("原图不可用（可能已删除或被封禁）", color = IosColors.secondaryLabel, fontSize = 14.sp)
             }
         }
-        if (url != null && !imageState.isImageDisplayed) {
+        if (showLoading) {
             IosProgress(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).size(20.dp),
             )
