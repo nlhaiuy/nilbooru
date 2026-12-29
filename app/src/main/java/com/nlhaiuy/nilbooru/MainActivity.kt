@@ -219,6 +219,14 @@ private fun AppRoot(activity: MainActivity) {
         viewerOpen = false
     }
 
+    fun startSearch(tags: List<String>, rating: RatingFilter) {
+        sharedEnabled = false
+        viewerOpen = false
+        settingsOpen = false
+        feed.load(searchQuery(tags, rating))
+        pendingGridScroll = 0
+    }
+
     fun executeSearch() {
         val typed = normalizeTagInput(searchInput)
         val finalTags = if (typed.isNotBlank() && typed !in searchTags) {
@@ -232,13 +240,6 @@ private fun AppRoot(activity: MainActivity) {
         startSearch(finalTags, searchRating)
     }
 
-    fun startSearch(tags: List<String>, rating: RatingFilter) {
-        sharedEnabled = false
-        viewerOpen = false
-        settingsOpen = false
-        feed.load(searchQuery(tags, rating))
-        pendingGridScroll = 0
-    }
 
     fun openFavorites(): Boolean {
         searchPanelOpen = false
