@@ -96,6 +96,8 @@ import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import io.github.neoruaa.glasmio.ui.GlasmioTextField
+import io.github.neoruaa.glasmio.preference.GlasmioPreferenceGroupTitle
+import io.github.neoruaa.glasmio.preference.GlasmioSwitchPreference
 import coil3.SingletonImageLoader
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -282,7 +284,7 @@ fun HomeScreen(
     // iOS 26 布局：瀑布流全屏铺到悬浮玻璃 chrome 下面，
     // 内容层登记为玻璃采样源，顶/底 chrome 与搜索面板在层外采样折射。
     CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
-    Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
+    Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val gridTopPadding = statusTop + if (isSearch || tab == HomeTab.FAV) 68.dp else 120.dp
@@ -411,7 +413,7 @@ fun HomeScreen(
                 .background(
                     androidx.compose.ui.graphics.Brush.verticalGradient(
                         listOf(
-                            IosColors.groupedBackground.copy(alpha = 0.88f),
+                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.88f),
                             Color.Transparent,
                         ),
                     ),
@@ -423,7 +425,7 @@ fun HomeScreen(
                     androidx.compose.ui.graphics.Brush.verticalGradient(
                         listOf(
                             Color.Transparent,
-                            IosColors.groupedBackground.copy(alpha = 0.88f),
+                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.88f),
                         ),
                     ),
                 ),
@@ -925,239 +927,250 @@ fun SettingsScreen(
     var apiKeyInput by remember { mutableStateOf("") }
     var verifying by remember { mutableStateOf(false) }
     var loginError by remember { mutableStateOf<String?>(null) }
+    val colors = GlasmioTheme.colors
 
-    // iOS 26：分组列表滚动到悬浮玻璃顶栏下面，内容层登记为采样源
-    CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
-    Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
-    Column(
-        Modifier.fillMaxSize()
-            .layerBackdrop(backdrop)
-            .verticalScroll(rememberScrollState())
-            .padding(
-                top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp,
-                // 底栏保留（tab 页）：内容滚到底不被悬浮底栏遮
-                bottom = maxOf(
-                    21.dp,
-                    WindowInsets.navigationBars.asPaddingValues()
-                        .calculateBottomPadding() + 4.dp,
-                ) + 74.dp,
-            ),
-    ) {
-      // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退，compare-28 开关即此）
-      CompositionLocalProvider(LocalGlassBackdrop provides null) {
-        IosGroupedSection("Danbooru 账号") {
-            if (loginName != null) {
-                IosListRow("已登录", value = loginName)
-                IosDivider(Modifier.padding(start = 16.dp))
-                IosListRow("退出登录", titleColor = IosColors.red, onClick = onLogout)
-            } else {
-                IosFormField("用户名", usernameInput, { usernameInput = it })
-                IosDivider(Modifier.padding(start = 16.dp))
-                IosFormField(
-                    "API key",
-                    apiKeyInput,
-                    { apiKeyInput = it },
-                    visualTransformation = PasswordVisualTransformation(),
-                )
-                IosDivider(Modifier.padding(start = 16.dp))
-                IosListRow(
-                    if (verifying) "验证中…" else "登录",
-                    titleColor = IosColors.blue,
-                    onClick = {
-                        if (verifying) return@IosListRow
-                        val name = usernameInput.trim()
-                        val key = apiKeyInput.trim()
-                        if (name.isEmpty() || key.isEmpty()) {
-                            loginError = "用户名和 API key 都要填"
-                            return@IosListRow
-                        }
-                        verifying = true
-                        loginError = null
-                        scope.launch {
-                            try {
-                                val verifiedName = withContext(Dispatchers.IO) {
-                                    DanbooruApi.verifyLogin(name, key)
-                                }
-                                apiKeyInput = ""
-                                onLogin(verifiedName, key)
-                                showMessage("已登录：$verifiedName")
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                loginError = e.message ?: e.javaClass.simpleName
-                            } finally {
-                                verifying = false
-                            }
-                        }
-                    },
-                )
-            }
+    @Composable
+    fun Section(title: String, content: @Composable () -> Unit) {
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            GlasmioPreferenceGroupTitle(title, Modifier.padding(top = 22.dp, bottom = 6.dp))
+            GlasmioGroupedList { content() }
         }
-        IosText(
-            "在 danbooru.donmai.us 登录后于个人资料页生成 API key，填到这里。" +
-                "只保存在本机应用私有存储，用于收藏与查看我的收藏。",
-            color = IosColors.secondaryLabel,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-        )
-        loginError?.let { message ->
-            IosText(
-                message,
-                color = IosColors.red,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
-        }
-
-        IosGroupedSection("黑名单") {
-            if (blacklistTags.isEmpty()) {
-                IosListRow("暂无黑名单标签", titleColor = IosColors.secondaryLabel)
-            } else {
-                for (tag in blacklistTags.sorted()) {
-                    IosListRow(tag, onClick = { onBlacklistChange(blacklistTags - tag) })
-                    IosDivider(Modifier.padding(start = 16.dp))
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                androidx.compose.foundation.text.BasicTextField(
-                    value = blacklistInput,
-                    onValueChange = { blacklistInput = it },
-                    singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(
-                        color = IosColors.label,
-                        fontSize = 17.sp,
-                    ),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(IosColors.blue),
-                    modifier = Modifier.weight(1f),
-                    decorationBox = { inner ->
-                        if (blacklistInput.isEmpty()) {
-                            IosText("输入要屏蔽的标签", color = IosColors.tertiaryLabel, fontSize = 17.sp)
-                        }
-                        inner()
-                    },
-                )
-                IosTextButton("添加", onClick = {
-                    val tag = normalizeTagInput(blacklistInput)
-                    if (tag.isNotBlank()) {
-                        onBlacklistChange(blacklistTags + tag)
-                        blacklistInput = ""
-                    }
-                })
-            }
-        }
-        IosText(
-            "含黑名单标签的帖子不在列表显示，点标签可移除。本机保存，不同步账号。",
-            color = IosColors.secondaryLabel,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-        )
-
-        IosGroupedSection("保存的搜索") {
-            if (savedSearches.isEmpty()) {
-                IosListRow("暂无，在搜索面板保存", titleColor = IosColors.secondaryLabel)
-            } else {
-                for (saved in savedSearches) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IosText(saved, fontSize = 17.sp, maxLines = 1, modifier = Modifier.weight(1f))
-                        IosTextButton("删除", onClick = { onDeleteSavedSearch(saved) }, color = IosColors.red)
-                    }
-                    IosDivider(Modifier.padding(start = 16.dp))
-                }
-            }
-        }
-
-        IosGroupedSection("图片缓存") {
-            IosListRow("清除图片缓存", titleColor = IosColors.blue, onClick = {
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        val loader = SingletonImageLoader.get(context)
-                        loader.memoryCache?.clear()
-                        loader.diskCache?.clear()
-                    }
-                    showMessage("图片缓存已清除")
-                }
-            })
-        }
-
-        IosGroupedSection("更新") {
-            IosListRow("当前版本", value = "${updater.versionName} (${updater.versionCode})")
-            IosDivider(Modifier.padding(start = 16.dp))
-            IosListRow("启动时自动检查更新") {
-                IosSwitch(checked = autoUpdate, onCheckedChange = onAutoUpdateChange)
-            }
-            IosDivider(Modifier.padding(start = 16.dp))
-            IosListRow(
-                "检查更新",
-                titleColor = if (updater.busy) IosColors.tertiaryLabel else IosColors.blue,
-                onClick = { if (!updater.busy) updater.updateNow() },
-            )
-        }
-        IosText(
-            updater.status,
-            color = IosColors.secondaryLabel,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-        )
-
-        IosGroupedSection("标签中文数据") {
-            IosListRow("数据条数", value = if (tagData.entryCount > 0) "${tagData.entryCount} 条" else "未下载")
-            IosDivider(Modifier.padding(start = 16.dp))
-            IosListRow("更新时间", value = tagData.updatedAtText)
-            IosDivider(Modifier.padding(start = 16.dp))
-            IosListRow("占用空间", value = tagData.databaseSizeText())
-            IosDivider(Modifier.padding(start = 16.dp))
-            IosListRow(
-                if (tagData.busy) "更新中…" else "检查更新",
-                titleColor = if (tagData.busy) IosColors.tertiaryLabel else IosColors.blue,
-                onClick = { if (!tagData.busy) tagData.checkAndUpdate(manual = true) },
-            )
-        }
-        IosText(
-            tagData.status + "。译名、别名与注释来自 amenorira/danbooru-tags-data-zh" +
-                "（MITNC-1.0），回前台自动检查、按分类增量更新。",
-            color = IosColors.secondaryLabel,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-        )
-
-        IosGroupedSection("关于") {
-            IosText(
-                "nilbooru 是 danbooru.donmai.us 的第三方客户端，内容来自该站点。" +
-                    "标签中文译名来自社区数据 danbooru-tags-data-zh。" +
-                    "瀑布流用 sample、查看器用 sample、查看原图与下载用 original。",
-                color = IosColors.secondaryLabel,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(18.dp),
-            )
-        }
-      }
     }
 
-    // 悬浮玻璃标题胶囊（tab 根页无返回钮，靠底栏切回图库）
-    Row(
-        Modifier.align(Alignment.TopCenter)
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier.height(44.dp)
-                .glassCapsule(backdrop)
-                .padding(horizontal = 18.dp),
-            contentAlignment = Alignment.Center,
+    @Composable
+    fun Footer(text: String, color: Color = colors.secondaryContent) {
+        Text(
+            text,
+            color = color,
+            style = GlasmioTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        )
+    }
+
+    Box(Modifier.fillMaxSize().background(colors.groupedBackground)) {
+        Column(
+            Modifier.fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp,
+                    bottom = maxOf(
+                        21.dp,
+                        WindowInsets.navigationBars.asPaddingValues()
+                            .calculateBottomPadding() + 4.dp,
+                    ) + 74.dp,
+                ),
         ) {
-            IosText("设置", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        }
-    }
+            Section("Danbooru 账号") {
+                if (loginName != null) {
+                    GlasmioListRow("已登录", detail = loginName, showTopSeparator = false, showDisclosure = false)
+                    GlasmioListRow(
+                        "退出登录",
+                        titleColor = colors.destructive,
+                        onClick = onLogout,
+                    )
+                } else {
+                    GlasmioTextField(
+                        value = usernameInput,
+                        onValueChange = { usernameInput = it },
+                        placeholder = "用户名",
+                    )
+                    GlasmioTextField(
+                        value = apiKeyInput,
+                        onValueChange = { apiKeyInput = it },
+                        placeholder = "API key",
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    GlasmioListRow(
+                        if (verifying) "验证中…" else "登录",
+                        titleColor = colors.accent,
+                        onClick = {
+                            if (verifying) return@GlasmioListRow
+                            val name = usernameInput.trim()
+                            val key = apiKeyInput.trim()
+                            if (name.isEmpty() || key.isEmpty()) {
+                                loginError = "用户名和 API key 都要填"
+                                return@GlasmioListRow
+                            }
+                            verifying = true
+                            loginError = null
+                            scope.launch {
+                                try {
+                                    val verifiedName = withContext(Dispatchers.IO) {
+                                        DanbooruApi.verifyLogin(name, key)
+                                    }
+                                    apiKeyInput = ""
+                                    onLogin(verifiedName, key)
+                                    showMessage("已登录：$verifiedName")
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    loginError = e.message ?: e.javaClass.simpleName
+                                } finally {
+                                    verifying = false
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            Footer(
+                "在 danbooru.donmai.us 登录后于个人资料页生成 API key，填到这里。" +
+                    "只保存在本机应用私有存储，用于收藏与查看我的收藏。",
+            )
+            loginError?.let { Footer(it, colors.destructive) }
 
-    }
+            Section("黑名单") {
+                if (blacklistTags.isEmpty()) {
+                    GlasmioListRow("暂无黑名单标签", showTopSeparator = false, showDisclosure = false)
+                } else {
+                    for ((index, tag) in blacklistTags.sorted().withIndex()) {
+                        GlasmioListRow(
+                            tag,
+                            showTopSeparator = index > 0,
+                            onClick = { onBlacklistChange(blacklistTags - tag) },
+                        )
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlasmioTextField(
+                        value = blacklistInput,
+                        onValueChange = { blacklistInput = it },
+                        placeholder = "输入要屏蔽的标签",
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    GlasmioButton(
+                        onClick = {
+                            val tag = normalizeTagInput(blacklistInput)
+                            if (tag.isNotBlank()) {
+                                onBlacklistChange(blacklistTags + tag)
+                                blacklistInput = ""
+                            }
+                        },
+                        size = GlasmioButtonSize.Small,
+                    ) { Text("添加") }
+                }
+            }
+            Footer("含黑名单标签的帖子不在列表显示，点标签可移除。登录后与账号同步。")
+
+            Section("保存的搜索") {
+                if (savedSearches.isEmpty()) {
+                    GlasmioListRow("暂无，在搜索面板保存", showTopSeparator = false, showDisclosure = false)
+                } else {
+                    for ((index, saved) in savedSearches.withIndex()) {
+                        GlasmioListRow(
+                            title = saved,
+                            showTopSeparator = index > 0,
+                            trailing = {
+                                GlasmioButton(
+                                    onClick = { onDeleteSavedSearch(saved) },
+                                    size = GlasmioButtonSize.Small,
+                                    destructive = true,
+                                ) { Text("删除") }
+                            },
+                        )
+                    }
+                }
+            }
+
+            Section("图片缓存") {
+                GlasmioListRow(
+                    "清除图片缓存",
+                    titleColor = colors.accent,
+                    showTopSeparator = false,
+                    onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                val loader = SingletonImageLoader.get(context)
+                                loader.memoryCache?.clear()
+                                loader.diskCache?.clear()
+                            }
+                            showMessage("图片缓存已清除")
+                        }
+                    },
+                )
+            }
+
+            Section("更新") {
+                GlasmioListRow(
+                    "当前版本",
+                    detail = "${updater.versionName} (${updater.versionCode})",
+                    showTopSeparator = false,
+                    showDisclosure = false,
+                )
+                GlasmioSwitchPreference(
+                    title = { Text("启动时自动检查更新") },
+                    checked = autoUpdate,
+                    onCheckedChange = onAutoUpdateChange,
+                    switchContentDescription = "启动时自动检查更新",
+                )
+                GlasmioListRow(
+                    "检查更新",
+                    titleColor = if (updater.busy) colors.secondaryContent else colors.accent,
+                    onClick = { if (!updater.busy) updater.updateNow() },
+                )
+            }
+            Footer(updater.status)
+
+            Section("标签中文数据") {
+                GlasmioListRow(
+                    "数据条数",
+                    detail = if (tagData.entryCount > 0) "${tagData.entryCount} 条" else "未下载",
+                    showTopSeparator = false,
+                    showDisclosure = false,
+                )
+                GlasmioListRow("更新时间", detail = tagData.updatedAtText, showDisclosure = false)
+                GlasmioListRow("占用空间", detail = tagData.databaseSizeText(), showDisclosure = false)
+                GlasmioListRow(
+                    if (tagData.busy) "更新中…" else "检查更新",
+                    titleColor = if (tagData.busy) colors.secondaryContent else colors.accent,
+                    onClick = { if (!tagData.busy) tagData.checkAndUpdate(manual = true) },
+                )
+            }
+            Footer(
+                tagData.status + "。译名、别名与注释来自 amenorira/danbooru-tags-data-zh" +
+                    "（MITNC-1.0），回前台自动检查、按分类增量更新。",
+            )
+
+            Section("关于") {
+                Text(
+                    "nilbooru 是 danbooru.donmai.us 的第三方客户端，内容来自该站点。" +
+                        "标签中文译名来自社区数据 danbooru-tags-data-zh。" +
+                        "瀑布流用 sample、查看器用 sample、查看原图与下载用 original。",
+                    color = colors.secondaryContent,
+                    style = GlasmioTheme.typography.bodySmall,
+                    modifier = Modifier.padding(18.dp),
+                )
+            }
+        }
+
+        Row(
+            Modifier.align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlassSurface(
+                modifier = Modifier.height(44.dp),
+                backdrop = emptyBackdrop(),
+                shape = RoundedCornerShape(50),
+            ) {
+                Box(
+                    Modifier.fillMaxSize().padding(horizontal = 18.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "设置",
+                        style = GlasmioTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
     }
 }
 
