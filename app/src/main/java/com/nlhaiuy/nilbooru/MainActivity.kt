@@ -39,7 +39,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -105,6 +107,43 @@ private fun AppRoot(activity: MainActivity) {
         feed.load(latestQuery())
         if (prefs.autoUpdate) updater.autoCheck()
         tagData.checkAndUpdate()
+    }
+
+    // 账号同步：黑名单/保存搜索与 Danbooru 账号合并（并集），本地多出的推回账号。
+    // 保存搜索即标签订阅，新帖徽标在搜索面板显示。
+    LaunchedEffect(loginName, apiKey) {
+        val name = loginName
+        val key = apiKey
+        if (name == null || key == null) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val profile = DanbooruApi.fetchProfile(name, key)
+                val mergedBlacklist = blacklistTags + profile.blacklistedTags.toSet()
+                if (mergedBlacklist != blacklistTags) {
+                    blacklistTags = mergedBlacklist
+                    prefs.blacklistTags = mergedBlacklist
+                }
+                if (mergedBlacklist != profile.blacklistedTags.toSet()) {
+                    DanbooruApi.updateUser(
+                        profile.id,
+                        mapOf("blacklisted_tags" to mergedBlacklist.sorted().joinToString("\n")),
+                        name,
+                        key,
+                    )
+                }
+                val remote = DanbooruApi.fetchSavedSearches(name, key)
+                val mergedSaved = (savedSearches + remote.map { it.query }).distinct()
+                if (mergedSaved != savedSearches) {
+                    savedSearches = mergedSaved
+                    prefs.savedSearches = mergedSaved
+                }
+                for (query in mergedSaved) {
+                    if (remote.none { it.query == query }) {
+                        runCatching { DanbooruApi.createSavedSearch(query, name, key) }
+                    }
+                }
+            }
+        }
     }
 
     // 非冷启动回到前台也检查更新，每次都查
@@ -322,6 +361,24 @@ private fun AppRoot(activity: MainActivity) {
                     blacklistTags = updated
                     prefs.blacklistTags = updated
                     feed.refresh()
+                    val name = loginName
+                    val key = apiKey
+                    if (name != null && key != null) {
+                        scope.launch(Dispatchers.IO) {
+                            runCatching {
+                                val profile = DanbooruApi.fetchProfile(name, key)
+                                DanbooruApi.updateUser(
+                                    profile.id,
+                                    mapOf(
+                                        "blacklisted_tags" to
+                                            updated.sorted().joinToString("\n"),
+                                    ),
+                                    name,
+                                    key,
+                                )
+                            }
+                        }
+                    }
                 },
                 savedSearches = savedSearches,
                 onDeleteSavedSearch = { saved ->

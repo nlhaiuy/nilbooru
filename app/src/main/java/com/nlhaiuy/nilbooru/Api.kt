@@ -185,6 +185,16 @@ fun normalizeTagInput(raw: String): String =
 fun buildSearchTags(tags: List<String>, rating: RatingFilter): String =
     (tags.filter { it.isNotBlank() } + listOfNotNull(rating.tag)).joinToString(" ")
 
+data class UserProfile(
+    val id: Long,
+    val name: String,
+    val blacklistedTags: List<String>,
+    val favoriteTags: String,
+    val defaultImageSize: String,
+    val commentThreshold: Int,
+)
+data class SavedSearch(val id: Long, val query: String)
+
 data class Pool(val id: Long, val name: String, val postCount: Int)
 data class PostComment(val id: Long, val creatorName: String, val body: String, val score: Int, val createdAt: String)
 
@@ -312,6 +322,57 @@ object DanbooruApi {
         request(
             "DELETE",
             "/favorites/$postId.json",
+            mapOf("login" to login, "api_key" to apiKey),
+        )
+    }
+
+    fun fetchProfile(login: String, apiKey: String): UserProfile {
+        val body = request("GET", "/profile.json", mapOf("login" to login, "api_key" to apiKey))
+        val json = JSONObject(body)
+        return UserProfile(
+            id = json.optLong("id"),
+            name = json.optString("name"),
+            blacklistedTags = json.optString("blacklisted_tags").lines()
+                .map { it.trim() }.filter { it.isNotEmpty() },
+            favoriteTags = json.optString("favorite_tags"),
+            defaultImageSize = json.optString("default_image_size"),
+            commentThreshold = json.optInt("comment_threshold"),
+        )
+    }
+
+    fun updateUser(userId: Long, fields: Map<String, String>, login: String, apiKey: String) {
+        request(
+            "PUT",
+            "/users/$userId.json",
+            fields.mapKeys { "user[${it.key}]" } + mapOf("login" to login, "api_key" to apiKey),
+        )
+    }
+
+    fun fetchSavedSearches(login: String, apiKey: String): List<SavedSearch> {
+        val body = request(
+            "GET",
+            "/saved_searches.json",
+            mapOf("login" to login, "api_key" to apiKey, "limit" to "100"),
+        )
+        val array = org.json.JSONArray(body)
+        return (0 until array.length()).map { i ->
+            val json = array.getJSONObject(i)
+            SavedSearch(json.optLong("id"), json.optString("query"))
+        }
+    }
+
+    fun createSavedSearch(query: String, login: String, apiKey: String) {
+        request(
+            "POST",
+            "/saved_searches.json",
+            mapOf("saved_search[query]" to query, "login" to login, "api_key" to apiKey),
+        )
+    }
+
+    fun deleteSavedSearch(id: Long, login: String, apiKey: String) {
+        request(
+            "DELETE",
+            "/saved_searches/$id.json",
             mapOf("login" to login, "api_key" to apiKey),
         )
     }
