@@ -36,6 +36,7 @@ data class Post(
     val generalTags: List<String>,
     val metaTags: List<String>,
     val variants: List<Variant>,
+    val poolIds: List<Long> = emptyList(),
 ) {
     val aspect: Float get() = if (width > 0 && height > 0) width.toFloat() / height else 1f
     val isVideo: Boolean get() = fileExt == "mp4" || fileExt == "webm"
@@ -125,6 +126,9 @@ fun parsePost(json: JSONObject): Post {
         generalTags = splitTags(json.optStringOrNull("tag_string_general")),
         metaTags = splitTags(json.optStringOrNull("tag_string_meta")),
         variants = variants,
+        // pool_string 形如 "pool:123 pool:456"，取其中的图集 id
+        poolIds = Regex("\\d+").findAll(json.optString("pool_string"))
+            .map { it.value.toLong() }.distinct().toList(),
     )
 }
 
@@ -359,17 +363,20 @@ object DanbooruApi {
         )
     }
 
-    fun fetchPoolsForPost(postId: Long): List<Pool> {
+    fun fetchPools(poolIds: List<Long>): List<Pool> {
+        if (poolIds.isEmpty()) return emptyList()
         val body = request(
             "GET",
             "/pools.json",
-            mapOf("search[post_ids]" to postId.toString(), "limit" to "20"),
+            mapOf("search[id]" to poolIds.joinToString(","), "limit" to "20"),
         )
         val array = org.json.JSONArray(body)
-        return (0 until array.length()).map { i ->
+        val pools = (0 until array.length()).map { i ->
             val json = array.getJSONObject(i)
             Pool(json.optLong("id"), json.optString("name"), json.optInt("post_count"))
         }
+        // 只保留帖子 pool_string 里声明的图集，防查询参数被忽略时返回无关图集
+        return pools.filter { it.id in poolIds }
     }
 
     fun fetchComments(postId: Long): List<PostComment> {

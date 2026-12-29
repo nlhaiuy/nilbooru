@@ -1614,7 +1614,7 @@ private fun PoolSection(post: Post, onTagSearch: (String) -> Unit) {
     var loaded by remember(post.id) { mutableStateOf(false) }
     LaunchedEffect(post.id) {
         pools = withContext(Dispatchers.IO) {
-            runCatching { DanbooruApi.fetchPoolsForPost(post.id) }.getOrDefault(emptyList())
+            runCatching { DanbooruApi.fetchPools(post.poolIds) }.getOrDefault(emptyList())
         }
         loaded = true
     }
