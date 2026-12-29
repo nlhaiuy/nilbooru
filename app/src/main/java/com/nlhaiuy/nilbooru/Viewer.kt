@@ -73,6 +73,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.PathData
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -496,8 +500,7 @@ fun ViewerScreen(
                         val alreadyOriginal = post.viewerUrl == post.originalUrl
                         val requested = originalPostId == post.id
                         ViewerAction(
-                            icon = null,
-                            glyph = "⤢",
+                            icon = ExpandIcon,
                             label = when {
                                 alreadyOriginal || (requested && originalDisplayed) -> "已加载原图"
                                 requested -> "加载原图中"
@@ -518,7 +521,7 @@ fun ViewerScreen(
                         onClick = { detailOpen = true },
                     )
                     ViewerAction(
-                        icon = null,
+                        icon = DownloadIcon,
                         label = "下载",
                         onClick = {
                             if (post != null) {
@@ -569,8 +572,7 @@ fun ViewerScreen(
 
 @Composable
 private fun ViewerAction(
-    icon: ImageVector?,
-    glyph: String = "⬇",
+    icon: ImageVector,
     label: String,
     tint: Color = IosColors.label,
     enabled: Boolean = true,
@@ -583,14 +585,41 @@ private fun ViewerAction(
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
-        if (icon != null) {
-            IosIcon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
-        } else {
-            IosText(glyph, color = tint, fontSize = 20.sp)
-        }
+        IosIcon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
         IosText(label, color = tint, fontSize = 12.sp)
     }
 }
+
+/**
+ * SF Symbols 风格描边图标（material-icons-core 无 expand/download，
+ * 字符字形 ⤢/⬇ 大小粗细与其它图标不一致，改矢量描边统一 24dp）。
+ */
+private val ExpandIcon: ImageVector = ImageVector.Builder(
+    name = "Expand", defaultWidth = 24.dp, defaultHeight = 24.dp,
+    viewportWidth = 24f, viewportHeight = 24f,
+).addPath(
+    pathData = PathData {
+        moveTo(9f, 4f); horizontalLineTo(4f); verticalLineTo(9f)
+        moveTo(4f, 4f); lineTo(10f, 10f)
+        moveTo(15f, 20f); horizontalLineTo(20f); verticalLineTo(15f)
+        moveTo(20f, 20f); lineTo(14f, 14f)
+    },
+    pathFill = null, pathStroke = SolidColor(Color.Black),
+    strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+).build()
+
+private val DownloadIcon: ImageVector = ImageVector.Builder(
+    name = "Download", defaultWidth = 24.dp, defaultHeight = 24.dp,
+    viewportWidth = 24f, viewportHeight = 24f,
+).addPath(
+    pathData = PathData {
+        moveTo(12f, 3f); verticalLineTo(15f)
+        moveTo(7f, 10f); lineTo(12f, 15f); lineTo(17f, 10f)
+        moveTo(5f, 17f); verticalLineTo(20f); horizontalLineTo(19f); verticalLineTo(17f)
+    },
+    pathFill = null, pathStroke = SolidColor(Color.Black),
+    strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+).build()
 
 /**
  * 静态图：默认 sample 档（无 sample 退 original）；
