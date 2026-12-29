@@ -291,7 +291,8 @@ fun LiquidTabs(
         // 透明覆盖层会挡住条目点按（compare-51 设备发现：点图库回不去）
         Box(
             Modifier
-                .matchParentSize()
+                .fillMaxWidth()
+                .height(height)
                 .then(interactiveHighlight.gestureModifier)
                 .then(dampedDragAnimation.modifier),
         ) {
