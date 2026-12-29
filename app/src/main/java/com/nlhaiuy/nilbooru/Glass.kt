@@ -295,6 +295,7 @@ fun LiquidTabs(
                 .height(height)
                 .then(interactiveHighlight.gestureModifier)
                 .then(dampedDragAnimation.modifier),
+            contentAlignment = Alignment.CenterStart,
         ) {
         Row(
             Modifier
