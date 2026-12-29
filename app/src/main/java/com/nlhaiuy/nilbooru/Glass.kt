@@ -234,18 +234,18 @@ fun LiquidTabs(
                 },
             )
         }
-        var lastDragSegment by remember { mutableStateOf<Int?>(null) }
+        val lastDragSegment = remember { intArrayOf(-1) }
         LaunchedEffect(dampedDragAnimation) {
             snapshotFlow { dampedDragAnimation.value }
-                .collect { value ->
+                .collect { value: Float ->
                     if (dragging) {
                         val segment = value.fastRoundToInt()
-                        if (lastDragSegment != null && lastDragSegment != segment) {
+                        if (lastDragSegment[0] != -1 && lastDragSegment[0] != segment) {
                             haptics.tick()
                         }
-                        lastDragSegment = segment
+                        lastDragSegment[0] = segment
                     } else {
-                        lastDragSegment = null
+                        lastDragSegment[0] = -1
                     }
                 }
         }
