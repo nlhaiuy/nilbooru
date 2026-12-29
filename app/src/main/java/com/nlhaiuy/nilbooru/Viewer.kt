@@ -277,6 +277,8 @@ fun ViewerScreen(
     CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
     Box(Modifier.fillMaxSize().background(IosColors.groupedBackground)) {
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+        // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退）
+        CompositionLocalProvider(LocalGlassBackdrop provides null) {
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = pagerScrollEnabled,
@@ -352,7 +354,7 @@ fun ViewerScreen(
                 }
             }
         }
-
+        }
         }
 
         AnimatedVisibility(

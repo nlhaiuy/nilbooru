@@ -413,27 +413,12 @@ fun IosListRow(
 /** iOS 26 开关：液态玻璃 toggle（可拖动，滑块按压折射）。 */
 @Composable
 fun IosSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
-    val backdrop = LocalGlassBackdrop.current
-    if (backdrop != null) {
-        LiquidToggle(
-            selected = { checked },
-            onSelect = onCheckedChange,
-            backdrop = backdrop,
-            modifier = modifier.size(width = 64.dp, height = 28.dp),
-        )
-    } else {
-        Box(
-            modifier
-                .size(width = 51.dp, height = 31.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (checked) IosColors.green else Color(0xFFE9E9EB))
-                .clickable(role = Role.Switch) { onCheckedChange(!checked) }
-                .padding(2.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-        ) {
-            Box(Modifier.size(27.dp).clip(CircleShape).background(Color.White))
-        }
-    }
+    // 开关在内容层内，只采样自身轨道，不采样所在屏图层（递归绘制闪退）
+    LiquidToggle(
+        selected = { checked },
+        onSelect = onCheckedChange,
+        modifier = modifier.size(width = 64.dp, height = 28.dp),
+    )
 }
 
 /** iOS 活动指示器：旋转弧线。 */

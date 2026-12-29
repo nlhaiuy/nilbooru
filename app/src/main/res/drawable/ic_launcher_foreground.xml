@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- iOS 26 Liquid Glass 图标前景：层叠玻璃照片卡（粉/黄后卡错位旋转，
+     前卡白玻璃 + 图片图案 + 标签 chip + 对角高光），整体缩 0.92 进安全区 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+  <group android:pivotX="54" android:pivotY="54" android:scaleX="0.92" android:scaleY="0.92">
+    <group android:pivotX="40" android:pivotY="46" android:rotation="-10">
+    <path android:pathData="M29.7,22.8 H51.7 A9,9 0 0 1 60.7,31.8 V63.8 A9,9 0 0 1 51.7,72.8 H29.7 A9,9 0 0 1 20.7,63.8 V31.8 A9,9 0 0 1 29.7,22.8 Z" android:fillColor="#19145A" android:fillAlpha="0.32" />
+    <path android:pathData="M29,21 H51 A9,9 0 0 1 60,30 V62 A9,9 0 0 1 51,71 H29 A9,9 0 0 1 20,62 V30 A9,9 0 0 1 29,21 Z" android:fillColor="#FF6482" android:fillAlpha="0.96" android:strokeColor="#FFFFFF" android:strokeWidth="1.0" android:strokeAlpha="0.85" />
+    </group>
+    <group android:pivotX="70" android:pivotY="44" android:rotation="9">
+    <path android:pathData="M59.7,20.8 H81.7 A9,9 0 0 1 90.7,29.8 V61.8 A9,9 0 0 1 81.7,70.8 H59.7 A9,9 0 0 1 50.7,61.8 V29.8 A9,9 0 0 1 59.7,20.8 Z" android:fillColor="#19145A" android:fillAlpha="0.32" />
+    <path android:pathData="M59,19 H81 A9,9 0 0 1 90,28 V60 A9,9 0 0 1 81,69 H59 A9,9 0 0 1 50,60 V28 A9,9 0 0 1 59,19 Z" android:fillColor="#FFBE28" android:fillAlpha="0.96" android:strokeColor="#FFFFFF" android:strokeWidth="1.0" android:strokeAlpha="0.85" />
+    </group>
+    <path android:pathData="M41.7,32 H67.7 A11,11 0 0 1 78.7,43 V73 A11,11 0 0 1 67.7,84 H41.7 A11,11 0 0 1 30.7,73 V43 A11,11 0 0 1 41.7,32 Z" android:fillColor="#19145A" android:fillAlpha="0.36" />
+    <path android:pathData="M41,30 H67 A11,11 0 0 1 78,41 V71 A11,11 0 0 1 67,82 H41 A11,11 0 0 1 30,71 V41 A11,11 0 0 1 41,30 Z" android:fillColor="#FFFFFF" android:fillAlpha="0.94" />
+    <clip-path android:pathData="M42,35 H66 A7,7 0 0 1 73,42 V63 A7,7 0 0 1 66,70 H42 A7,7 0 0 1 35,63 V42 A7,7 0 0 1 42,35 Z" />
+    <path android:pathData="M35,35 H73 V70 H35 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="54" android:startY="35"
+                android:endX="54" android:endY="70">
+                <item android:offset="0" android:color="#FF40C8FF" />
+                <item android:offset="1" android:color="#FF5E5CE6" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M63,40 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" android:fillColor="#FFD60A" />
+    <path android:pathData="M35,70 L50,50 L60,70 Z" android:fillColor="#007AFF" android:fillAlpha="0.94" />
+    <path android:pathData="M50,70 L63,54 L73,70 Z" android:fillColor="#5856D6" android:fillAlpha="0.94" />
+    <clip-path android:pathData="M41,30 H67 A11,11 0 0 1 78,41 V71 A11,11 0 0 1 67,82 H41 A11,11 0 0 1 30,71 V41 A11,11 0 0 1 41,30 Z" />
+    <path android:pathData="M30,30 L58,30 L40,82 L30,82 Z" android:fillColor="#FFFFFF" android:fillAlpha="0.2" />
+    <path android:pathData="M42,35 H66 A7,7 0 0 1 73,42 V63 A7,7 0 0 1 66,70 H42 A7,7 0 0 1 35,63 V42 A7,7 0 0 1 42,35 Z" android:strokeColor="#FFFFFF" android:strokeWidth="0.7" android:strokeAlpha="0.6" />
+    <path android:pathData="M41.75,74.5 H44.75 A1.75,1.75 0 0 1 46.5,76.25 V76.25 A1.75,1.75 0 0 1 44.75,78.0 H41.75 A1.75,1.75 0 0 1 40,76.25 V76.25 A1.75,1.75 0 0 1 41.75,74.5 Z" android:fillColor="#0088FF" />
+    <path android:pathData="M50.75,74.5 H53.75 A1.75,1.75 0 0 1 55.5,76.25 V76.25 A1.75,1.75 0 0 1 53.75,78.0 H50.75 A1.75,1.75 0 0 1 49,76.25 V76.25 A1.75,1.75 0 0 1 50.75,74.5 Z" android:fillColor="#FF6482" />
+    <path android:pathData="M59.75,74.5 H62.75 A1.75,1.75 0 0 1 64.5,76.25 V76.25 A1.75,1.75 0 0 1 62.75,78.0 H59.75 A1.75,1.75 0 0 1 58,76.25 V76.25 A1.75,1.75 0 0 1 59.75,74.5 Z" android:fillColor="#34C759" />
+    <path android:pathData="M41,30 H67 A11,11 0 0 1 78,41 V71 A11,11 0 0 1 67,82 H41 A11,11 0 0 1 30,71 V41 A11,11 0 0 1 41,30 Z" android:strokeColor="#FFFFFF" android:strokeWidth="1.0" android:strokeAlpha="0.88" />
+  </group>
+</vector>

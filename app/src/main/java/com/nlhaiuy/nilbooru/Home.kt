@@ -236,6 +236,8 @@ fun HomeScreen(
         val gridBottomPadding = navBottom + 92.dp
 
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+          // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退），如重试按钮走实色
+          CompositionLocalProvider(LocalGlassBackdrop provides null) {
             IosPullRefresh(
                 refreshing = feed.loading && feed.posts.isNotEmpty(),
                 canPull = {
@@ -336,6 +338,7 @@ fun HomeScreen(
                     }
                 }
             }
+          }
         }
 
         // 顶部悬浮：玻璃标题胶囊 + 玻璃分段胶囊
@@ -830,7 +833,8 @@ fun SettingsScreen(
                 bottom = 32.dp,
             ),
     ) {
-
+      // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退，compare-28 开关即此）
+      CompositionLocalProvider(LocalGlassBackdrop provides null) {
         IosGroupedSection("Danbooru 账号") {
             if (loginName != null) {
                 IosListRow("已登录", value = loginName)
@@ -959,6 +963,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(18.dp),
             )
         }
+      }
     }
 
     // 悬浮玻璃顶栏：返回圆钮 + 标题胶囊

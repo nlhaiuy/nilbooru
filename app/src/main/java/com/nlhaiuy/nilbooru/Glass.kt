@@ -117,6 +117,9 @@ import kotlinx.coroutines.launch
  *
  * 采样结构：每屏内容层 layerBackdrop 登记为采样源，chrome 在层外同坐标
  * drawBackdrop 采样；每屏一个独立 LayerBackdrop，避免多注册互相清坐标。
+ * 不变量：采样同一图层的玻璃控件绝不能在该图层内容内部——layerBackdrop
+ * 录制时再 drawLayer 自己是递归绘制，compare-28 设置页开关因此闪退。
+ * 内容层内统一 LocalGlassBackdrop=null 兜底，开关只采样自身轨道。
  * API<31 无 blur、<33 无 lens 时库自动降级，surface 色保证对比度。
  */
 val LocalGlassBackdrop = compositionLocalOf<Backdrop?> { null }
@@ -496,9 +499,10 @@ fun LiquidButton(
 fun LiquidToggle(
     selected: () -> Boolean,
     onSelect: (Boolean) -> Unit,
-    backdrop: Backdrop,
     modifier: Modifier = Modifier,
 ) {
+    // 开关住在内容列表里，不能采样所在屏的图层（递归绘制，compare-28 闪退）；
+    // 滑块只采样自身轨道，与 catalog 的视觉差异只在按压溢出轨道的边缘。
     val accentColor = Color(0xFF34C759)
     val trackColor = Color(0xFF787878).copy(0.2f)
 
@@ -556,6 +560,14 @@ fun LiquidToggle(
     }
 
     val trackBackdrop = rememberLayerBackdrop()
+    val thumbBackdrop = rememberBackdrop(trackBackdrop) { drawBackdrop ->
+        val progress = dampedDragAnimation.pressProgress
+        val scaleX = lerp(2f / 3f, 0.75f, progress)
+        val scaleY = lerp(0f, 0.75f, progress)
+        scale(scaleX, scaleY) {
+            drawBackdrop()
+        }
+    }
 
     Box(
         modifier,
@@ -586,17 +598,7 @@ fun LiquidToggle(
                 }
                 .then(dampedDragAnimation.modifier)
                 .drawBackdrop(
-                    backdrop = rememberCombinedBackdrop(
-                        backdrop,
-                        rememberBackdrop(trackBackdrop) { drawBackdrop ->
-                            val progress = dampedDragAnimation.pressProgress
-                            val scaleX = lerp(2f / 3f, 0.75f, progress)
-                            val scaleY = lerp(0f, 0.75f, progress)
-                            scale(scaleX, scaleY) {
-                                drawBackdrop()
-                            }
-                        },
-                    ),
+                    backdrop = thumbBackdrop,
                     shape = { Capsule() },
                     effects = {
                         val progress = dampedDragAnimation.pressProgress
