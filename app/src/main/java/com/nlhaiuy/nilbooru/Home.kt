@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -138,6 +139,8 @@ class FeedController(private val scope: CoroutineScope) {
                     posts + result.filter { it.id !in knownIds }
                 }
                 error = null
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (gen != generation) return@launch
                 error = e.message ?: e.javaClass.simpleName
@@ -498,6 +501,7 @@ private fun SearchPanel(
             suggestError = null
             return@LaunchedEffect
         }
+        suggestError = null
         // 本地中文数据先出（译名/别名/原名），英文补全随后合并去重
         val local = withContext(Dispatchers.IO) {
             tagData.search(query).map { hit ->
@@ -522,6 +526,9 @@ private fun SearchPanel(
                 item.copy(zh = zhByTag[item.value]?.zh?.takeIf { it.isNotBlank() && it != item.value })
             }
             suggestError = null
+        } catch (e: CancellationException) {
+            // 改输入/离开组合时旧补全被取消，不是失败，不显示
+            throw e
         } catch (e: Exception) {
             if (local.isEmpty()) {
                 suggestError = "补全失败：${e.message ?: e.javaClass.simpleName}"
@@ -754,6 +761,8 @@ fun SettingsScreen(
                                 apiKeyInput = ""
                                 onLogin(verifiedName, key)
                                 showMessage("已登录：$verifiedName")
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 loginError = e.message ?: e.javaClass.simpleName
                             } finally {

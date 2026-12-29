@@ -18,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -159,6 +160,8 @@ class UpdateController(
             }
             if (!manual) autoInstallAttemptedVersion = release.number
             install(apk)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             status = "${if (manual || forceInstall) "检查" else "自动检查"}更新失败：${e.javaClass.simpleName} ${e.message}"
         } finally {
@@ -337,6 +340,8 @@ class UpdateController(
                 "Shizuku 安装失败：$result，改用系统安装器"
             }
             if (!result.contains("Success")) installViaSystem(apk)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             status = "Shizuku 安装失败：${e.message}，改用系统安装器"
             installViaSystem(apk)

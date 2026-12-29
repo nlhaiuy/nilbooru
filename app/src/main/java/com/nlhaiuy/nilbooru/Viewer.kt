@@ -94,6 +94,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -188,9 +189,13 @@ fun ViewerScreen(
         val post = settledPost ?: return@LaunchedEffect
         val user = loginName ?: return@LaunchedEffect
         if (favStates.containsKey(post.id)) return@LaunchedEffect
-        val fav = runCatching {
+        val fav = try {
             withContext(Dispatchers.IO) { DanbooruApi.isFavorited(post.id, user) }
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
         if (fav != null) favStates = favStates + (post.id to fav)
     }
 
@@ -252,6 +257,8 @@ fun ViewerScreen(
                 }
                 favStates = favStates + (post.id to !current)
                 showMessage(if (!current) "已收藏" else "已取消收藏")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 showMessage("收藏操作失败：${e.message ?: e.javaClass.simpleName}")
             } finally {
@@ -502,6 +509,8 @@ fun ViewerScreen(
                                             downloadOriginal(context, post)
                                         }
                                         showMessage(message)
+                                    } catch (e: CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
                                         showMessage("下载失败：${e.message ?: e.javaClass.simpleName}")
                                     }
