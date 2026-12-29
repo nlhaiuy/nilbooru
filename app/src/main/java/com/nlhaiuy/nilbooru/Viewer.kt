@@ -603,7 +603,6 @@ fun ViewerScreen(
                     copyToClipboard(context, post.pageUrl)
                     showMessage("已复制原帖链接")
                 },
-                onShare = { sharePostLink(context, post) },
             )
         }
     }
@@ -1216,7 +1215,6 @@ private fun DetailContent(
     showMessage: (String) -> Unit,
     onTagSearch: (String) -> Unit,
     onCopyLink: () -> Unit,
-    onShare: () -> Unit,
 ) {
     val context = LocalContext.current
     var tagInfos by remember(post.id) { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
@@ -1312,7 +1310,6 @@ private fun DetailContent(
                 IosTextButton("来源链接", onClick = { openUrl(context, source) })
             }
             IosTextButton("复制链接", onClick = onCopyLink)
-            IosTextButton("分享", onClick = onShare)
         }
         if (post.source != null && !post.source.startsWith("http")) {
             InfoRow("来源", post.source)
@@ -1415,15 +1412,6 @@ fun openUrl(context: Context, url: String) {
     }
 }
 
-fun sharePostLink(context: Context, post: Post) {
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, post.pageUrl)
-    }
-    runCatching {
-        context.startActivity(Intent.createChooser(intent, "分享原帖链接"))
-    }
-}
 
 fun copyToClipboard(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
