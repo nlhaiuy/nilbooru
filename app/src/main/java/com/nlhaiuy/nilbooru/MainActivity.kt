@@ -5,6 +5,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
@@ -296,6 +299,44 @@ private fun AppRoot(activity: MainActivity) {
             settingsOpen -> settingsBackdrop
             viewerOpen -> viewerBackdrop
             else -> homeBackdrop
+        }
+
+        // 全 app 单实例底栏：切页选中块连续滑动（每页一个实例时切页无滑动反馈）
+        AnimatedVisibility(
+            visible = !viewerOpen,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            GlassBottomBar(
+                selectedIndex = when {
+                    settingsOpen -> 2
+                    tab == HomeTab.FAV -> 1
+                    else -> 0
+                },
+                searchPanelOpen = searchPanelOpen && !settingsOpen,
+                backdrop = if (settingsOpen) settingsBackdrop else homeBackdrop,
+                onGallery = {
+                    settingsOpen = false
+                    searchPanelOpen = false
+                    if (tab == HomeTab.FAV) {
+                        tab = HomeTab.LATEST
+                        feed.load(queryForTab(HomeTab.LATEST, loginName))
+                        pendingGridScroll = 0
+                    }
+                    true
+                },
+                onFavorites = { openFavorites() },
+                onSettings = { settingsOpen = true; true },
+                onSearchToggle = {
+                    if (settingsOpen) {
+                        settingsOpen = false
+                        searchPanelOpen = true
+                    } else {
+                        searchPanelOpen = !searchPanelOpen
+                    }
+                },
+            )
         }
         CompositionLocalProvider(LocalGlassBackdrop provides activeBackdrop) {
             androidx.compose.foundation.layout.Column(

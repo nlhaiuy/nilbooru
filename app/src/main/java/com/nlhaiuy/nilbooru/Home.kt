@@ -431,20 +431,6 @@ fun HomeScreen(
             )
         }
 
-        GlassBottomBar(
-            selectedIndex = if (tab == HomeTab.FAV) 1 else 0,
-            searchPanelOpen = searchPanelOpen,
-            backdrop = backdrop,
-            onGallery = {
-                onSearchPanelOpenChange(false)
-                if (tab == HomeTab.FAV) onTabChange(HomeTab.LATEST)
-                true
-            },
-            onFavorites = onOpenFavorites,
-            onSettings = { onOpenSettings(); true },
-            onSearchToggle = { onSearchPanelOpenChange(!searchPanelOpen) },
-            modifier = Modifier.align(Alignment.BottomCenter).then(chromeModifier),
-        )
     }
     }
 }
@@ -453,7 +439,7 @@ fun HomeScreen(
  * 底部悬浮栏：液态玻璃标签胶囊 + 独立玻璃搜索圆钮（iOS 26 pattern）。
  * 实测规格：胶囊高 62、宽 n×86+16（3 tab=274）、距左/右/底 21，
  * 搜索圆 62，选中块 54（LiquidTabs 内 height-8），标签字 10。
- * 首页与设置页共用（iOS 规范：tab 页保留底栏，选中态随页切换）。
+ * 全 app 单实例（MainActivity 悬浮层）：切页时选中块连续滑动，与顶栏分段同一手感。
  */
 @Composable
 fun GlassBottomBar(
@@ -1044,17 +1030,6 @@ fun SettingsScreen(
         }
     }
 
-    // iOS 规范：tab 页保留底栏，选中态在「设置」
-    GlassBottomBar(
-        selectedIndex = 2,
-        searchPanelOpen = false,
-        backdrop = backdrop,
-        onGallery = { onGallery(); true },
-        onFavorites = onFavorites,
-        onSettings = { true },
-        onSearchToggle = onSearch,
-        modifier = Modifier.align(Alignment.BottomCenter),
-    )
     }
     }
 }
