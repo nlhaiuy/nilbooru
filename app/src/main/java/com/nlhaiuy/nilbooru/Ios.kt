@@ -628,7 +628,7 @@ fun IosSheet(
 ) {
     if (!visible) return
     val sheetState = androidx.compose.material3.rememberModalBottomSheetState(
-        skipPartiallyExpanded = false,
+        skipPartiallyExpanded = true,
     )
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismiss,
