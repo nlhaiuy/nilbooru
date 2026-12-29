@@ -317,6 +317,11 @@ fun ViewerScreen(
                             val dy = change.position.y - start.y
                             val dx = change.position.x - start.x
                             if (!locked) {
+                                // 详情打开时只接管下滑关闭，上滑放行给弹窗展开/内容滚动
+                                if (detailOpen && dy < -16f) {
+                                    abandoned = true
+                                    continue
+                                }
                                 if (kotlin.math.abs(dx) > 16f &&
                                     kotlin.math.abs(dx) >= kotlin.math.abs(dy)
                                 ) {
