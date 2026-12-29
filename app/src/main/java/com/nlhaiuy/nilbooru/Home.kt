@@ -89,7 +89,10 @@ import kotlinx.coroutines.withContext
  * 列表数据控制器：分页追加、id 去重、generation 守卫
  * （旧查询的迟到结果不得污染新搜索）。
  */
-class FeedController(private val scope: CoroutineScope) {
+class FeedController(
+    private val scope: CoroutineScope,
+    private val blacklist: () -> Set<String> = { emptySet() },
+) {
     var query by mutableStateOf(latestQuery())
         private set
     var posts by mutableStateOf<List<Post>>(emptyList())
@@ -147,11 +150,16 @@ class FeedController(private val scope: CoroutineScope) {
                 if (gen != generation) return@launch
                 page = nextPage
                 if (result.isEmpty()) endReached = true
+                val blocked = blacklist()
+                val visible = if (blocked.isEmpty()) result else result.filter { post ->
+                    (post.artistTags + post.copyrightTags + post.characterTags +
+                        post.generalTags + post.metaTags).none { it in blocked }
+                }
                 posts = if (refresh) {
-                    result
+                    visible
                 } else {
                     val knownIds = posts.map { it.id }.toHashSet()
-                    posts + result.filter { it.id !in knownIds }
+                    posts + visible.filter { it.id !in knownIds }
                 }
                 error = null
             } catch (e: CancellationException) {
@@ -199,6 +207,9 @@ fun HomeScreen(
     onVisibleRangeChange: (IntRange) -> Unit,
     tagData: TagDataController,
     backdrop: LayerBackdrop,
+    savedSearches: List<String> = emptyList(),
+    onSaveSearch: (String) -> Unit = {},
+    onDeleteSavedSearch: (String) -> Unit = {},
 ) {
     var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
     var rating by remember { mutableStateOf(RatingFilter.ALL) }
@@ -443,6 +454,9 @@ fun HomeScreen(
                 .padding(bottom = bottomBarGap + 70.dp),
         ) {
             SearchPanel(
+                savedSearches = savedSearches,
+                onSaveSearch = onSaveSearch,
+                onDeleteSavedSearch = onDeleteSavedSearch,
                 tagData = tagData,
                 tags = searchTags,
                 onTagsChange = { searchTags = it },
@@ -652,6 +666,9 @@ private fun PostCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchPanel(
+    savedSearches: List<String>,
+    onSaveSearch: (String) -> Unit,
+    onDeleteSavedSearch: (String) -> Unit,
     tagData: TagDataController,
     tags: List<String>,
     onTagsChange: (List<String>) -> Unit,
@@ -826,6 +843,30 @@ private fun SearchPanel(
                 }
             }
         }
+        if (savedSearches.isNotEmpty()) {
+            IosText(
+                "保存的搜索",
+                fontSize = 13.sp,
+                color = IosColors.secondaryLabel,
+                modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
+            )
+            for (saved in savedSearches) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IosText(
+                        saved,
+                        fontSize = 15.sp,
+                        color = IosColors.blue,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
+                            .clickable { onExecute(saved.split(" ").filter { it.isNotBlank() }) },
+                    )
+                    IosTextButton("删除", onClick = { onDeleteSavedSearch(saved) }, color = IosColors.red)
+                }
+            }
+        }
         Row(
             Modifier.fillMaxWidth().padding(top = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -853,6 +894,10 @@ private fun SearchPanel(
                 })
                 Spacer(Modifier.size(8.dp))
             }
+            if (tags.isNotEmpty()) {
+                IosTextButton("保存此搜索", onClick = { onSaveSearch(tags.joinToString(" ")) })
+                Spacer(Modifier.size(8.dp))
+            }
             IosButton("搜索", onClick = { execute() })
         }
     }
@@ -878,9 +923,14 @@ fun SettingsScreen(
     onSearch: () -> Unit,
     showMessage: (String) -> Unit,
     backdrop: LayerBackdrop,
+    blacklistTags: Set<String> = emptySet(),
+    onBlacklistChange: (Set<String>) -> Unit = {},
+    savedSearches: List<String> = emptyList(),
+    onDeleteSavedSearch: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var blacklistInput by remember { mutableStateOf("") }
     var usernameInput by remember { mutableStateOf("") }
     var apiKeyInput by remember { mutableStateOf("") }
     var verifying by remember { mutableStateOf(false) }
@@ -967,6 +1017,69 @@ fun SettingsScreen(
                 fontSize = 13.sp,
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
+        }
+
+        IosGroupedSection("黑名单") {
+            if (blacklistTags.isEmpty()) {
+                IosListRow("暂无黑名单标签", titleColor = IosColors.secondaryLabel)
+            } else {
+                for (tag in blacklistTags.sorted()) {
+                    IosListRow(tag, onClick = { onBlacklistChange(blacklistTags - tag) })
+                    IosDivider(Modifier.padding(start = 16.dp))
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                androidx.compose.foundation.text.BasicTextField(
+                    value = blacklistInput,
+                    onValueChange = { blacklistInput = it },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        color = IosColors.label,
+                        fontSize = 17.sp,
+                    ),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(IosColors.blue),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        if (blacklistInput.isEmpty()) {
+                            IosText("输入要屏蔽的标签", color = IosColors.tertiaryLabel, fontSize = 17.sp)
+                        }
+                        inner()
+                    },
+                )
+                IosTextButton("添加", onClick = {
+                    val tag = normalizeTagInput(blacklistInput)
+                    if (tag.isNotBlank()) {
+                        onBlacklistChange(blacklistTags + tag)
+                        blacklistInput = ""
+                    }
+                })
+            }
+        }
+        IosText(
+            "含黑名单标签的帖子不在列表显示，点标签可移除。本机保存，不同步账号。",
+            color = IosColors.secondaryLabel,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        )
+
+        IosGroupedSection("保存的搜索") {
+            if (savedSearches.isEmpty()) {
+                IosListRow("暂无，在搜索面板保存", titleColor = IosColors.secondaryLabel)
+            } else {
+                for (saved in savedSearches) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IosText(saved, fontSize = 17.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                        IosTextButton("删除", onClick = { onDeleteSavedSearch(saved) }, color = IosColors.red)
+                    }
+                    IosDivider(Modifier.padding(start = 16.dp))
+                }
+            }
         }
 
         IosGroupedSection("图片缓存") {

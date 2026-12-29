@@ -70,7 +70,9 @@ private fun queryForTab(tab: HomeTab, loginName: String?): FeedQuery = when (tab
 private fun AppRoot(activity: MainActivity) {
     val scope = rememberCoroutineScope()
     val prefs = remember { Prefs(activity) }
-    val feed = remember { FeedController(scope) }
+    var blacklistTags by remember { mutableStateOf(prefs.blacklistTags) }
+    var savedSearches by remember { mutableStateOf(prefs.savedSearches) }
+    val feed = remember { FeedController(scope) { blacklistTags } }
     val gridState = rememberLazyStaggeredGridState()
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
@@ -229,6 +231,18 @@ private fun AppRoot(activity: MainActivity) {
                         onVisibleRangeChange = { range -> lastVisibleRange = range },
                         tagData = tagData,
                         backdrop = homeBackdrop,
+                        savedSearches = savedSearches,
+                        onSaveSearch = { saved ->
+                            if (saved !in savedSearches) {
+                                savedSearches = savedSearches + saved
+                                prefs.savedSearches = savedSearches
+                                showMessage("已保存搜索")
+                            }
+                        },
+                        onDeleteSavedSearch = { saved ->
+                            savedSearches = savedSearches - saved
+                            prefs.savedSearches = savedSearches
+                        },
                     )
                 } else {
                     ViewerScreen(
@@ -295,6 +309,17 @@ private fun AppRoot(activity: MainActivity) {
                 },
                 showMessage = showMessage,
                 backdrop = settingsBackdrop,
+                blacklistTags = blacklistTags,
+                onBlacklistChange = { updated ->
+                    blacklistTags = updated
+                    prefs.blacklistTags = updated
+                    feed.refresh()
+                },
+                savedSearches = savedSearches,
+                onDeleteSavedSearch = { saved ->
+                    savedSearches = savedSearches - saved
+                    prefs.savedSearches = savedSearches
+                },
             )
         }
 

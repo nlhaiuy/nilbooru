@@ -33,6 +33,16 @@ class Prefs(context: Context) {
             sp.edit().putBoolean(KEY_VIDEO_MUTED, value).apply()
         }
 
+    /** 本机黑名单标签（列表过滤，不依赖账号）。 */
+    var blacklistTags: Set<String>
+        get() = sp.getString(KEY_BLACKLIST, "")!!.split("\n").filter { it.isNotBlank() }.toSet()
+        set(value) { sp.edit().putString(KEY_BLACKLIST, value.joinToString("\n")).apply() }
+
+    /** 本机保存的搜索（每条为标签串）。 */
+    var savedSearches: List<String>
+        get() = sp.getString(KEY_SAVED_SEARCHES, "")!!.split("\n").filter { it.isNotBlank() }
+        set(value) { sp.edit().putString(KEY_SAVED_SEARCHES, value.joinToString("\n")).apply() }
+
     fun clearLogin() {
         sp.edit().remove(KEY_LOGIN).remove(KEY_API_KEY).apply()
     }
@@ -50,5 +60,7 @@ class Prefs(context: Context) {
         const val KEY_QUALITY_SAMPLE = "viewer_quality_sample"
         const val KEY_AUTO_UPDATE = "auto_update"
         const val KEY_VIDEO_MUTED = "video_muted"
+        const val KEY_BLACKLIST = "blacklist_tags"
+        const val KEY_SAVED_SEARCHES = "saved_searches"
     }
 }
