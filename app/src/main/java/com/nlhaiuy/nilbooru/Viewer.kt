@@ -84,7 +84,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.changedToDown
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -310,7 +309,7 @@ fun ViewerScreen(
                                 opened = true
                                 detailOpen = true
                             }
-                            if (change.changedToUpOrCanceled()) break
+                            if (!change.pressed) break
                         }
                     }
                 }
