@@ -57,6 +57,8 @@ import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalBackdrop
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationBarWithTrailingItem
 import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
 import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
@@ -338,6 +340,13 @@ private fun AppRoot(activity: MainActivity) {
       GlasmioBackdropHost(
         modifier = Modifier.fillMaxSize(),
         sampledContent = {
+        // 采样层内的玻璃控件绝不能采样本层（库不变量：递归采样→原生栈溢出，
+        // compare-108 点底栏/顶栏 SIGSEGV）。层内控件改 emptyBackdrop，
+        // 只采样自身轨道/容器；覆盖层底栏/搜索栏保留真折射。
+        CompositionLocalProvider(
+            GlasmioLocalBackdrop provides emptyBackdrop(),
+            LocalBlurBackdrop provides emptyBackdrop(),
+        ) {
         SharedTransitionLayout(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
             val sharedScope = this
             AnimatedContent(
@@ -505,7 +514,7 @@ private fun AppRoot(activity: MainActivity) {
                 onDeleteSavedSearch = { saved -> deleteSavedSearchEverywhere(saved) },
             )
         }
-
+        }
         },
         overlayContent = {
         // Glasmio 一体底栏：图库/收藏/设置 + 尾部搜索项（分离融合）
