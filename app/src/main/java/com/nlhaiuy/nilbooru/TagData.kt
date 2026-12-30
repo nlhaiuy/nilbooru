@@ -92,6 +92,12 @@ interface TagDao {
     @Query("SELECT COUNT(*) FROM tags")
     suspend fun count(): Int
 
+    @Query("SELECT COUNT(*) FROM tags WHERE category = :category")
+    suspend fun countCategory(category: Int): Int
+
+    @Query("DELETE FROM meta WHERE key = :key")
+    suspend fun deleteMeta(key: String)
+
     @Query("SELECT value FROM meta WHERE key = :key")
     suspend fun meta(key: String): String?
 
@@ -146,7 +152,15 @@ abstract class TagDatabase : RoomDatabase() {
     abstract fun tagDao(): TagDao
 }
 
-private val TAG_FILES = listOf("artist", "character", "copyright", "general", "meta")
+/** 文件名 -> Danbooru 分类编号，固定映射，不从数据内容推断。 */
+private val TAG_FILES = linkedMapOf(
+    "artist" to 1,
+    "character" to 4,
+    "copyright" to 3,
+    "general" to 0,
+    "meta" to 5,
+)
+private val TAG_CSV_HEADER = listOf("tag", "category", "aliases", "zh", "count", "notes")
 private const val RAW_BASE =
     "https://raw.githubusercontent.com/amenorira/danbooru-tags-data-zh/main/tags"
 private const val HF_BASE =
@@ -201,7 +215,7 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
             var downloadedAny = false
             try {
                 status = "正在检查标签中文数据…"
-                for ((index, name) in TAG_FILES.withIndex()) {
+                for ((index, name) in TAG_FILES.keys.withIndex()) {
                     val result = updateCategory(name) { fraction ->
                         progress = (index + fraction) / TAG_FILES.size
                     }
@@ -223,6 +237,8 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // 部分分类已入库时也要刷新界面，不能数据变了界面不知道
+                if (changed) readyVersion++
                 status = "标签数据更新失败：${e.message ?: e.javaClass.simpleName}"
             } finally {
                 busy = false
@@ -256,9 +272,13 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
                     when (val code = conn.responseCode) {
                         304 -> return@withContext false
                         200 -> {
-                            val bytes = readBytes(conn, onProgress)
+                            val file = downloadToFile(conn, name, onProgress)
                             val newEtag = conn.getHeaderField("ETag")
-                            replaceCategory(bytes)
+                            try {
+                                replaceCategory(name, file)
+                            } finally {
+                                file.delete()
+                            }
                             if (newEtag != null) {
                                 dao.putMeta(MetaEntity("etag_$name", newEtag))
                             }
@@ -281,8 +301,14 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
                 try {
                     val code = conn.responseCode
                     if (code != 200) throw IllegalStateException("HF HTTP $code")
-                    val bytes = readBytes(conn, onProgress)
-                    replaceCategory(bytes)
+                    val file = downloadToFile(conn, name, onProgress)
+                    try {
+                        replaceCategory(name, file)
+                    } finally {
+                        file.delete()
+                    }
+                    // HF 版本与 raw ETag 不对应，清掉旧 ETag，下次 raw 全量对齐
+                    dao.deleteMeta("etag_$name")
                     refreshMeta()
                     true
                 } finally {
@@ -302,68 +328,120 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
     private fun open(url: String): HttpURLConnection =
         (URL(url).openConnection() as HttpURLConnection).apply {
             setRequestProperty("User-Agent", "nilbooru-tagdata")
+            // identity 编码使 Content-Length 与实际字节数可比对（完整性校验）
+            setRequestProperty("Accept-Encoding", "identity")
             connectTimeout = 15_000
             readTimeout = 60_000
             instanceFollowRedirects = true
         }
 
-    private fun readBytes(conn: HttpURLConnection, onProgress: (Float) -> Unit): ByteArray {
+    /** 下载到临时文件并校验完整性：Content-Length 与实际字节数不一致即丢弃报错。 */
+    private fun downloadToFile(
+        conn: HttpURLConnection,
+        name: String,
+        onProgress: (Float) -> Unit,
+    ): File {
         val total = conn.contentLengthLong
-        val out = java.io.ByteArrayOutputStream()
-        conn.inputStream.use { input ->
-            val buffer = ByteArray(64 * 1024)
-            var done = 0L
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                out.write(buffer, 0, read)
-                done += read
-                if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+        val file = File(appContext.cacheDir, "tagdata-$name.csv.tmp")
+        var done = 0L
+        try {
+            conn.inputStream.use { input ->
+                file.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                        done += read
+                        if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+                    }
+                }
             }
+            require(total < 0 || done == total) {
+                "标签数据下载不完整（$done/$total 字节）"
+            }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
         }
-        return out.toByteArray()
+        return file
     }
 
-    private suspend fun replaceCategory(csvBytes: ByteArray) {
-        val text = csvBytes.toString(Charsets.UTF_8).trimStart('﻿')
-        val rows = parseCsv(text)
-        require(rows.size > 1 && rows[0].firstOrNull() == "tag") { "标签数据格式异常" }
-        val category = rows[1].getOrNull(1)?.toIntOrNull()
-            ?: throw IllegalStateException("标签数据分类异常")
-        val tags = mutableListOf<TagEntity>()
-        val aliases = mutableListOf<AliasEntity>()
-        for (row in rows.drop(1)) {
-            if (row.size < 6) continue
-            val tag = row[0]
-            if (tag.isBlank()) continue
-            val zh = row[3]
-            tags.add(
-                TagEntity(
-                    tag = tag,
-                    category = row[1].toIntOrNull() ?: category,
-                    zh = zh,
-                    count = row[4].toIntOrNull() ?: 0,
-                    notes = row[5],
-                ),
-            )
-            // 原名、译名、别名全部进索引，中文/英文/昵称都能搜
-            val names = (listOf(tag, zh) +
-                row[2].split('|').map { it.trim() }.filter { it.isNotEmpty() }).distinct()
-            for (alias in names) {
-                val norm = normalizeTagKey(alias)
-                if (norm.isNotEmpty()) aliases.add(AliasEntity(norm, alias, tag))
+    /**
+     * 两遍流式处理临时文件，内存只驻留一批行：
+     * 第一遍校验表头整行、统计有效行数并与旧数据量级比对（残缺数据拒绝入库）；
+     * 第二遍在单个事务里删旧插新，失败回滚旧数据完好。
+     */
+    private suspend fun replaceCategory(name: String, file: File) {
+        val category = TAG_FILES.getValue(name)
+        var newCount = 0
+        var skipped = 0
+        file.bufferedReader(Charsets.UTF_8).use { reader ->
+            val csv = CsvReader(reader)
+            val header = csv.nextRow()?.map { it.trimStart('\uFEFF') }
+            require(header == TAG_CSV_HEADER) { "标签数据表头异常：$header" }
+            while (true) {
+                val row = csv.nextRow() ?: break
+                if (isValidTagRow(row, category)) newCount++ else skipped++
             }
         }
+        val oldCount = dao.countCategory(category)
+        require(oldCount == 0 || newCount * 2 >= oldCount) {
+            "标签数据行数异常（新 $newCount / 旧 $oldCount），拒绝覆盖"
+        }
+        require(newCount > 0) { "标签数据为空" }
         db.useWriterConnection { connection ->
             connection.immediateTransaction {
                 dao.deleteAliasesOfCategory(category)
                 dao.deleteCategory(category)
-                tags.chunked(500).forEach { dao.insertTags(it) }
-                aliases.chunked(500).forEach { dao.insertAliases(it) }
+                file.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val csv = CsvReader(reader)
+                    csv.nextRow() // 表头，第一遍已校验
+                    val tags = mutableListOf<TagEntity>()
+                    val aliases = mutableListOf<AliasEntity>()
+                    suspend fun flush() {
+                        if (tags.isNotEmpty()) dao.insertTags(tags.toList())
+                        if (aliases.isNotEmpty()) dao.insertAliases(aliases.toList())
+                        tags.clear()
+                        aliases.clear()
+                    }
+                    while (true) {
+                        val row = csv.nextRow() ?: break
+                        if (!isValidTagRow(row, category)) continue
+                        val tag = row[0]
+                        val zh = row[3]
+                        tags.add(
+                            TagEntity(
+                                tag = tag,
+                                category = category,
+                                zh = zh,
+                                count = row[4].toIntOrNull() ?: 0,
+                                notes = row[5],
+                            ),
+                        )
+                        // 原名、译名、别名全部进索引，中文/英文/昵称都能搜
+                        val names = (listOf(tag, zh) +
+                            row[2].split('|').map { it.trim() }.filter { it.isNotEmpty() })
+                            .distinct()
+                        for (alias in names) {
+                            val norm = normalizeTagKey(alias)
+                            if (norm.isNotEmpty()) aliases.add(AliasEntity(norm, alias, tag))
+                        }
+                        if (tags.size >= 500) flush()
+                    }
+                    flush()
+                }
                 dao.putMeta(MetaEntity("updated_at", System.currentTimeMillis().toString()))
             }
         }
+        if (skipped > 0) {
+            android.util.Log.w("TagData", "$name 跳过 $skipped 行（字段不足/分类不符/空标签）")
+        }
     }
+
+    /** 有效行：字段齐、标签非空、行内分类与文件分类一致（不一致跳过，不串分类）。 */
+    private fun isValidTagRow(row: List<String>, category: Int): Boolean =
+        row.size >= 6 && row[0].isNotBlank() && row[1].toIntOrNull() == category
 
     private suspend fun refreshMeta() {
         entryCount = dao.count()
@@ -413,43 +491,117 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
     }
 }
 
-/** RFC4180 CSV 解析（引号、转义、字段内换行）。 */
-fun parseCsv(text: String): List<List<String>> {
-    val rows = mutableListOf<List<String>>()
-    var row = mutableListOf<String>()
-    val field = StringBuilder()
-    var inQuotes = false
-    var i = 0
-    while (i < text.length) {
-        val c = text[i]
-        when {
-            inQuotes -> when {
-                c == '"' && i + 1 < text.length && text[i + 1] == '"' -> {
-                    field.append('"')
-                    i++
-                }
-                c == '"' -> inQuotes = false
-                else -> field.append(c)
-            }
-            c == '"' -> inQuotes = true
-            c == ',' -> {
-                row.add(field.toString())
-                field.setLength(0)
-            }
-            c == '\n' || c == '\r' -> {
-                if (c == '\r' && i + 1 < text.length && text[i + 1] == '\n') i++
-                row.add(field.toString())
-                field.setLength(0)
-                if (row.any { it.isNotEmpty() }) rows.add(row)
-                row = mutableListOf()
-            }
-            else -> field.append(c)
+/**
+ * RFC4180 流式 CSV 解析：引号仅在字段开头有效，字段内 "" 转义为一个引号，
+ * 引号字段可含逗号/换行；字段中间的引号按普通字符处理（注释里常见）；
+ * 引号未闭合、闭合引号后跟非法字符均报错，不静默吞数据。
+ */
+class CsvReader(private val reader: java.io.Reader) {
+    private var pushback: Int = EMPTY
+
+    private fun read(): Int {
+        if (pushback != EMPTY) {
+            val c = pushback
+            pushback = EMPTY
+            return c
         }
-        i++
+        return reader.read()
     }
-    if (field.isNotEmpty() || row.isNotEmpty()) {
-        row.add(field.toString())
-        if (row.any { it.isNotEmpty() }) rows.add(row)
+
+    private fun unread(c: Int) {
+        pushback = c
     }
+
+    /** 下一行字段；文件结束返回 null。空行跳过。 */
+    fun nextRow(): List<String>? {
+        while (true) {
+            val row = readRow() ?: return null
+            if (row.any { it.isNotEmpty() }) return row
+        }
+    }
+
+    private fun readRow(): List<String>? {
+        val fields = mutableListOf<String>()
+        val field = StringBuilder()
+        var atFieldStart = true
+        var inQuotes = false
+        var afterQuote = false
+        var sawAny = false
+        while (true) {
+            val c = read()
+            if (c < 0) {
+                require(!inQuotes) { "CSV 引号未闭合" }
+                if (!sawAny && fields.isEmpty() && field.isEmpty()) return null
+                fields.add(field.toString())
+                return fields
+            }
+            sawAny = true
+            val ch = c.toChar()
+            when {
+                inQuotes -> when (ch) {
+                    '"' -> {
+                        val next = read()
+                        if (next == '"'.code) {
+                            field.append('"')
+                        } else {
+                            inQuotes = false
+                            afterQuote = true
+                            if (next >= 0) unread(next)
+                        }
+                    }
+                    else -> field.append(ch)
+                }
+                afterQuote -> when (ch) {
+                    ',' -> {
+                        fields.add(field.toString())
+                        field.setLength(0)
+                        atFieldStart = true
+                        afterQuote = false
+                    }
+                    '\n', '\r' -> {
+                        if (ch == '\r') {
+                            val next = read()
+                            if (next >= 0 && next != '\n'.code) unread(next)
+                        }
+                        fields.add(field.toString())
+                        return fields
+                    }
+                    else -> throw IllegalStateException("CSV 闭合引号后非法字符：$ch")
+                }
+                atFieldStart && ch == '"' -> {
+                    inQuotes = true
+                    atFieldStart = false
+                }
+                ch == ',' -> {
+                    fields.add(field.toString())
+                    field.setLength(0)
+                    atFieldStart = true
+                }
+                ch == '\n' || ch == '\r' -> {
+                    if (ch == '\r') {
+                        val next = read()
+                        if (next >= 0 && next != '\n'.code) unread(next)
+                    }
+                    fields.add(field.toString())
+                    return fields
+                }
+                else -> {
+                    field.append(ch)
+                    atFieldStart = false
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val EMPTY = -2
+    }
+}
+
+/** 全量解析（测试/小数据用）；大文件走 CsvReader 流式。 */
+fun parseCsv(text: String): List<List<String>> {
+    val csv = CsvReader(text.reader())
+    val rows = mutableListOf<List<String>>()
+    while (true) rows.add(csv.nextRow() ?: break)
     return rows
 }
