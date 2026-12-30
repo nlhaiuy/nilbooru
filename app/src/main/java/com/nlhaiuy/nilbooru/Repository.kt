@@ -721,7 +721,7 @@ class DataRepository(
             // 结构损坏行跳过不显示（清理时删行），不造假帖
             pagingData.map { entity -> entity.toPost() }
                 .filter { it != null }
-                .map { it!! }
+                .map { post: Post? -> post!! }
         }
     }
 
