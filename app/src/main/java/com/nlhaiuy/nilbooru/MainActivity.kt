@@ -522,6 +522,28 @@ private fun AppRoot(activity: MainActivity) {
         }
         },
         overlayContent = {
+        // 首页顶栏在覆盖层：标题纯文字（iOS 26），分段/返回钮真玻璃折射；
+        // 采样层内同款控件会退假灰。查看器/设置/搜索页打开时隐藏。
+        AnimatedVisibility(
+            visible = !viewerOpen && !settingsOpen && !searchPanelOpen,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            HomeTopChrome(
+                isSearch = feed.query.isSearch,
+                searchTitle = feed.query.title,
+                tab = tab,
+                onTabChange = { newTab ->
+                    if (newTab != tab) {
+                        tab = newTab
+                        feed.load(queryForTab(newTab, loginName))
+                        pendingGridScroll = 0
+                    }
+                },
+                onExitSearch = { exitSearch() },
+            )
+        }
         // Glasmio 一体底栏：图库/收藏/设置 + 尾部搜索项（分离融合）
         val navCompact = remember { mutableFloatStateOf(0f) }
         AnimatedVisibility(
