@@ -61,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,6 +100,8 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
+import io.github.neoruaa.glasmio.ui.GlasmioMenu
+import io.github.neoruaa.glasmio.ui.GlasmioMenuItem
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import io.github.neoruaa.glasmio.ui.GlasmioTextField
 import io.github.neoruaa.glasmio.preference.GlasmioPreferenceGroupTitle
@@ -1210,28 +1213,54 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             for (tag in blacklistTags.sorted()) {
-                                Row(
-                                    Modifier.clip(RoundedCornerShape(50))
-                                        .background(colors.destructive.copy(alpha = 0.12f))
-                                        .clickable { onBlacklistChange(blacklistTags - tag) }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        blacklistInfos[tag]?.zh?.takeIf { it.isNotBlank() && it != tag } ?: tag,
-                                        color = colors.destructive,
-                                        fontSize = 13.sp,
+                                key(tag) {
+                                    BlacklistChip(
+                                        label = blacklistInfos[tag]?.zh
+                                            ?.takeIf { it.isNotBlank() && it != tag } ?: tag,
+                                        onDelete = { onBlacklistChange(blacklistTags - tag) },
                                     )
-                                    Spacer(Modifier.size(4.dp))
-                                    Text("×", color = colors.destructive, fontSize = 13.sp)
                                 }
                             }
                         }
                     }
-                    Footer("含黑名单标签的帖子不在列表显示，点标签可移除。登录后与账号同步。")
+                    Footer("含黑名单标签的帖子不在列表显示，长按标签可移除。登录后与账号同步。")
                 }
             }
         }
+    }
+}
+
+/**
+ * 黑名单标签 chip：点按不删除，长按弹 GlasmioMenu 上下文菜单，菜单「删除」才删。
+ * GlasmioMenu 锚点自带按住打开手势（库内 glasmioMenuGesture），锚点不挂点按即点按无动作；
+ * chip 不带 ×，× 暗示点按删除，与长按菜单语义冲突。
+ */
+@Composable
+private fun BlacklistChip(label: String, onDelete: () -> Unit) {
+    val colors = GlasmioTheme.colors
+    var menuExpanded by remember { mutableStateOf(false) }
+    GlasmioMenu(
+        expanded = menuExpanded,
+        onExpandedChange = { menuExpanded = it },
+        itemCount = 1,
+        anchor = {
+            Row(
+                Modifier.clip(RoundedCornerShape(50))
+                    .background(colors.destructive.copy(alpha = 0.12f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(label, color = colors.destructive, fontSize = 13.sp)
+            }
+        },
+    ) { backdrop, close ->
+        GlasmioMenuItem(
+            title = "删除",
+            onClick = { close(); onDelete() },
+            destructive = true,
+            systemName = "trash",
+            backdrop = backdrop,
+        )
     }
 }
 
