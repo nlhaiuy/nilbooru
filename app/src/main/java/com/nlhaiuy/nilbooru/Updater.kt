@@ -150,7 +150,20 @@ class UpdateController(
             }
             status = "发现新版 ${release.tag}，正在下载…"
             if (!manual) downloadProgress = if (release.apkSize > 0) 0f else -1f
-            val apk = withContext(Dispatchers.IO) { download(release, showProgress = !manual) }
+            DownloadNotify.requestPermission(activity)
+            val apk = try {
+                withContext(Dispatchers.IO) { download(release, showProgress = !manual) }
+            } catch (e: Exception) {
+                DownloadNotify.failed(
+                    activity, DownloadNotify.UPDATE_ID,
+                    "下载更新 ${release.tag}", "下载失败：${e.message ?: e.javaClass.simpleName}",
+                )
+                throw e
+            }
+            DownloadNotify.done(
+                activity, DownloadNotify.UPDATE_ID,
+                "下载更新 ${release.tag}", "已下载 ${formatBytes(apk.length())}，即将安装",
+            )
             downloaded = apk
             if (!manual) downloadProgress = 1f
             // 自动更新只在不在查看器时执行，避免打断看图；在查看器就等退出查看器
@@ -264,27 +277,39 @@ class UpdateController(
                 val buffer = ByteArray(64 * 1024)
                 var done = 0L
                 var lastPct = -1
-                var lastMb = -1L
+                var lastNotify = 0L
+                DownloadNotify.progress(
+                    activity, DownloadNotify.UPDATE_ID,
+                    "下载更新 ${release.tag}", 0, release.apkSize,
+                )
                 while (true) {
                     val read = input.read(buffer)
                     if (read < 0) break
                     output.write(buffer, 0, read)
                     done += read
+                    if (done - lastNotify >= 512 * 1024) {
+                        lastNotify = done
+                        DownloadNotify.progress(
+                            activity, DownloadNotify.UPDATE_ID,
+                            "下载更新 ${release.tag}", done, release.apkSize,
+                        )
+                    }
                     if (release.apkSize > 0) {
                         val pct = (done * 100 / release.apkSize).toInt()
                         if (pct != lastPct) {
                             lastPct = pct
                             withContext(Dispatchers.Main) {
-                                status = "正在下载 ${release.tag}… $pct%"
+                                status = "正在下载 ${release.tag}… $pct%" +
+                                    "（${formatBytes(done)} / ${formatBytes(release.apkSize)}）"
                                 if (showProgress) downloadProgress = pct / 100f
                             }
                         }
                     } else if (showProgress) {
-                        val mb = done / (1024 * 1024)
-                        if (mb != lastMb) {
-                            lastMb = mb
+                        val tenthMb = done / (1024 * 1024 / 10)
+                        if (tenthMb != lastPct.toLong()) {
+                            lastPct = tenthMb.toInt()
                             withContext(Dispatchers.Main) {
-                                status = "正在下载 ${release.tag}… ${done / 1024 / 1024.0} MB"
+                                status = "正在下载 ${release.tag}… ${formatBytes(done)}"
                             }
                         }
                     }

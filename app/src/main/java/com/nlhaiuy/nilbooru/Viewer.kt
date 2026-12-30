@@ -605,6 +605,8 @@ fun ViewerScreen(
                         label = "下载",
                         onClick = {
                             if (post != null) {
+                                (context as? android.app.Activity)
+                                    ?.let { DownloadNotify.requestPermission(it) }
                                 scope.launch {
                                     try {
                                         val message = withContext(Dispatchers.IO) {
@@ -1333,7 +1335,8 @@ fun formatBytes(bytes: Long): String = when {
     bytes <= 0 -> "未知"
     bytes < 1024 -> "$bytes B"
     bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
-    else -> "%.2f MB".format(bytes / (1024.0 * 1024.0))
+    bytes < 1024L * 1024 * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    else -> "%.1f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
 }
 
 fun formatCreatedAt(raw: String): String {
@@ -1425,8 +1428,27 @@ fun downloadOriginal(context: Context, post: Post): String {
             }
             val out = resolver.openOutputStream(uri)
                 ?: throw DanbooruException("无法打开相册文件写入")
+            val total = conn.contentLengthLong.takeIf { it > 0 } ?: post.fileSize
+            val notifyId = DownloadNotify.originalId(post.id)
+            DownloadNotify.progress(context, notifyId, "下载原图 #${post.id}", 0, total)
             conn.inputStream.use { input ->
-                out.use { output -> input.copyTo(output) }
+                out.use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var doneBytes = 0L
+                    var lastNotify = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        doneBytes += read
+                        if (doneBytes - lastNotify >= 512 * 1024) {
+                            lastNotify = doneBytes
+                            DownloadNotify.progress(
+                                context, notifyId, "下载原图 #${post.id}", doneBytes, total,
+                            )
+                        }
+                    }
+                }
             }
         } finally {
             conn.disconnect()
@@ -1438,8 +1460,16 @@ fun downloadOriginal(context: Context, post: Post): String {
         }
     } catch (e: Exception) {
         runCatching { resolver.delete(uri, null, null) }
+        DownloadNotify.failed(
+            context, DownloadNotify.originalId(post.id),
+            "下载原图 #${post.id}", "下载失败：${e.message ?: e.javaClass.simpleName}",
+        )
         throw e
     }
+    DownloadNotify.done(
+        context, DownloadNotify.originalId(post.id),
+        "下载原图 #${post.id}", "已保存到 $relativePath/$fileName",
+    )
     return "已保存到 $relativePath/$fileName"
 }
 
