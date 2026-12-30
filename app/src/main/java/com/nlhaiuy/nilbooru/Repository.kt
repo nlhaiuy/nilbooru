@@ -9,6 +9,7 @@ import androidx.paging.PagingData
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
 import androidx.paging.RemoteMediator
+import androidx.paging.filter
 import androidx.paging.map
 import androidx.room3.Dao
 import androidx.room3.DaoReturnTypeConverters
@@ -34,8 +35,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * 离线优先数据层（官方整套：Room + Paging 3 + RemoteMediator，
@@ -58,9 +57,12 @@ import org.json.JSONObject
 // ---- Room 实体（批2 的分组/保存搜索/黑名单表一并建好，避免二次迁移） ----
 
 /**
- * 帖子分页表：一行一帖，cacheKey = 账号 + 查询串隔离，
- * position 是该条件下的顺序；(cacheKey, postId) 唯一去重
- * （热门排序翻页时同一帖可能重复出现）。
+ * 帖子分页表：一行一帖、字段结构化成列（不再整帖 JSON blob
+ * 手写编解码），cacheKey = 账号 + 查询串隔离，position 是该
+ * 条件下的顺序；(cacheKey, postId) 唯一去重（热门排序翻页时
+ * 同一帖可能重复出现）。标签五列空格拼接（Danbooru 标签本身
+ * 无空格）；图片 variant 只存用到的五档 URL 列（variant 宽高
+ * 全应用未用，不存，声明如此）；poolIds 逗号拼接。
  */
 @Entity(
     tableName = "feed_posts",
@@ -74,7 +76,33 @@ data class FeedPostEntity(
     val cacheKey: String,
     val position: Int,
     val postId: Long,
-    val postJson: String,
+    val rating: String,
+    val score: Int,
+    val favCount: Int,
+    val width: Int,
+    val height: Int,
+    val fileExt: String,
+    val fileSize: Long,
+    val previewUrl: String?,
+    val largeUrl: String?,
+    val fileUrl: String?,
+    val source: String?,
+    val createdAt: String,
+    val parentId: Long?,
+    val hasChildren: Boolean,
+    val isDeleted: Boolean,
+    val isBanned: Boolean,
+    val artistTags: String,
+    val copyrightTags: String,
+    val characterTags: String,
+    val generalTags: String,
+    val metaTags: String,
+    val sampleUrl: String?,
+    val url720: String?,
+    val url360: String?,
+    val url180: String?,
+    val originalVariantUrl: String?,
+    val poolIds: String,
     /** 空格包围的全部标签串，黑名单查询层过滤用 instr 精确匹配。 */
     val allTags: String,
 )
@@ -195,6 +223,32 @@ interface DataDao {
     @Query("DELETE FROM fav_groups WHERE owner != :owner")
     suspend fun deleteGroupsOfOtherAccounts(owner: String)
 
+    // feed 缓存清理：过期 key 的帖子与远程键、超容量时最旧 key
+    @Query(
+        "DELETE FROM feed_posts WHERE cacheKey IN " +
+            "(SELECT cacheKey FROM feed_remote_keys WHERE fetchedAt < :cutoff)",
+    )
+    suspend fun deleteStaleFeedPosts(cutoff: Long)
+
+    @Query("DELETE FROM feed_remote_keys WHERE fetchedAt < :cutoff")
+    suspend fun deleteStaleFeedRemoteKeys(cutoff: Long)
+
+    @Query(
+        "DELETE FROM feed_posts WHERE cacheKey IN " +
+            "(SELECT cacheKey FROM feed_remote_keys ORDER BY fetchedAt DESC LIMIT -1 OFFSET :keep)",
+    )
+    suspend fun deleteOverflowFeedPosts(keep: Int)
+
+    @Query(
+        "DELETE FROM feed_remote_keys WHERE cacheKey IN " +
+            "(SELECT cacheKey FROM feed_remote_keys ORDER BY fetchedAt DESC LIMIT -1 OFFSET :keep)",
+    )
+    suspend fun deleteOverflowFeedRemoteKeys(keep: Int)
+
+    // 结构损坏行清理（id/尺寸非法），与读侧跳过同一判定
+    @Query("DELETE FROM feed_posts WHERE postId <= 0 OR width <= 0 OR height <= 0")
+    suspend fun deleteInvalidFeedPosts()
+
     // 保存的搜索
     @Query("SELECT * FROM saved_searches ORDER BY sortIndex")
     fun observeSavedSearches(): Flow<List<SavedSearchEntity>>
@@ -249,128 +303,92 @@ interface DataDao {
         BlacklistEntity::class,
         DataMetaEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class DataDatabase : RoomDatabase() {
     abstract fun dataDao(): DataDao
 }
 
-// ---- Post 序列化（Room 存 JSON 串，字段与 Post 一一对应） ----
+// ---- Post <-> 结构化实体 ----
 
-fun encodePosts(posts: List<Post>): String {
-    val array = JSONArray()
-    for (post in posts) {
-        val variants = JSONArray()
-        for (variant in post.variants) {
-            variants.put(
-                JSONObject()
-                    .put("type", variant.type)
-                    .put("url", variant.url)
-                    .put("width", variant.width)
-                    .put("height", variant.height),
-            )
-        }
-        array.put(
-            JSONObject()
-                .put("id", post.id)
-                .put("rating", post.rating)
-                .put("score", post.score)
-                .put("favCount", post.favCount)
-                .put("width", post.width)
-                .put("height", post.height)
-                .put("fileExt", post.fileExt)
-                .put("fileSize", post.fileSize)
-                .put("previewUrl", post.previewUrl ?: JSONObject.NULL)
-                .put("largeUrl", post.largeUrl ?: JSONObject.NULL)
-                .put("fileUrl", post.fileUrl ?: JSONObject.NULL)
-                .put("source", post.source ?: JSONObject.NULL)
-                .put("createdAt", post.createdAt)
-                .put("parentId", post.parentId ?: JSONObject.NULL)
-                .put("hasChildren", post.hasChildren)
-                .put("isDeleted", post.isDeleted)
-                .put("isBanned", post.isBanned)
-                .put("artistTags", post.artistTags.joinToString(" "))
-                .put("copyrightTags", post.copyrightTags.joinToString(" "))
-                .put("characterTags", post.characterTags.joinToString(" "))
-                .put("generalTags", post.generalTags.joinToString(" "))
-                .put("metaTags", post.metaTags.joinToString(" "))
-                .put("variants", variants)
-                .put("poolIds", post.poolIds.joinToString(",")),
-        )
-    }
-    return array.toString()
-}
-
-private fun JSONObject.optStringOrNullValue(key: String): String? =
-    (opt(key) as? String)?.takeIf { it.isNotBlank() }
-
-fun decodePosts(json: String): List<Post> {
-    val array = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
-    return (0 until array.length()).mapNotNull { i ->
-        val item = array.optJSONObject(i) ?: return@mapNotNull null
-        val variantArray = item.optJSONArray("variants")
-        val variants = if (variantArray == null) {
-            emptyList()
-        } else {
-            (0 until variantArray.length()).mapNotNull { j ->
-                val v = variantArray.optJSONObject(j) ?: return@mapNotNull null
-                Variant(
-                    type = v.optString("type"),
-                    url = v.optString("url"),
-                    width = v.optInt("width"),
-                    height = v.optInt("height"),
-                )
-            }
-        }
-        fun tags(key: String): List<String> =
-            item.optString(key).split(' ').filter { it.isNotBlank() }
-        Post(
-            id = item.optLong("id"),
-            rating = item.optString("rating"),
-            score = item.optInt("score"),
-            favCount = item.optInt("favCount"),
-            width = item.optInt("width"),
-            height = item.optInt("height"),
-            fileExt = item.optString("fileExt"),
-            fileSize = item.optLong("fileSize"),
-            previewUrl = item.optStringOrNullValue("previewUrl"),
-            largeUrl = item.optStringOrNullValue("largeUrl"),
-            fileUrl = item.optStringOrNullValue("fileUrl"),
-            source = item.optStringOrNullValue("source"),
-            createdAt = item.optString("createdAt"),
-            parentId = if (item.has("parentId") && !item.isNull("parentId")) {
-                item.optLong("parentId")
-            } else {
-                null
-            },
-            hasChildren = item.optBoolean("hasChildren"),
-            isDeleted = item.optBoolean("isDeleted"),
-            isBanned = item.optBoolean("isBanned"),
-            artistTags = tags("artistTags"),
-            copyrightTags = tags("copyrightTags"),
-            characterTags = tags("characterTags"),
-            generalTags = tags("generalTags"),
-            metaTags = tags("metaTags"),
-            variants = variants,
-            poolIds = item.optString("poolIds").split(',')
-                .mapNotNull { it.toLongOrNull() },
-        )
-    }
-}
-
-fun encodePost(post: Post): String = encodePosts(listOf(post))
-
-fun decodePost(json: String): Post? = decodePosts(json).firstOrNull()
-
-private fun Post.toEntity(cacheKey: String, position: Int) = FeedPostEntity(
+internal fun Post.toFeedEntity(cacheKey: String, position: Int) = FeedPostEntity(
     cacheKey = cacheKey,
     position = position,
     postId = id,
-    postJson = encodePost(this),
+    rating = rating,
+    score = score,
+    favCount = favCount,
+    width = width,
+    height = height,
+    fileExt = fileExt,
+    fileSize = fileSize,
+    previewUrl = previewUrl,
+    largeUrl = largeUrl,
+    fileUrl = fileUrl,
+    source = source,
+    createdAt = createdAt,
+    parentId = parentId,
+    hasChildren = hasChildren,
+    isDeleted = isDeleted,
+    isBanned = isBanned,
+    artistTags = artistTags.joinToString(" "),
+    copyrightTags = copyrightTags.joinToString(" "),
+    characterTags = characterTags.joinToString(" "),
+    generalTags = generalTags.joinToString(" "),
+    metaTags = metaTags.joinToString(" "),
+    sampleUrl = variantUrl("sample"),
+    url720 = variantUrl("720x720"),
+    url360 = variantUrl("360x360"),
+    url180 = variantUrl("180x180"),
+    originalVariantUrl = variantUrl("original"),
+    poolIds = poolIds.joinToString(","),
     allTags = " " + (artistTags + copyrightTags + characterTags + generalTags + metaTags)
         .joinToString(" ") + " ",
 )
+
+/**
+ * 实体 -> Post。结构损坏行（id/尺寸非法）返回 null，读侧跳过、
+ * 清理时删行，绝不造假帖占位显示。
+ */
+internal fun FeedPostEntity.toPost(): Post? {
+    if (postId <= 0 || width <= 0 || height <= 0) return null
+    fun tags(raw: String): List<String> = raw.split(' ').filter { it.isNotBlank() }
+    fun variant(type: String, url: String?): Variant? =
+        url?.takeIf { it.isNotBlank() }?.let { Variant(type, it, 0, 0) }
+    return Post(
+        id = postId,
+        rating = rating,
+        score = score,
+        favCount = favCount,
+        width = width,
+        height = height,
+        fileExt = fileExt,
+        fileSize = fileSize,
+        previewUrl = previewUrl,
+        largeUrl = largeUrl,
+        fileUrl = fileUrl,
+        source = source,
+        createdAt = createdAt,
+        parentId = parentId,
+        hasChildren = hasChildren,
+        isDeleted = isDeleted,
+        isBanned = isBanned,
+        artistTags = tags(artistTags),
+        copyrightTags = tags(copyrightTags),
+        characterTags = tags(characterTags),
+        generalTags = tags(generalTags),
+        metaTags = tags(metaTags),
+        variants = listOfNotNull(
+            variant("sample", sampleUrl),
+            variant("720x720", url720),
+            variant("360x360", url360),
+            variant("180x180", url180),
+            variant("original", originalVariantUrl),
+        ),
+        poolIds = poolIds.split(',').mapNotNull { it.toLongOrNull() },
+    )
+}
 
 // ---- Feed Paging（Room + RemoteMediator）----
 
@@ -381,6 +399,10 @@ data class FeedKey(val authName: String, val tagsQuery: String) {
 
 const val FEED_TTL_MS = 10 * 60 * 1000L
 const val FEED_PAGE_SIZE = 40
+/** feed 缓存最长保留 7 天（自上次 REFRESH 起），超期整条清理。 */
+const val FEED_CACHE_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+/** feed 缓存最多保留 30 条条件（图库/搜索/分组），超限删最旧。 */
+const val FEED_CACHE_MAX_KEYS = 30
 
 /**
  * 给一页新帖分配 position：先剔除已入库与页内重复的帖子，只给真正
@@ -478,7 +500,7 @@ class FeedRemoteMediator(
                     dao.insertFeedPosts(
                         posts.mapNotNull { post ->
                             positionById[post.id]?.let { position ->
-                                post.toEntity(key.cacheKey, position)
+                                post.toFeedEntity(key.cacheKey, position)
                             }
                         },
                     )
@@ -550,6 +572,47 @@ private val MIGRATION_2_3 = Migration(2, 3) { connection ->
     }
 }
 
+/** v3→v4：feed_posts 整帖 JSON blob 换结构化列。feed 是缓存，旧缓存清掉重拉（声明），分组/保存搜索/黑名单表不动。 */
+private val MIGRATION_3_4 = Migration(3, 4) { connection ->
+    fun exec(sql: String) {
+        val statement = connection.prepare(sql)
+        try {
+            statement.step()
+        } finally {
+            statement.close()
+        }
+    }
+    exec("DROP TABLE IF EXISTS feed_posts")
+    exec("DROP TABLE IF EXISTS feed_remote_keys")
+    exec(
+        "CREATE TABLE IF NOT EXISTS feed_posts (" +
+            "cacheKey TEXT NOT NULL, position INTEGER NOT NULL, " +
+            "postId INTEGER NOT NULL, rating TEXT NOT NULL, score INTEGER NOT NULL, " +
+            "favCount INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, " +
+            "fileExt TEXT NOT NULL, fileSize INTEGER NOT NULL, previewUrl TEXT, " +
+            "largeUrl TEXT, fileUrl TEXT, source TEXT, createdAt TEXT NOT NULL, " +
+            "parentId INTEGER, hasChildren INTEGER NOT NULL, isDeleted INTEGER NOT NULL, " +
+            "isBanned INTEGER NOT NULL, artistTags TEXT NOT NULL, copyrightTags TEXT NOT NULL, " +
+            "characterTags TEXT NOT NULL, generalTags TEXT NOT NULL, metaTags TEXT NOT NULL, " +
+            "sampleUrl TEXT, url720 TEXT, url360 TEXT, url180 TEXT, originalVariantUrl TEXT, " +
+            "poolIds TEXT NOT NULL, allTags TEXT NOT NULL, " +
+            "PRIMARY KEY(cacheKey, position))",
+    )
+    exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS index_feed_posts_cacheKey_postId " +
+            "ON feed_posts (cacheKey, postId)",
+    )
+    exec(
+        "CREATE INDEX IF NOT EXISTS index_feed_posts_cacheKey " +
+            "ON feed_posts (cacheKey)",
+    )
+    exec(
+        "CREATE TABLE IF NOT EXISTS feed_remote_keys (" +
+            "cacheKey TEXT NOT NULL, nextPage INTEGER, fetchedAt INTEGER NOT NULL, " +
+            "PRIMARY KEY(cacheKey))",
+    )
+}
+
 class DataRepository(
     context: Context,
     private val scope: CoroutineScope,
@@ -561,7 +624,7 @@ class DataRepository(
         "nilbooru-data.db",
     )
         .setDriver(AndroidSQLiteDriver())
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
         .build()
     val dao: DataDao = db.dataDao()
 
@@ -631,37 +694,61 @@ class DataRepository(
      * 不存在手写守卫丢数据。
      */
     @OptIn(ExperimentalPagingApi::class)
-    fun feedFlow(key: FeedKey): Flow<PagingData<Post>> = Pager(
-        config = PagingConfig(
-            pageSize = FEED_PAGE_SIZE,
-            initialLoadSize = FEED_PAGE_SIZE,
-            prefetchDistance = 12,
-            enablePlaceholders = false,
-        ),
-        remoteMediator = FeedRemoteMediator(key, db, api, credentials),
-        pagingSourceFactory = { dao.feedPagingSource(key.cacheKey) },
-    ).flow.map { pagingData ->
-        pagingData.map { entity ->
-            // PagingData.map 不接受可空结果；解码失败（极少）用占位帖显示无预览
-            decodePost(entity.postJson) ?: Post(
-                id = entity.postId, rating = "", score = 0, favCount = 0,
-                width = 1, height = 1, fileExt = "", fileSize = 0,
-                previewUrl = null, largeUrl = null, fileUrl = null, source = null,
-                createdAt = "", parentId = null, hasChildren = false,
-                isDeleted = false, isBanned = false, artistTags = emptyList(),
-                copyrightTags = emptyList(), characterTags = emptyList(),
-                generalTags = emptyList(), metaTags = emptyList(),
-                variants = emptyList(),
-            )
+    fun feedFlow(key: FeedKey): Flow<PagingData<Post>> {
+        pruneFeedCache()
+        return Pager(
+            config = PagingConfig(
+                // pageSize = Danbooru 单页条数，RemoteMediator 一页
+                // 网络请求正好填一页（官方：pageSize 是单次加载量）
+                pageSize = FEED_PAGE_SIZE,
+                // initialLoadSize 官方默认 3*pageSize；这里首屏只从
+                // Room 读、网络 REFRESH 只拉一页，读 3 页缓存无收益
+                // 只多解码，故与 pageSize 等量（声明偏离默认及原因）
+                initialLoadSize = FEED_PAGE_SIZE,
+                // prefetchDistance 官方默认 = pageSize；网格 2 列，
+                // 距尾 20 条（约 10 行）开始 APPEND，网络一页 40 条
+                // 到达前不触底，又不像 40 那样过早请求（自估，声明）
+                prefetchDistance = FEED_PAGE_SIZE / 2,
+                // maxSize 限内存中保留页数（官方推荐设上限防无限
+                // 增长）：10 页 = 400 帖，超出页从内存丢弃、回滚时
+                // 从 Room 重读；须 >= pageSize + 2*prefetchDistance
+                maxSize = FEED_PAGE_SIZE * 10,
+                enablePlaceholders = false,
+            ),
+            remoteMediator = FeedRemoteMediator(key, db, api, credentials),
+            pagingSourceFactory = { dao.feedPagingSource(key.cacheKey) },
+        ).flow.map { pagingData ->
+            // 结构损坏行跳过不显示（清理时删行），不造假帖
+            pagingData.map { entity -> entity.toPost() }
+                .filter { it != null }
+                .map { it!! }
         }
     }
 
     /**
-     * 本地写操作后让某 feed 缓存失效（收藏切换/分组操作）：
-     * 只删远程键不动帖子——当前显示的列表不被抽走（查看器翻页中
-     * 收藏切换不跳位），下次切到该 feed 建新流时 initialize
-     * 无远程键首拉 REFRESH 整表替换。不阻塞调用方。
+     * feed 缓存清理策略：远程键 fetchedAt 超 7 天的 feed 整条删；
+     * feed key 总数超 30 时按 fetchedAt 删最旧（LRU）；结构损坏
+     * 行删。建 feed 流时后台跑，不阻塞界面。当前正在看的 feed
+     * fetchedAt 最新，不会被清。invalidateFeed 只删远程键的帖子
+     * 无远程键、不参与过期判定，靠账号清理/容量上限回收（声明）。
      */
+    private fun pruneFeedCache() {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val cutoff = System.currentTimeMillis() - FEED_CACHE_MAX_AGE_MS
+                db.useWriterConnection { connection ->
+                    connection.immediateTransaction {
+                        dao.deleteInvalidFeedPosts()
+                        dao.deleteStaleFeedPosts(cutoff)
+                        dao.deleteStaleFeedRemoteKeys(cutoff)
+                        dao.deleteOverflowFeedPosts(FEED_CACHE_MAX_KEYS)
+                        dao.deleteOverflowFeedRemoteKeys(FEED_CACHE_MAX_KEYS)
+                    }
+                }
+            }
+        }
+    }
+
     /**
      * 账号隔离清理：退出/换账号时删其它账号的私有缓存——登录态
      * feed（收藏/分组等结果）与收藏分组表；保留 keepAuth 自己的

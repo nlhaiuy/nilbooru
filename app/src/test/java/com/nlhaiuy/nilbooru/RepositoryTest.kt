@@ -7,7 +7,7 @@ import org.junit.Test
 class RepositoryTest {
 
     @Test
-    fun postCodecRoundTrip() {
+    fun feedEntityRoundTrip() {
         val post = Post(
             id = 123L,
             rating = "g",
@@ -34,8 +34,10 @@ class RepositoryTest {
             variants = listOf(Variant("sample", "https://example.com/s.jpg", 850, 1275)),
             poolIds = listOf(7L, 8L),
         )
-        assertEquals(listOf(post), decodePosts(encodePosts(listOf(post))))
-        assertEquals(emptyList<Post>(), decodePosts("not json"))
+        // 结构化实体往返：variant 只保留五档 URL（宽高不存，声明），
+        // 其余字段一一对应
+        val restored = post.toFeedEntity("key", 0).toPost()!!
+        assertEquals(post.copy(variants = listOf(Variant("sample", "https://example.com/s.jpg", 0, 0))), restored)
     }
 
     @Test
@@ -74,7 +76,8 @@ class RepositoryTest {
     }
 
     @Test
-    fun singlePostCodecRoundTrip() {
+    fun invalidFeedEntityIsSkippedNotFaked() {
+        // 结构损坏行返回 null 被跳过，不造假帖占位
         val post = Post(
             id = 9L, rating = "s", score = 1, favCount = 2, width = 10, height = 20,
             fileExt = "png", fileSize = 3L, previewUrl = null, largeUrl = null,
@@ -84,8 +87,10 @@ class RepositoryTest {
             characterTags = emptyList(), generalTags = listOf("solo"),
             metaTags = emptyList(), variants = emptyList(),
         )
-        assertEquals(post, decodePost(encodePost(post)))
-        assertEquals(null, decodePost("not json"))
+        assertEquals(post, post.toFeedEntity("key", 0).toPost())
+        assertEquals(null, post.copy(id = 0).toFeedEntity("key", 0).toPost())
+        assertEquals(null, post.copy(width = 0).toFeedEntity("key", 0).toPost())
+        assertEquals(null, post.copy(height = -1).toFeedEntity("key", 0).toPost())
     }
 
     @Test
