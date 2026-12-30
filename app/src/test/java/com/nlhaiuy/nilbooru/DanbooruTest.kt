@@ -166,18 +166,78 @@ class DanbooruTest {
 
     @Test
     fun searchQueryBuilding() {
-        assertEquals("", buildSearchTags(emptyList(), RatingFilter.ALL))
-        assertEquals("hatsune_miku", buildSearchTags(listOf("hatsune_miku"), RatingFilter.ALL))
+        assertEquals("", buildSearchTags(emptyList(), FeedFilter()))
+        assertEquals("hatsune_miku", buildSearchTags(listOf("hatsune_miku"), FeedFilter()))
         assertEquals(
             "hatsune_miku 1girl rating:s",
-            buildSearchTags(listOf("hatsune_miku", "1girl"), RatingFilter.S),
+            buildSearchTags(
+                listOf("hatsune_miku", "1girl"),
+                FeedFilter(rating = RatingFilter.S),
+            ),
         )
-        assertEquals("rating:e", buildSearchTags(emptyList(), RatingFilter.E))
+        assertEquals(
+            "rating:e",
+            buildSearchTags(emptyList(), FeedFilter(rating = RatingFilter.E)),
+        )
         assertEquals("order:rank", hotQuery().tagsQuery)
         assertEquals("", latestQuery().tagsQuery)
         assertEquals("fav:some_user", favQuery("some_user").tagsQuery)
-        assertTrue(searchQuery(listOf("a"), RatingFilter.G).isSearch)
+        assertTrue(searchQuery(listOf("a"), FeedFilter(rating = RatingFilter.G)).isSearch)
         assertFalse(hotQuery().isSearch)
+    }
+
+    @Test
+    fun feedFilterMetatags() {
+        val filter = FeedFilter(
+            rating = RatingFilter.G,
+            sort = SortFilter.SCORE,
+            type = TypeFilter.VIDEO,
+            minScore = 50,
+            minFav = 100,
+            date = DateFilter.WEEK,
+            resolution = ResolutionFilter.P1080,
+        )
+        assertEquals(7, filter.activeCount)
+        assertEquals(
+            listOf(
+                "rating:g", "order:score", "filetype:mp4,webm",
+                "score:>=50", "favcount:>=100",
+                "date:2026-12-24..2026-12-30",
+                "width:>=1920", "height:>=1080",
+            ),
+            filter.metatags(java.time.LocalDate.of(2026, 12, 30)),
+        )
+        // 热门 order:rank 与筛选排序冲突时以筛选为准，只拼一个 order:
+        assertEquals(
+            "order:favcount",
+            hotQuery(FeedFilter(sort = SortFilter.FAVCOUNT)).tagsQuery,
+        )
+        assertEquals(
+            "order:rank rating:g",
+            hotQuery(FeedFilter(rating = RatingFilter.G)).tagsQuery,
+        )
+        // 手写 metatag 与筛选冲突时剔除手写的
+        assertEquals(
+            "1girl rating:g order:score",
+            buildSearchTags(
+                listOf("1girl", "rating:e", "order:rank"),
+                FeedFilter(rating = RatingFilter.G, sort = SortFilter.SCORE),
+            ),
+        )
+        // 图片类型排除视频/GIF/ugoira
+        assertEquals(
+            "-filetype:mp4 -filetype:webm -filetype:gif -filetype:zip",
+            buildSearchTags(emptyList(), FeedFilter(type = TypeFilter.IMAGE)),
+        )
+        // 持久化往返与坏数据回默认
+        assertEquals(filter, FeedFilter.decode(filter.encode()))
+        assertEquals(FeedFilter(), FeedFilter.decode("garbage"))
+        assertEquals(FeedFilter(), FeedFilter.decode(null))
+        // 搜索标题不带筛选 metatag
+        assertEquals(
+            "1girl",
+            searchQuery(listOf("1girl"), FeedFilter(rating = RatingFilter.G)).title,
+        )
     }
 
     @Test

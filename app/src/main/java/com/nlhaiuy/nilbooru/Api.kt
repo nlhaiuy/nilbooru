@@ -1,6 +1,7 @@
 package com.nlhaiuy.nilbooru
 
 import java.io.IOException
+import java.time.LocalDate
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -216,18 +217,138 @@ fun tagCategoryName(category: Int): String = when (category) {
 
 enum class RatingFilter(val label: String, val tag: String?) {
     ALL("全部", null),
-    G("g", "rating:g"),
-    S("s", "rating:s"),
-    Q("q", "rating:q"),
-    E("e", "rating:e"),
+    G("General", "rating:g"),
+    S("Sensitive", "rating:s"),
+    Q("Questionable", "rating:q"),
+    E("Explicit", "rating:e"),
+}
+
+enum class SortFilter(val label: String, val tag: String?) {
+    LATEST("最新", null),
+    SCORE("分数最高", "order:score"),
+    FAVCOUNT("收藏最多", "order:favcount"),
+}
+
+enum class TypeFilter(val label: String, val tags: List<String>) {
+    ALL("全部", emptyList()),
+    IMAGE("图片", listOf("-filetype:mp4", "-filetype:webm", "-filetype:gif", "-filetype:zip")),
+    VIDEO("视频", listOf("filetype:mp4,webm")),
+    GIF("GIF", listOf("filetype:gif")),
+}
+
+enum class DateFilter(val label: String, val days: Int?) {
+    ALL("不限", null),
+    TODAY("今天", 1),
+    WEEK("本周", 7),
+    MONTH("本月", 30),
+}
+
+enum class ResolutionFilter(val label: String, val width: Int, val height: Int) {
+    ALL("不限", 0, 0),
+    P720("720p", 1280, 720),
+    P1080("1080p", 1920, 1080),
+    P1440("2K", 2560, 1440),
+    P2160("4K", 3840, 2160),
+}
+
+/** 分数/收藏数下限档位（0 = 不限）。 */
+val MIN_COUNT_PRESETS = listOf(0, 10, 50, 100, 500)
+
+/**
+ * 图库/搜索共用的一份筛选状态（收藏页不生效）。
+ * 全部拼成 Danbooru metatag 进查询串；与用户手写 metatag 冲突时筛选为准，
+ * 被覆盖的手写项在 buildSearchTags 里剔除，不拼出两个 order:/rating:。
+ */
+data class FeedFilter(
+    val rating: RatingFilter = RatingFilter.ALL,
+    val sort: SortFilter = SortFilter.LATEST,
+    val type: TypeFilter = TypeFilter.ALL,
+    val minScore: Int = 0,
+    val minFav: Int = 0,
+    val date: DateFilter = DateFilter.ALL,
+    val resolution: ResolutionFilter = ResolutionFilter.ALL,
+) {
+    val isDefault: Boolean get() = this == FeedFilter()
+
+    /** 非默认项数，顶栏筛选按钮角标用。 */
+    val activeCount: Int
+        get() = listOf(
+            rating != RatingFilter.ALL,
+            sort != SortFilter.LATEST,
+            type != TypeFilter.ALL,
+            minScore > 0,
+            minFav > 0,
+            date != DateFilter.ALL,
+            resolution != ResolutionFilter.ALL,
+        ).count { it }
+
+    fun metatags(today: LocalDate = LocalDate.now()): List<String> = buildList {
+        rating.tag?.let { add(it) }
+        sort.tag?.let { add(it) }
+        addAll(type.tags)
+        if (minScore > 0) add("score:>=$minScore")
+        if (minFav > 0) add("favcount:>=$minFav")
+        date.days?.let { days ->
+            add("date:${today.minusDays(days - 1L)}..$today")
+        }
+        if (resolution != ResolutionFilter.ALL) {
+            add("width:>=${resolution.width}")
+            add("height:>=${resolution.height}")
+        }
+    }
+
+    /** 本筛选覆盖哪些手写 metatag 前缀（冲突时剔除手写的）。 */
+    fun overriddenPrefixes(): List<String> = buildList {
+        if (rating != RatingFilter.ALL) add("rating:")
+        if (sort != SortFilter.LATEST) add("order:")
+        if (type != TypeFilter.ALL) add("filetype:")
+        if (minScore > 0) add("score:")
+        if (minFav > 0) add("favcount:")
+        if (date != DateFilter.ALL) add("date:")
+        if (resolution != ResolutionFilter.ALL) {
+            add("width:")
+            add("height:")
+        }
+    }
+
+    fun encode(): String =
+        listOf(rating.name, sort.name, type.name, minScore, minFav, date.name, resolution.name)
+            .joinToString(",")
+
+    companion object {
+        fun decode(raw: String?): FeedFilter {
+            val parts = raw?.split(",") ?: return FeedFilter()
+            if (parts.size != 7) return FeedFilter()
+            fun <T : Enum<T>> pick(values: Array<T>, name: String, fallback: T): T =
+                values.firstOrNull { it.name == name } ?: fallback
+            return FeedFilter(
+                rating = pick(RatingFilter.entries.toTypedArray(), parts[0], RatingFilter.ALL),
+                sort = pick(SortFilter.entries.toTypedArray(), parts[1], SortFilter.LATEST),
+                type = pick(TypeFilter.entries.toTypedArray(), parts[2], TypeFilter.ALL),
+                minScore = parts[3].toIntOrNull()?.takeIf { it in MIN_COUNT_PRESETS } ?: 0,
+                minFav = parts[4].toIntOrNull()?.takeIf { it in MIN_COUNT_PRESETS } ?: 0,
+                date = pick(DateFilter.entries.toTypedArray(), parts[5], DateFilter.ALL),
+                resolution = pick(
+                    ResolutionFilter.entries.toTypedArray(), parts[6], ResolutionFilter.ALL,
+                ),
+            )
+        }
+    }
 }
 
 /** 用户手输的单个标签：空白转下划线（Danbooru 标签用下划线连词）。 */
 fun normalizeTagInput(raw: String): String =
     escapeMetatagValue(raw.trim().replace(Regex("\\s+"), "_"))
 
-fun buildSearchTags(tags: List<String>, rating: RatingFilter): String =
-    (tags.filter { it.isNotBlank() } + listOfNotNull(rating.tag)).joinToString(" ")
+fun buildSearchTags(tags: List<String>, filter: FeedFilter): String {
+    val overridden = filter.overriddenPrefixes()
+    val kept = tags.filter { tag ->
+        tag.isNotBlank() && overridden.none { prefix ->
+            tag.removePrefix("-").startsWith(prefix)
+        }
+    }
+    return (kept + filter.metatags()).joinToString(" ")
+}
 
 /**
  * /counts/posts.json 响应 {"counts":{"posts":N}}。
@@ -309,14 +430,29 @@ data class FavoriteGroup(val id: Long, val name: String, val postCount: Int, val
 
 data class FeedQuery(val tagsQuery: String, val title: String, val isSearch: Boolean)
 
-fun latestQuery() = FeedQuery(tagsQuery = "", title = "最新", isSearch = false)
-fun hotQuery() = FeedQuery(tagsQuery = "order:rank", title = "热门", isSearch = false)
+fun latestQuery(filter: FeedFilter = FeedFilter()) =
+    FeedQuery(tagsQuery = buildSearchTags(emptyList(), filter), title = "最新", isSearch = false)
+
+/** 热门默认 order:rank；筛选选了排序时以筛选排序为准，不拼两个 order:。 */
+fun hotQuery(filter: FeedFilter = FeedFilter()): FeedQuery {
+    val base = if (filter.sort == SortFilter.LATEST) listOf("order:rank") else emptyList()
+    return FeedQuery(
+        tagsQuery = (base + filter.metatags()).joinToString(" "),
+        title = "热门",
+        isSearch = false,
+    )
+}
 fun favQuery(username: String) =
     FeedQuery(tagsQuery = "fav:$username", title = "我的收藏", isSearch = false)
 
-fun searchQuery(tags: List<String>, rating: RatingFilter): FeedQuery {
-    val query = buildSearchTags(tags, rating)
-    return FeedQuery(tagsQuery = query, title = query.ifBlank { "搜索" }, isSearch = true)
+fun searchQuery(tags: List<String>, filter: FeedFilter): FeedQuery {
+    // 标题只显示用户标签，筛选 metatag 不进标题
+    val title = tags.filter { it.isNotBlank() }.joinToString(" ")
+    return FeedQuery(
+        tagsQuery = buildSearchTags(tags, filter),
+        title = title.ifBlank { "搜索" },
+        isSearch = true,
+    )
 }
 
 class DanbooruException(message: String) : Exception(message)

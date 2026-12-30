@@ -58,6 +58,11 @@ class Prefs(context: Context) {
             ).apply()
         }
 
+    /** 图库/搜索筛选状态（FeedFilter.encode 串，重启保留）。 */
+    var feedFilter: String?
+        get() = sp.getString(KEY_FEED_FILTER, null)
+        set(value) { sp.edit().putString(KEY_FEED_FILTER, value).apply() }
+
     fun clearLogin() {
         sp.edit().remove(KEY_LOGIN).remove(KEY_API_KEY).apply()
     }
@@ -78,5 +83,6 @@ class Prefs(context: Context) {
         const val KEY_BLACKLIST = "blacklist_tags"
         const val KEY_SAVED_SEARCHES = "saved_searches"
         const val KEY_SAVED_SEEN = "saved_search_seen"
+        const val KEY_FEED_FILTER = "feed_filter"
     }
 }

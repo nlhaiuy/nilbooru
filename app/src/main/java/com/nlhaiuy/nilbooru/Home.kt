@@ -87,8 +87,11 @@ import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.scaffold.GlasmioProgressIndicator
 import io.github.neoruaa.glasmio.scaffold.GlasmioPullToRefreshBox
+import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
+import io.github.neoruaa.glasmio.ui.GlasmioSheetToolbarButton
+import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
@@ -225,7 +228,7 @@ fun HomeScreen(
     transitionRunning: Boolean,
     onPostClick: (Int) -> Unit,
     onExitSearch: () -> Unit,
-    onSearch: (List<String>, RatingFilter) -> Unit,
+    onSearch: (List<String>) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenFavorites: () -> Boolean,
     searchPanelOpen: Boolean,
@@ -234,8 +237,7 @@ fun HomeScreen(
     onSearchInputChange: (String) -> Unit,
     searchTags: List<String>,
     onSearchTagsChange: (List<String>) -> Unit,
-    searchRating: RatingFilter,
-    onSearchRatingChange: (RatingFilter) -> Unit,
+    filter: FeedFilter,
     onVisibleRangeChange: (IntRange) -> Unit,
     tagData: TagDataController,
     savedSearches: List<String> = emptyList(),
@@ -456,11 +458,10 @@ fun HomeScreen(
                 onInputChange = onSearchInputChange,
                 tags = searchTags,
                 onTagsChange = onSearchTagsChange,
-                rating = searchRating,
-                onRatingChange = onSearchRatingChange,
+                filter = filter,
                 onExecute = { finalTags ->
                     onSearchPanelOpenChange(false)
-                    onSearch(finalTags, searchRating)
+                    onSearch(finalTags)
                 },
             )
         }
@@ -567,8 +568,7 @@ private fun SearchPanel(
     onInputChange: (String) -> Unit,
     tags: List<String>,
     onTagsChange: (List<String>) -> Unit,
-    rating: RatingFilter,
-    onRatingChange: (RatingFilter) -> Unit,
+    filter: FeedFilter,
     onExecute: (List<String>) -> Unit,
 ) {
     var suggestions by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
@@ -581,8 +581,8 @@ private fun SearchPanel(
     var relatedTags by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
     var relatedUnknown by remember { mutableStateOf(false) }
 
-    LaunchedEffect(tags, rating) {
-        val query = buildSearchTags(tags, rating)
+    LaunchedEffect(tags, filter) {
+        val query = buildSearchTags(tags, filter)
         if (query.isBlank()) {
             postCount = null; countUnknown = false; countLoading = false
             return@LaunchedEffect
@@ -681,7 +681,7 @@ private fun SearchPanel(
     fun execute() {
         val typed = normalizeTagInput(input)
         val finalTags = if (typed.isNotBlank() && typed !in tags) tags + typed else tags
-        if (finalTags.isEmpty() && rating == RatingFilter.ALL) return
+        if (finalTags.isEmpty() && filter.isDefault) return
         onInputChange("")
         suggestions = emptyList()
         onExecute(finalTags)
@@ -695,25 +695,15 @@ private fun SearchPanel(
             .padding(horizontal = 16.dp)
             .padding(top = 12.dp, bottom = 86.dp),
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        if (!filter.isDefault) {
             Text(
-                "分级",
+                "已启用 ${filter.activeCount} 项筛选（主页顶栏筛选按钮里改）",
                 color = GlasmioTheme.colors.secondaryContent,
-                style = GlasmioTheme.typography.bodyMedium,
-            )
-            Spacer(Modifier.size(10.dp))
-            GlasmioSegmentedControl(
-                items = RatingFilter.entries.map { it to it.label },
-                selected = rating,
-                onSelected = onRatingChange,
-                modifier = Modifier.weight(1f),
-                height = 38.dp,
+                style = GlasmioTheme.typography.bodySmall,
+                modifier = Modifier.padding(bottom = 8.dp),
             )
         }
-        if (tags.isNotEmpty() || rating != RatingFilter.ALL) {
+        if (tags.isNotEmpty() || !filter.isDefault) {
             Text(
                 when {
                     countLoading -> "计数中…"
@@ -844,12 +834,9 @@ private fun SearchPanel(
             Modifier.fillMaxWidth().padding(top = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (tags.isNotEmpty() || rating != RatingFilter.ALL) {
+            if (tags.isNotEmpty()) {
                 GlasmioButton(
-                    onClick = {
-                        onTagsChange(emptyList())
-                        onRatingChange(RatingFilter.ALL)
-                    },
+                    onClick = { onTagsChange(emptyList()) },
                     size = GlasmioButtonSize.Small,
                 ) { Text("清空") }
                 Spacer(Modifier.size(8.dp))
@@ -1390,6 +1377,9 @@ fun HomeTopChrome(
     tab: HomeTab,
     onTabChange: (HomeTab) -> Unit,
     onExitSearch: () -> Unit,
+    showFilter: Boolean,
+    filterActiveCount: Int,
+    onOpenFilter: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1410,15 +1400,25 @@ fun HomeTopChrome(
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                if (showFilter) {
+                    FilterButton(filterActiveCount, onOpenFilter)
+                }
             }
         } else {
-            Text(
-                if (tab == HomeTab.FAV) "我的收藏" else "nilbooru",
-                style = GlasmioTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (tab == HomeTab.FAV) "我的收藏" else "nilbooru",
+                    style = GlasmioTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                        .padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
+                )
+                if (showFilter) {
+                    FilterButton(filterActiveCount, onOpenFilter)
+                }
+            }
             if (tab != HomeTab.FAV) {
                 Spacer(Modifier.size(6.dp))
                 GlasmioSegmentedControl(
@@ -1431,4 +1431,156 @@ fun HomeTopChrome(
             }
         }
     }
+}
+
+/** 顶栏筛选按钮：玻璃圆钮，非默认筛选时图标变强调色并带项数角标。 */
+@Composable
+private fun FilterButton(activeCount: Int, onClick: () -> Unit) {
+    Box {
+        GlasmioIconButton(onClick = onClick) {
+            SfIcon(
+                "line.3.horizontal.decrease",
+                contentDescription = "筛选",
+                tint = if (activeCount > 0) {
+                    GlasmioTheme.colors.accent
+                } else {
+                    GlasmioTheme.colors.content
+                },
+            )
+        }
+        if (activeCount > 0) {
+            Box(
+                Modifier.align(Alignment.TopEnd)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(GlasmioTheme.colors.accent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    activeCount.toString(),
+                    color = Color.White,
+                    style = GlasmioTheme.typography.labelSmall,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 筛选面板：分级（全称，列表行打勾）/排序/类型/分数下限/收藏数下限/
+ * 时间范围/分辨率下限，短标签项用分段。状态与搜索页共用一份，
+ * 改动即时生效（调用方刷新 feed），「重置」回全部默认。
+ */
+@Composable
+fun FilterSheet(
+    visible: Boolean,
+    filter: FeedFilter,
+    onFilterChange: (FeedFilter) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    GlasmioBottomSheet(
+        visible = visible,
+        onDismissRequest = onDismiss,
+        skipPartiallyExpanded = true,
+        title = "筛选",
+        topBar = {
+            GlasmioSheetTopToolbar("筛选", actions = {
+                GlasmioSheetToolbarButton(onClick = onDismiss) {
+                    SfIcon("xmark", "关闭")
+                }
+            })
+        },
+    ) {
+        Column(
+            Modifier.fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 36.dp),
+        ) {
+            GlasmioPreferenceGroupTitle("分级")
+            GlasmioGroupedList {
+                for ((index, rating) in RatingFilter.entries.withIndex()) {
+                    GlasmioListRow(
+                        rating.label,
+                        showTopSeparator = index > 0,
+                        showDisclosure = false,
+                        trailing = if (filter.rating == rating) {
+                            {
+                                SfIcon(
+                                    "checkmark",
+                                    contentDescription = "已选",
+                                    tint = GlasmioTheme.colors.accent,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = { onFilterChange(filter.copy(rating = rating)) },
+                    )
+                }
+            }
+
+            FilterSegmentSection(
+                title = "排序",
+                items = SortFilter.entries.map { it to it.label },
+                selected = filter.sort,
+                onSelected = { onFilterChange(filter.copy(sort = it)) },
+            )
+            FilterSegmentSection(
+                title = "类型",
+                items = TypeFilter.entries.map { it to it.label },
+                selected = filter.type,
+                onSelected = { onFilterChange(filter.copy(type = it)) },
+            )
+            FilterSegmentSection(
+                title = "分数下限",
+                items = MIN_COUNT_PRESETS.map { it to if (it == 0) "不限" else "≥$it" },
+                selected = filter.minScore,
+                onSelected = { onFilterChange(filter.copy(minScore = it)) },
+            )
+            FilterSegmentSection(
+                title = "收藏数下限",
+                items = MIN_COUNT_PRESETS.map { it to if (it == 0) "不限" else "≥$it" },
+                selected = filter.minFav,
+                onSelected = { onFilterChange(filter.copy(minFav = it)) },
+            )
+            FilterSegmentSection(
+                title = "时间范围",
+                items = DateFilter.entries.map { it to it.label },
+                selected = filter.date,
+                onSelected = { onFilterChange(filter.copy(date = it)) },
+            )
+            FilterSegmentSection(
+                title = "分辨率下限",
+                items = ResolutionFilter.entries.map { it to it.label },
+                selected = filter.resolution,
+                onSelected = { onFilterChange(filter.copy(resolution = it)) },
+            )
+
+            Spacer(Modifier.size(20.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                GlasmioButton(
+                    onClick = { onFilterChange(FeedFilter()) },
+                    enabled = !filter.isDefault,
+                ) { Text("重置筛选") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> FilterSegmentSection(
+    title: String,
+    items: List<Pair<T, String>>,
+    selected: T,
+    onSelected: (T) -> Unit,
+) {
+    GlasmioPreferenceGroupTitle(title)
+    GlasmioSegmentedControl(
+        items = items,
+        selected = selected,
+        onSelected = onSelected,
+        modifier = Modifier.fillMaxWidth(),
+        height = 38.dp,
+    )
 }

@@ -115,11 +115,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun queryForTab(tab: HomeTab, loginName: String?): FeedQuery = when (tab) {
-    HomeTab.LATEST -> latestQuery()
-    HomeTab.HOT -> hotQuery()
-    HomeTab.FAV -> favQuery(loginName ?: "")
-}
+private fun queryForTab(tab: HomeTab, loginName: String?, filter: FeedFilter): FeedQuery =
+    when (tab) {
+        HomeTab.LATEST -> latestQuery(filter)
+        HomeTab.HOT -> hotQuery(filter)
+        // 筛选不对收藏页生效
+        HomeTab.FAV -> favQuery(loginName ?: "")
+    }
 
 /**
  * 根组织：网格与查看器同一转场面（compare-8 接法）。
@@ -159,7 +161,12 @@ private fun AppRoot(activity: MainActivity) {
     var searchInput by remember { mutableStateOf("") }
     var searchField by remember { mutableStateOf(TextFieldValue()) }
     var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
-    var searchRating by remember { mutableStateOf(RatingFilter.ALL) }
+    // 图库/搜索共用一份筛选，持久化；收藏页不生效
+    var filter by remember { mutableStateOf(FeedFilter.decode(prefs.feedFilter)) }
+    var filterSheetOpen by remember { mutableStateOf(false) }
+    // 当前 feed 若是标签搜索，记住标签串，改筛选时按新筛选重查；
+    // 分组/保存的搜索/收藏流为 null，改筛选不刷新它们
+    var gallerySearchTags by remember { mutableStateOf<List<String>?>(null) }
 
     var viewerOpen by remember { mutableStateOf(false) }
     var viewerInitialIndex by remember { mutableIntStateOf(0) }
@@ -176,7 +183,7 @@ private fun AppRoot(activity: MainActivity) {
     val tagData = remember { TagDataController(activity, scope) }
 
     LaunchedEffect(Unit) {
-        feed.load(latestQuery())
+        feed.load(latestQuery(filter))
         if (prefs.autoUpdate) updater.autoCheck()
         tagData.checkAndUpdate()
     }
@@ -278,12 +285,32 @@ private fun AppRoot(activity: MainActivity) {
         viewerOpen = false
     }
 
-    fun startSearch(tags: List<String>, rating: RatingFilter) {
+    fun startSearch(tags: List<String>) {
         sharedEnabled = false
         viewerOpen = false
         settingsOpen = false
-        feed.load(searchQuery(tags, rating))
+        gallerySearchTags = tags
+        feed.load(searchQuery(tags, filter))
         pendingGridScroll = 0
+    }
+
+    /** 改筛选：存 Prefs，并按新筛选刷新当前图库/搜索 feed 回顶；收藏页不动。 */
+    fun applyFilter(updated: FeedFilter) {
+        if (updated == filter) return
+        filter = updated
+        prefs.feedFilter = updated.encode()
+        val searchTagsNow = gallerySearchTags
+        when {
+            searchTagsNow != null -> {
+                feed.load(searchQuery(searchTagsNow, updated))
+                pendingGridScroll = 0
+            }
+            tab != HomeTab.FAV && !feed.query.isSearch -> {
+                feed.load(queryForTab(tab, loginName, updated))
+                pendingGridScroll = 0
+            }
+            // 收藏页（分组/保存的搜索/我的收藏）不生效，不刷新
+        }
     }
 
     fun executeSearch() {
@@ -293,11 +320,11 @@ private fun AppRoot(activity: MainActivity) {
         } else {
             searchTags
         }
-        if (finalTags.isEmpty() && searchRating == RatingFilter.ALL) return
+        if (finalTags.isEmpty() && filter.isDefault) return
         searchInput = ""
         searchField = TextFieldValue()
         searchPanelOpen = false
-        startSearch(finalTags, searchRating)
+        startSearch(finalTags)
     }
 
 
@@ -307,7 +334,8 @@ private fun AppRoot(activity: MainActivity) {
             settingsOpen = false
             if (tab != HomeTab.FAV) {
                 tab = HomeTab.FAV
-                feed.load(queryForTab(HomeTab.FAV, loginName))
+                gallerySearchTags = null
+                feed.load(queryForTab(HomeTab.FAV, loginName, filter))
                 pendingGridScroll = 0
             }
             true
@@ -319,7 +347,8 @@ private fun AppRoot(activity: MainActivity) {
     }
 
     fun exitSearch() {
-        feed.load(queryForTab(tab, loginName))
+        gallerySearchTags = null
+        feed.load(queryForTab(tab, loginName, filter))
         pendingGridScroll = 0
     }
 
@@ -391,7 +420,8 @@ private fun AppRoot(activity: MainActivity) {
                             // 整条胶囊手势与条目点按都会触发选择，同值不重复加载
                             if (newTab != tab) {
                                 tab = newTab
-                                feed.load(queryForTab(newTab, loginName))
+                                gallerySearchTags = null
+                                feed.load(queryForTab(newTab, loginName, filter))
                                 pendingGridScroll = 0
                             }
                         },
@@ -401,7 +431,7 @@ private fun AppRoot(activity: MainActivity) {
                         transitionRunning = transition.isRunning,
                         onPostClick = { index -> openPost(index) },
                         onExitSearch = { exitSearch() },
-                        onSearch = { tags, rating -> startSearch(tags, rating) },
+                        onSearch = { tags -> startSearch(tags) },
                         onOpenSettings = { settingsOpen = true },
                         onOpenFavorites = { openFavorites() },
                         searchPanelOpen = searchPanelOpen,
@@ -410,8 +440,7 @@ private fun AppRoot(activity: MainActivity) {
                         onSearchInputChange = { searchInput = it; if (it.isEmpty()) searchField = TextFieldValue() },
                         searchTags = searchTags,
                         onSearchTagsChange = { searchTags = it },
-                        searchRating = searchRating,
-                        onSearchRatingChange = { searchRating = it },
+                        filter = filter,
                         onVisibleRangeChange = { range -> lastVisibleRange = range },
                         tagData = tagData,
                         savedSearches = savedSearches,
@@ -436,6 +465,7 @@ private fun AppRoot(activity: MainActivity) {
                             // 分组在收藏页内打开，返回落点仍是收藏；
                             // 用 favgroup:<id> 查，不靠名字解析
                             tab = HomeTab.FAV
+                            gallerySearchTags = null
                             feed.load(
                                 FeedQuery(
                                     tagsQuery = "favgroup:$groupId",
@@ -450,7 +480,9 @@ private fun AppRoot(activity: MainActivity) {
                             tab = HomeTab.FAV
                             settingsOpen = false
                             searchPanelOpen = false
-                            feed.load(searchQuery(splitSearchQuery(saved), RatingFilter.ALL))
+                            gallerySearchTags = null
+                            // 保存的搜索在收藏页内，筛选不生效
+                            feed.load(searchQuery(splitSearchQuery(saved), FeedFilter()))
                             pendingGridScroll = 0
                         },
                         showMessage = showMessage,
@@ -470,7 +502,7 @@ private fun AppRoot(activity: MainActivity) {
                             if (index >= feed.posts.size - 8) feed.loadMore()
                         },
                         onClose = { closeViewer() },
-                        onTagSearch = { tag -> startSearch(listOf(tag), RatingFilter.ALL) },
+                        onTagSearch = { tag -> startSearch(listOf(tag)) },
                         onNeedLogin = {
                             sharedEnabled = false
                             viewerOpen = false
@@ -504,7 +536,8 @@ private fun AppRoot(activity: MainActivity) {
                     prefs.clearLogin()
                     if (tab == HomeTab.FAV) {
                         tab = HomeTab.LATEST
-                        feed.load(latestQuery())
+                        gallerySearchTags = null
+                        feed.load(latestQuery(filter))
                         pendingGridScroll = 0
                     }
                     showMessage("已退出登录")
@@ -544,6 +577,13 @@ private fun AppRoot(activity: MainActivity) {
                 },
             )
         }
+
+        FilterSheet(
+            visible = filterSheetOpen,
+            filter = filter,
+            onFilterChange = { applyFilter(it) },
+            onDismiss = { filterSheetOpen = false },
+        )
         }
         }
         GlasmioBackdropProvider(chromeBackdrop) {
@@ -562,11 +602,16 @@ private fun AppRoot(activity: MainActivity) {
                 onTabChange = { newTab ->
                     if (newTab != tab) {
                         tab = newTab
-                        feed.load(queryForTab(newTab, loginName))
+                        gallerySearchTags = null
+                        feed.load(queryForTab(newTab, loginName, filter))
                         pendingGridScroll = 0
                     }
                 },
                 onExitSearch = { exitSearch() },
+                // 筛选只对图库/标签搜索生效，收藏页（含分组/保存的搜索）不显示按钮
+                showFilter = tab != HomeTab.FAV || gallerySearchTags != null,
+                filterActiveCount = filter.activeCount,
+                onOpenFilter = { filterSheetOpen = true },
             )
         }
         // Glasmio 一体底栏：图库/收藏/设置 + 尾部搜索项（分离融合）
@@ -596,7 +641,8 @@ private fun AppRoot(activity: MainActivity) {
                             searchPanelOpen = false
                             if (tab == HomeTab.FAV) {
                                 tab = HomeTab.LATEST
-                                feed.load(queryForTab(HomeTab.LATEST, loginName))
+                                gallerySearchTags = null
+                                feed.load(queryForTab(HomeTab.LATEST, loginName, filter))
                                 pendingGridScroll = 0
                             }
                         }
