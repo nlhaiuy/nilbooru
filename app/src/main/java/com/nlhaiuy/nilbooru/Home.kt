@@ -1483,6 +1483,7 @@ fun FilterSheet(
         visible = visible,
         onDismissRequest = onDismiss,
         skipPartiallyExpanded = true,
+        fitContent = true,
         title = "筛选",
         topBar = {
             GlasmioSheetTopToolbar("筛选", actions = {

@@ -1261,7 +1261,8 @@ private fun DetailContent(
     GlasmioBottomSheet(
         visible = selectedTag != null,
         onDismissRequest = { selectedTag = null },
-        skipPartiallyExpanded = false,
+        skipPartiallyExpanded = true,
+        fitContent = true,
         title = "标签",
         topBar = {
             GlasmioSheetTopToolbar("标签", actions = {
