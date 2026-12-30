@@ -115,142 +115,42 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.mobilenativefoundation.store.store5.StoreReadResponse
+import androidx.paging.LoadState
+import androidx.paging.PagingData
+import androidx.paging.cachedIn
+import androidx.paging.compose.LazyPagingItems
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
- * 列表数据控制器：读 Store5/Room 本地缓存，网络写库后读回。
- * 切页/切回旧条件在 TTL 内直接读缓存不请求；条件变了是新 key；
- * 下拉刷新强制重拉；黑名单在读时过滤，改黑名单只重过滤不请求。
+ * feed 分页持有者（官方 Paging 接法）：当前查询 + PagingData 流。
+ * 切排序/筛选/搜索/页 = 换一条新流，旧流作废；同一条件重复 load 不重建。
+ * 加载/错误/到底全读 LazyPagingItems.loadState，这里不维护任何状态标志，
+ * 也没有手写守卫。posts 是已加载帖子的快照（界面同步），供查看器
+ * 翻页/详情读同一份数据；翻到尾部由界面触碰 pagingItems 触发 APPEND。
  */
-class FeedController(
+class FeedPager(
     private val scope: CoroutineScope,
     private val repository: DataRepository,
-    private val blacklist: () -> Set<String> = { emptySet() },
 ) {
     var query by mutableStateOf(galleryQuery())
         private set
+    var pagingData by mutableStateOf<Flow<PagingData<Post>>>(emptyFlow())
+        private set
+    /** 已加载帖子快照，与网格同一份数据，查看器读它。 */
     var posts by mutableStateOf<List<Post>>(emptyList())
-        private set
-    var loading by mutableStateOf(false)
-        private set
-    var loadingMore by mutableStateOf(false)
-        private set
-    var error by mutableStateOf<String?>(null)
-        private set
-    var endReached by mutableStateOf(false)
-        private set
 
-    private var rawPosts: List<Post> = emptyList()
     private var currentKey: FeedKey? = null
-    private var cached: CachedFeed? = null
-    private var cachedKey: FeedKey? = null
-    private var collectJob: kotlinx.coroutines.Job? = null
-    private var generation = 0
 
-    private fun applyFilter() {
-        val blocked = blacklist()
-        posts = if (blocked.isEmpty()) {
-            rawPosts
-        } else {
-            rawPosts.filter { post ->
-                (post.artistTags + post.copyrightTags + post.characterTags +
-                    post.generalTags + post.metaTags).none { it in blocked }
-            }
-        }
-    }
-
-    /** 黑名单变更：只重过滤当前列表，不发请求。 */
-    fun refilter() = applyFilter()
-
-    fun load(newQuery: FeedQuery, refresh: Boolean = false) {
-        val key = repository.feedKey(newQuery.tagsQuery)
-        if (key == currentKey && !refresh && cached != null) {
-            // 同一条件切回：缓存还在，直接显示，不请求
-            query = newQuery
-            return
-        }
-        generation++
-        val gen = generation
+    fun load(newQuery: FeedQuery) {
         query = newQuery
-        if (key != currentKey) {
-            // 切条件（排序/筛选/页/搜索）：旧条件的缓存与列表一并清掉，
-            // 不拿旧列表冒充新条件，也不让旧 fetchedAt 挡住新条件数据
-            cached = null
-            cachedKey = null
-            rawPosts = emptyList()
-            posts = emptyList()
-        }
+        val key = repository.feedKey(newQuery.tagsQuery)
+        if (key == currentKey) return
         currentKey = key
-        error = null
-        endReached = false
-        collectJob?.cancel()
-        loading = true
-        collectJob = scope.launch {
-            repository.streamFeed(key, refresh).collect { response ->
-                if (gen != generation) return@collect
-                when (response) {
-                    is StoreReadResponse.Data -> {
-                        val feed = response.value
-                        if (shouldAcceptFeed(cachedKey, cached, key, feed)) {
-                            cached = feed
-                            cachedKey = key
-                            rawPosts = feed.posts
-                            endReached = feed.endReached
-                            applyFilter()
-                            error = null
-                        }
-                        loading = false
-                    }
-                    is StoreReadResponse.Loading -> {
-                        if (posts.isEmpty()) loading = true
-                    }
-                    is StoreReadResponse.Error -> {
-                        // 有缓存时保留缓存只记错误（断网可看），无缓存才整页报错
-                        error = response.errorMessageOrNull()
-                        loading = false
-                    }
-                    else -> Unit
-                }
-            }
-        }
-    }
-
-    fun refresh() {
-        if (loading && posts.isEmpty()) return
-        load(query, refresh = true)
-    }
-
-    fun loadMore() {
-        val key = currentKey ?: return
-        val current = cached ?: return
-        if (loading || loadingMore || endReached || rawPosts.isEmpty()) return
-        val gen = generation
-        loadingMore = true
-        scope.launch {
-            try {
-                val merged = repository.loadMoreFeed(key, current)
-                if (gen != generation) return@launch
-                cached = merged
-                cachedKey = key
-                rawPosts = merged.posts
-                endReached = merged.endReached
-                applyFilter()
-                error = null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (gen == generation) error = e.message ?: e.javaClass.simpleName
-            } finally {
-                if (gen == generation) loadingMore = false
-            }
-        }
-    }
-
-    fun retry() {
-        if (posts.isEmpty()) refresh() else loadMore()
+        posts = emptyList()
+        pagingData = repository.feedFlow(key).cachedIn(scope)
     }
 }
-
 
 enum class HomeTab(val label: String) {
     GALLERY("图库"),
@@ -260,7 +160,8 @@ enum class HomeTab(val label: String) {
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun HomeScreen(
-    feed: FeedController,
+    feed: FeedPager,
+    pagingItems: LazyPagingItems<Post>,
     gridState: LazyStaggeredGridState,
     tab: HomeTab,
     sort: GallerySort,
@@ -308,9 +209,6 @@ fun HomeScreen(
             first to last
         }.collect { (first, last) ->
             onVisibleRangeChange(first..last)
-            if (feed.posts.isNotEmpty() && last >= feed.posts.size - 8) {
-                feed.loadMore()
-            }
         }
     }
 
@@ -340,8 +238,9 @@ fun HomeScreen(
           // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退），如重试按钮走实色
           Box {
             GlasmioPullToRefreshBox(
-                isRefreshing = feed.loading && feed.posts.isNotEmpty(),
-                onRefresh = { feed.refresh() },
+                isRefreshing = pagingItems.loadState.refresh is LoadState.Loading &&
+                    pagingItems.itemCount > 0,
+                onRefresh = { pagingItems.refresh() },
                 modifier = Modifier.fillMaxSize(),
                 indicatorPadding = PaddingValues(top = gridTopPadding + 6.dp),
             ) {
@@ -392,7 +291,7 @@ fun HomeScreen(
                             )
                         }
                     }
-                    if (feed.posts.isEmpty()) {
+                    if (pagingItems.itemCount == 0) {
                         item(span = StaggeredGridItemSpan.FullLine, key = "state") {
                             Box(
                                 Modifier.fillMaxWidth()
@@ -400,61 +299,90 @@ fun HomeScreen(
                                     .padding(horizontal = 24.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                val refreshState = pagingItems.loadState.refresh
                                 when {
-                                    feed.loading -> GlasmioProgressIndicator()
-                                    feed.error != null -> Column(
+                                    refreshState is LoadState.Loading ->
+                                        GlasmioProgressIndicator()
+                                    refreshState is LoadState.Error -> Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
                                         Text("加载失败", style = GlasmioTheme.typography.headlineSmall)
                                         Spacer(Modifier.size(8.dp))
                                         Text(
-                                            feed.error ?: "",
+                                            refreshState.error.message
+                                                ?: refreshState.error.javaClass.simpleName,
                                             color = GlasmioTheme.colors.secondaryContent,
                                             style = GlasmioTheme.typography.bodyMedium,
                                         )
                                         Spacer(Modifier.size(16.dp))
-                                        GlasmioButton(onClick = { feed.retry() }) { Text("重试") }
+                                        GlasmioButton(onClick = { pagingItems.retry() }) { Text("重试") }
                                     }
                                     else -> Text("没有结果", color = GlasmioTheme.colors.secondaryContent)
                                 }
                             }
                         }
                     }
-                    items(feed.posts, key = { it.id }) { post ->
-                        PostCard(
-                            post = post,
-                            sharedScope = sharedScope,
-                            animatedScope = animatedScope,
-                            onClick = {
-                                if (!transitionRunning) {
-                                    val index = feed.posts.indexOfFirst { it.id == post.id }
-                                    if (index >= 0) onPostClick(index)
-                                }
-                            },
-                        )
+                    items(
+                        count = pagingItems.itemCount,
+                        key = { index -> pagingItems.peek(index)?.id ?: "ph-$index" },
+                    ) { index ->
+                        // 读 pagingItems[index] 即触发 Paging 预取下一页
+                        val post = pagingItems[index]
+                        if (post != null) {
+                            PostCard(
+                                post = post,
+                                sharedScope = sharedScope,
+                                animatedScope = animatedScope,
+                                onClick = {
+                                    if (!transitionRunning) onPostClick(index)
+                                },
+                            )
+                        }
                     }
-                    if (feed.posts.isNotEmpty()) {
+                    if (pagingItems.itemCount > 0) {
                         item(span = StaggeredGridItemSpan.FullLine, key = "footer") {
                             Box(
                                 Modifier.fillMaxWidth().padding(vertical = 16.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                val appendState = pagingItems.loadState.append
+                                val refreshState = pagingItems.loadState.refresh
                                 when {
-                                    feed.loadingMore -> GlasmioProgressIndicator()
-                                    feed.error != null -> Column(
+                                    appendState is LoadState.Loading ->
+                                        GlasmioProgressIndicator()
+                                    appendState is LoadState.Error -> Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
                                         Text(
-                                            "加载更多失败：${feed.error}",
+                                            "加载更多失败：" +
+                                                (appendState.error.message
+                                                    ?: appendState.error.javaClass.simpleName),
                                             color = GlasmioTheme.colors.destructive,
                                             style = GlasmioTheme.typography.bodySmall,
                                         )
                                         GlasmioButton(
-                                            onClick = { feed.retry() },
+                                            onClick = { pagingItems.retry() },
                                             size = GlasmioButtonSize.Small,
                                         ) { Text("重试") }
                                     }
-                                    feed.endReached -> Text(
+                                    // 有缓存时刷新失败：保留列表，底部提示可重试
+                                    refreshState is LoadState.Error -> Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Text(
+                                            "刷新失败：" +
+                                                (refreshState.error.message
+                                                    ?: refreshState.error.javaClass.simpleName),
+                                            color = GlasmioTheme.colors.destructive,
+                                            style = GlasmioTheme.typography.bodySmall,
+                                        )
+                                        GlasmioButton(
+                                            onClick = { pagingItems.retry() },
+                                            size = GlasmioButtonSize.Small,
+                                        ) { Text("重试") }
+                                    }
+                                    appendState is LoadState.NotLoading &&
+                                        appendState.endOfPaginationReached -> Text(
                                         "到底了",
                                         color = GlasmioTheme.colors.secondaryContent,
                                         style = GlasmioTheme.typography.bodySmall,

@@ -1,7 +1,18 @@
 package com.nlhaiuy.nilbooru
 
 import android.content.Context
+import androidx.paging.ExperimentalPagingApi
+import androidx.paging.LoadType
+import androidx.paging.Pager
+import androidx.paging.PagingConfig
+import androidx.paging.PagingData
+import androidx.paging.PagingSource
+import androidx.paging.PagingState
+import androidx.paging.RemoteMediator
+import androidx.paging.filter
+import androidx.paging.map
 import androidx.room3.Dao
+import androidx.room3.DaoReturnTypeConverters
 import androidx.room3.Database
 import androidx.room3.Entity
 import androidx.room3.Index
@@ -11,44 +22,68 @@ import androidx.room3.PrimaryKey
 import androidx.room3.Query
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
+import androidx.room3.immediateTransaction
+import androidx.room3.migration.Migration
+import androidx.room3.paging.PagingSourceDaoReturnTypeConverter
+import androidx.room3.useWriterConnection
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import org.mobilenativefoundation.store.store5.Fetcher
-import org.mobilenativefoundation.store.store5.MemoryPolicy
-import org.mobilenativefoundation.store.store5.SourceOfTruth
-import org.mobilenativefoundation.store.store5.Store
-import org.mobilenativefoundation.store.store5.StoreBuilder
-import org.mobilenativefoundation.store.store5.StoreReadRequest
-import org.mobilenativefoundation.store.store5.StoreReadResponse
-import org.mobilenativefoundation.store.store5.Validator
-import kotlin.time.Duration.Companion.minutes
 
 /**
- * 离线优先数据层（Store5 + Room）：
- * 界面只读本地（Store 内存 / Room 磁盘），网络 Fetcher 写库后经
- * SourceOfTruth 读回。标签中文库是独立库（tags-zh-room.db），本库
- * nilbooru-data.db 只存应用数据，两者互不影响。
+ * 离线优先数据层（官方整套：Room + Paging 3 + RemoteMediator，
+ * Now in Android 模式）：界面只读 Room，RemoteMediator 拉网络写库，
+ * PagingSource 从 Room 分页读，loadState 管加载/错误/到底。
+ * 标签中文库是独立库（tags-zh-room.db），本库 nilbooru-data.db
+ * 只存应用数据，两者互不影响。
  *
- * 过期策略：feed 缓存 TTL 10 分钟（Validator + 内存策略同值）。
- * TTL 内切页/切回旧条件直接读缓存不请求；过期后读缓存并后台刷新
- * （stale-while-revalidate）；下拉刷新强制重拉；冷启动先缓存后刷新。
+ * 过期策略：feed 缓存 TTL 10 分钟，RemoteMediator.initialize 决定：
+ * 无缓存或过期才首拉（LAUNCH_INITIAL_REFRESH），TTL 内切页/切回
+ * 旧条件直接读 Room 不请求；下拉刷新走 REFRESH 强制重拉；
+ * 冷启动先显示 Room 缓存，过期才后台刷新。断网保留缓存，错误进
+ * loadState，界面有缓存时只提示不清空。
+ *
+ * 黑名单过滤在查询层：feed_posts.allTags 存空格包围的标签串，
+ * 分页查询 NOT EXISTS 黑名单表，改黑名单 Room 自动失效分页源
+ * 重查，不发网络请求。
  */
 
 // ---- Room 实体（批2 的分组/保存搜索/黑名单表一并建好，避免二次迁移） ----
 
-@Entity(tableName = "feed_cache")
-data class FeedCacheEntity(
+/**
+ * 帖子分页表：一行一帖，cacheKey = 账号 + 查询串隔离，
+ * position 是该条件下的顺序；(cacheKey, postId) 唯一去重
+ * （热门排序翻页时同一帖可能重复出现）。
+ */
+@Entity(
+    tableName = "feed_posts",
+    primaryKeys = ["cacheKey", "position"],
+    indices = [
+        Index(value = ["cacheKey", "postId"], unique = true),
+        Index(value = ["cacheKey"]),
+    ],
+)
+data class FeedPostEntity(
+    val cacheKey: String,
+    val position: Int,
+    val postId: Long,
+    val postJson: String,
+    /** 空格包围的全部标签串，黑名单查询层过滤用 instr 精确匹配。 */
+    val allTags: String,
+)
+
+/** 每条 feed 的远程分页键：下一页页码（null=到底）与上次刷新时间。 */
+@Entity(tableName = "feed_remote_keys")
+data class FeedRemoteKeyEntity(
     @PrimaryKey val cacheKey: String,
-    val postsJson: String,
-    val page: Int,
-    val endReached: Boolean,
+    val nextPage: Int?,
     val fetchedAt: Long,
 )
 
@@ -94,22 +129,33 @@ data class DataMetaEntity(
 )
 
 @Dao
+@DaoReturnTypeConverters(PagingSourceDaoReturnTypeConverter::class)
 interface DataDao {
-    // feed 缓存
-    @Query("SELECT * FROM feed_cache WHERE cacheKey = :key")
-    fun observeFeed(key: String): Flow<FeedCacheEntity?>
+    // feed 分页（Room 生成 PagingSource；黑名单在查询层过滤）
+    @Query(
+        "SELECT * FROM feed_posts WHERE cacheKey = :key AND NOT EXISTS (" +
+            "SELECT 1 FROM blacklist WHERE instr(feed_posts.allTags, ' ' || blacklist.tag || ' ') > 0" +
+            ") ORDER BY position",
+    )
+    fun feedPagingSource(key: String): PagingSource<Int, FeedPostEntity>
 
-    @Query("SELECT * FROM feed_cache WHERE cacheKey = :key")
-    suspend fun feed(key: String): FeedCacheEntity?
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertFeedPosts(posts: List<FeedPostEntity>)
+
+    @Query("SELECT COUNT(*) FROM feed_posts WHERE cacheKey = :key")
+    suspend fun feedPostCount(key: String): Int
+
+    @Query("DELETE FROM feed_posts WHERE cacheKey = :key")
+    suspend fun deleteFeedPosts(key: String)
+
+    @Query("SELECT * FROM feed_remote_keys WHERE cacheKey = :key")
+    suspend fun feedRemoteKey(key: String): FeedRemoteKeyEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertFeed(entity: FeedCacheEntity)
+    suspend fun upsertFeedRemoteKey(entity: FeedRemoteKeyEntity)
 
-    @Query("DELETE FROM feed_cache WHERE cacheKey = :key")
-    suspend fun deleteFeed(key: String)
-
-    @Query("DELETE FROM feed_cache")
-    suspend fun deleteAllFeeds()
+    @Query("DELETE FROM feed_remote_keys WHERE cacheKey = :key")
+    suspend fun deleteFeedRemoteKey(key: String)
 
     // 收藏分组
     @Query("SELECT * FROM fav_groups WHERE owner = :owner ORDER BY sortIndex")
@@ -166,13 +212,14 @@ interface DataDao {
 
 @Database(
     entities = [
-        FeedCacheEntity::class,
+        FeedPostEntity::class,
+        FeedRemoteKeyEntity::class,
         FavGroupEntity::class,
         SavedSearchEntity::class,
         BlacklistEntity::class,
         DataMetaEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class DataDatabase : RoomDatabase() {
@@ -282,29 +329,145 @@ fun decodePosts(json: String): List<Post> {
     }
 }
 
-// ---- Feed Store ----
+fun encodePost(post: Post): String = encodePosts(listOf(post))
+
+fun decodePost(json: String): Post? = decodePosts(json).firstOrNull()
+
+private fun Post.toEntity(cacheKey: String, position: Int) = FeedPostEntity(
+    cacheKey = cacheKey,
+    position = position,
+    postId = id,
+    postJson = encodePost(this),
+    allTags = " " + (artistTags + copyrightTags + characterTags + generalTags + metaTags)
+        .joinToString(" ") + " ",
+)
+
+// ---- Feed Paging（Room + RemoteMediator）----
 
 /** feed 缓存键：账号 + 查询串。换账号/退出不串收藏等私有结果。 */
 data class FeedKey(val authName: String, val tagsQuery: String) {
     val cacheKey: String get() = "$authName\n$tagsQuery"
 }
 
-data class CachedFeed(
-    val posts: List<Post>,
-    val page: Int,
-    val endReached: Boolean,
-    val fetchedAt: Long,
-)
-
-/**
- * 是否接受一份 feed 数据：分页写库后旧内存值可能迟到，同 key 内只接受不旧于
- * 当前的数据；跨 key（切排序/筛选/页）fetchedAt 不可比，新条件缓存更早也要接受。
- */
-fun shouldAcceptFeed(cachedKey: FeedKey?, cached: CachedFeed?, key: FeedKey, feed: CachedFeed): Boolean =
-    cached == null || cachedKey != key || feed.fetchedAt >= cached.fetchedAt
-
 const val FEED_TTL_MS = 10 * 60 * 1000L
 const val FEED_PAGE_SIZE = 40
+
+/**
+ * feed 远程中介：只负责拉网络写 Room，不直接给界面数据。
+ * REFRESH 拉第 1 页并整表替换该条件；APPEND 按远程键拉下一页追加；
+ * PREPEND 无（只向下翻）。写库在 immediateTransaction 内，
+ * 刷新失败不清空已有缓存。
+ */
+@OptIn(ExperimentalPagingApi::class)
+class FeedRemoteMediator(
+    private val key: FeedKey,
+    private val db: DataDatabase,
+    private val credentials: () -> Pair<String, String>?,
+) : RemoteMediator<Int, FeedPostEntity>() {
+
+    private val dao: DataDao get() = db.dataDao()
+
+    override suspend fun initialize(): InitializeAction {
+        val remoteKey = dao.feedRemoteKey(key.cacheKey)
+        val fresh = remoteKey != null &&
+            System.currentTimeMillis() - remoteKey.fetchedAt < FEED_TTL_MS
+        return if (fresh) {
+            InitializeAction.SKIP_INITIAL_REFRESH
+        } else {
+            InitializeAction.LAUNCH_INITIAL_REFRESH
+        }
+    }
+
+    override suspend fun load(
+        loadType: LoadType,
+        state: PagingState<Int, FeedPostEntity>,
+    ): MediatorResult {
+        val page = when (loadType) {
+            LoadType.REFRESH -> 1
+            LoadType.PREPEND -> return MediatorResult.Success(endOfPaginationReached = true)
+            LoadType.APPEND -> dao.feedRemoteKey(key.cacheKey)?.nextPage
+                ?: return MediatorResult.Success(endOfPaginationReached = true)
+        }
+        return try {
+            val auth = credentials()
+            val posts = withContext(Dispatchers.IO) {
+                DanbooruApi.fetchPosts(
+                    key.tagsQuery,
+                    page = page,
+                    limit = FEED_PAGE_SIZE,
+                    login = auth?.first,
+                    apiKey = auth?.second,
+                )
+            }
+            val now = System.currentTimeMillis()
+            db.useWriterConnection { connection ->
+                connection.immediateTransaction {
+                    val offset = if (loadType == LoadType.REFRESH) {
+                        dao.deleteFeedPosts(key.cacheKey)
+                        0
+                    } else {
+                        dao.feedPostCount(key.cacheKey)
+                    }
+                    dao.insertFeedPosts(
+                        posts.mapIndexed { index, post ->
+                            post.toEntity(key.cacheKey, offset + index)
+                        },
+                    )
+                    val previous = dao.feedRemoteKey(key.cacheKey)
+                    dao.upsertFeedRemoteKey(
+                        FeedRemoteKeyEntity(
+                            cacheKey = key.cacheKey,
+                            nextPage = if (posts.isEmpty()) null else page + 1,
+                            // TTL 从上次 REFRESH 算，APPEND 不续期
+                            fetchedAt = if (loadType == LoadType.REFRESH) {
+                                now
+                            } else {
+                                previous?.fetchedAt ?: now
+                            },
+                        ),
+                    )
+                }
+            }
+            MediatorResult.Success(endOfPaginationReached = posts.isEmpty())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            MediatorResult.Error(e)
+        }
+    }
+}
+
+/** v1→v2：feed_cache 整表 JSON 换成 feed_posts 分页表 + 远程键表，其余表不动。 */
+private val MIGRATION_1_2 = Migration(1, 2) { connection ->
+    fun exec(sql: String) {
+        val statement = connection.prepare(sql)
+        try {
+            statement.step()
+        } finally {
+            statement.close()
+        }
+    }
+    exec("DROP TABLE IF EXISTS feed_cache")
+    exec(
+        "CREATE TABLE IF NOT EXISTS feed_posts (" +
+            "cacheKey TEXT NOT NULL, position INTEGER NOT NULL, " +
+            "postId INTEGER NOT NULL, postJson TEXT NOT NULL, allTags TEXT NOT NULL, " +
+            "PRIMARY KEY(cacheKey, position))",
+    )
+    exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS index_feed_posts_cacheKey_postId " +
+            "ON feed_posts (cacheKey, postId)",
+    )
+    exec(
+        "CREATE INDEX IF NOT EXISTS index_feed_posts_cacheKey " +
+            "ON feed_posts (cacheKey)",
+    )
+    exec(
+        "CREATE TABLE IF NOT EXISTS feed_remote_keys (" +
+            "cacheKey TEXT NOT NULL, nextPage INTEGER, fetchedAt INTEGER NOT NULL, " +
+            "PRIMARY KEY(cacheKey))",
+    )
+}
 
 class DataRepository(
     context: Context,
@@ -317,121 +480,46 @@ class DataRepository(
         "nilbooru-data.db",
     )
         .setDriver(AndroidSQLiteDriver())
+        .addMigrations(MIGRATION_1_2)
         .build()
     val dao: DataDao = db.dataDao()
-
-    private val feedStore: Store<FeedKey, CachedFeed> = StoreBuilder.from(
-        fetcher = Fetcher.of { key: FeedKey ->
-            val auth = credentials()
-            val posts = withContext(Dispatchers.IO) {
-                DanbooruApi.fetchPosts(
-                    key.tagsQuery,
-                    page = 1,
-                    limit = FEED_PAGE_SIZE,
-                    login = auth?.first,
-                    apiKey = auth?.second,
-                )
-            }
-            CachedFeed(
-                posts = posts,
-                page = 1,
-                endReached = posts.isEmpty(),
-                fetchedAt = System.currentTimeMillis(),
-            )
-        },
-        sourceOfTruth = SourceOfTruth.of(
-            reader = { key: FeedKey ->
-                dao.observeFeed(key.cacheKey).map { entity ->
-                    entity?.let {
-                        CachedFeed(
-                            posts = decodePosts(it.postsJson),
-                            page = it.page,
-                            endReached = it.endReached,
-                            fetchedAt = it.fetchedAt,
-                        )
-                    }
-                }
-            },
-            writer = { key: FeedKey, feed: CachedFeed ->
-                dao.upsertFeed(
-                    FeedCacheEntity(
-                        cacheKey = key.cacheKey,
-                        postsJson = encodePosts(feed.posts),
-                        page = feed.page,
-                        endReached = feed.endReached,
-                        fetchedAt = feed.fetchedAt,
-                    ),
-                )
-            },
-            delete = { key: FeedKey -> dao.deleteFeed(key.cacheKey) },
-            deleteAll = { dao.deleteAllFeeds() },
-        ),
-    )
-        .validator(Validator.by { feed: CachedFeed ->
-            System.currentTimeMillis() - feed.fetchedAt < FEED_TTL_MS
-        })
-        .cachePolicy(
-            MemoryPolicy.builder<FeedKey, CachedFeed>()
-                .setExpireAfterWrite(10.minutes)
-                .setMaxSize(50)
-                .build(),
-        )
-        .scope(scope)
-        .build()
 
     fun feedKey(tagsQuery: String): FeedKey =
         FeedKey(authName = credentials()?.first ?: "", tagsQuery = tagsQuery)
 
     /**
-     * 读 feed：先发缓存（内存/Room），refresh 或缓存过期时后台拉取写库再发。
-     * 断网时缓存照常发出，错误随后到达，调用方保留缓存只提示。
+     * 一条 feed 的分页流：Room PagingSource 读本地，RemoteMediator 写库。
+     * 切排序/筛选/搜索 = 换一条流，旧流由调用方 cachedIn 作用域作废，
+     * 不存在手写守卫丢数据。
      */
-    fun streamFeed(
-        key: FeedKey,
-        refresh: Boolean,
-    ): Flow<StoreReadResponse<CachedFeed>> =
-        feedStore.stream(StoreReadRequest.cached(key, refresh = refresh))
-
-    /**
-     * 分页追加：拉下一页与缓存合并去重后整表写回 Room，
-     * SourceOfTruth 读流随即发出新列表。返回合并结果。
-     */
-    suspend fun loadMoreFeed(key: FeedKey, current: CachedFeed): CachedFeed {
-        val auth = credentials()
-        val nextPage = current.page + 1
-        val result = withContext(Dispatchers.IO) {
-            DanbooruApi.fetchPosts(
-                key.tagsQuery,
-                page = nextPage,
-                limit = FEED_PAGE_SIZE,
-                login = auth?.first,
-                apiKey = auth?.second,
-            )
-        }
-        val knownIds = current.posts.map { it.id }.toHashSet()
-        val merged = CachedFeed(
-            posts = current.posts + result.filter { it.id !in knownIds },
-            page = nextPage,
-            endReached = result.isEmpty(),
-            fetchedAt = System.currentTimeMillis(),
-        )
-        dao.upsertFeed(
-            FeedCacheEntity(
-                cacheKey = key.cacheKey,
-                postsJson = encodePosts(merged.posts),
-                page = merged.page,
-                endReached = merged.endReached,
-                fetchedAt = merged.fetchedAt,
-            ),
-        )
-        return merged
+    @OptIn(ExperimentalPagingApi::class)
+    fun feedFlow(key: FeedKey): Flow<PagingData<Post>> = Pager(
+        config = PagingConfig(
+            pageSize = FEED_PAGE_SIZE,
+            initialLoadSize = FEED_PAGE_SIZE,
+            prefetchDistance = 12,
+            enablePlaceholders = false,
+        ),
+        remoteMediator = FeedRemoteMediator(key, db, credentials),
+        pagingSourceFactory = { dao.feedPagingSource(key.cacheKey) },
+    ).flow.map { pagingData ->
+        pagingData.map { entity -> decodePost(entity.postJson) }
+            .filter { it != null }
+            .map { it!! }
     }
 
-    /** 本地写操作后让某 feed 缓存失效（如下次进收藏重拉），不阻塞调用方。 */
+    /**
+     * 本地写操作后让某 feed 缓存失效（收藏切换/分组操作）：
+     * 只删远程键不动帖子——当前显示的列表不被抽走（查看器翻页中
+     * 收藏切换不跳位），下次切到该 feed 建新流时 initialize
+     * 无远程键首拉 REFRESH 整表替换。不阻塞调用方。
+     */
     fun invalidateFeed(tagsQuery: String) {
         val key = feedKey(tagsQuery)
         scope.launch(Dispatchers.IO) {
-            runCatching { feedStore.clear(key) }
+            runCatching {
+                dao.deleteFeedRemoteKey(key.cacheKey)
+            }
         }
     }
 }

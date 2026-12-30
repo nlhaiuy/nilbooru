@@ -1,8 +1,6 @@
 package com.nlhaiuy.nilbooru
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RepositoryTest {
@@ -47,16 +45,17 @@ class RepositoryTest {
     }
 
     @Test
-    fun acceptFeedAcrossKeysEvenWhenOlder() {
-        val latest = FeedKey("", "order:id")
-        val hot = FeedKey("", "order:rank")
-        val current = CachedFeed(emptyList(), 1, false, fetchedAt = 2000L)
-        val olderOtherKey = CachedFeed(emptyList(), 1, false, fetchedAt = 1000L)
-        // 切排序：新条件缓存更早也必须接受（compare-139 bug）
-        assertTrue(shouldAcceptFeed(latest, current, hot, olderOtherKey))
-        // 同 key 迟到旧值仍丢弃
-        assertFalse(shouldAcceptFeed(latest, current, latest, olderOtherKey))
-        assertTrue(shouldAcceptFeed(latest, current, latest, current))
-        assertTrue(shouldAcceptFeed(null, null, hot, olderOtherKey))
+    fun singlePostCodecRoundTrip() {
+        val post = Post(
+            id = 9L, rating = "s", score = 1, favCount = 2, width = 10, height = 20,
+            fileExt = "png", fileSize = 3L, previewUrl = null, largeUrl = null,
+            fileUrl = null, source = null, createdAt = "", parentId = null,
+            hasChildren = false, isDeleted = false, isBanned = false,
+            artistTags = emptyList(), copyrightTags = emptyList(),
+            characterTags = emptyList(), generalTags = listOf("solo"),
+            metaTags = emptyList(), variants = emptyList(),
+        )
+        assertEquals(post, decodePost(encodePost(post)))
+        assertEquals(null, decodePost("not json"))
     }
 }

@@ -93,6 +93,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.paging.compose.collectAsLazyPagingItems
 
 /** 底栏位置按 Glasmio demo（SampleBottomBar）做法，底栏/搜索栏/内容留白共用一份。 */
 @Composable
@@ -247,12 +248,11 @@ private fun AppRoot(activity: MainActivity) {
             if (name != null && key != null) name to key else null
         }
     }
-    val feed = remember {
-        FeedController(
-            scope,
-            repository,
-            blacklist = { blacklistTags },
-        )
+    val feed = remember { FeedPager(scope, repository) }
+    // 网格读 LazyPagingItems；已加载快照同步回 feed.posts 供查看器读同一份数据
+    val pagingItems = feed.pagingData.collectAsLazyPagingItems()
+    LaunchedEffect(pagingItems.itemCount, pagingItems.loadState) {
+        feed.posts = pagingItems.itemSnapshotList.items
     }
     LaunchedEffect(repository) {
         repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
@@ -299,8 +299,8 @@ private fun AppRoot(activity: MainActivity) {
     val tagData = remember { TagDataController(activity, scope) }
 
     LaunchedEffect(Unit) {
-        // 冷启动：先显示 Room 缓存，后台刷新写库
-        feed.load(galleryQuery(sort, filter), refresh = true)
+        // 冷启动：先显示 Room 缓存，过期由 RemoteMediator.initialize 后台刷新
+        feed.load(galleryQuery(sort, filter))
         if (prefs.autoUpdate) updater.autoCheck()
         tagData.checkAndUpdate()
     }
@@ -515,6 +515,7 @@ private fun AppRoot(activity: MainActivity) {
                 if (!isOpen) {
                     HomeScreen(
                         feed = feed,
+                        pagingItems = pagingItems,
                         gridState = gridState,
                         tab = tab,
                         sort = sort,
@@ -596,7 +597,10 @@ private fun AppRoot(activity: MainActivity) {
                         onSettledPage = { index ->
                             viewerCurrentIndex = index
                             sharedTargetPostId = feed.posts.getOrNull(index)?.id
-                            if (index >= feed.posts.size - 8) feed.loadMore()
+                            // 查看器翻近尾部：触碰最后一项触发 Paging APPEND
+                            if (index >= feed.posts.size - 8 && pagingItems.itemCount > 0) {
+                                pagingItems[pagingItems.itemCount - 1]
+                            }
                         },
                         onClose = { closeViewer() },
                         onTagSearch = { tag -> startSearch(listOf(tag)) },
@@ -653,7 +657,7 @@ private fun AppRoot(activity: MainActivity) {
                 onBlacklistChange = { updated ->
                     // 先本地（Room）后推账号，失败留 dirty 下次同步补推
                     blacklistTags = updated
-                    feed.refilter()
+                    // 黑名单在分页查询层过滤，Room 自动失效分页源重查
                     scope.launch { repository.setBlacklist(updated) }
                 },
             )
