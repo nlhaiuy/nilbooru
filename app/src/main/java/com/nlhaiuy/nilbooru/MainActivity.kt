@@ -41,6 +41,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
@@ -49,7 +50,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationSource
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
@@ -113,6 +118,54 @@ internal fun bottomContentPadding(): Dp {
         style.surfaceHeight + glasmioNavigationBarBottomMargin(insets)
 }
 
+/** demo floatingSearchSideMargin（库内 internal，按原公式复刻）：静止 20dp，键盘升起插值收窄到 8dp。 */
+private fun floatingSearchSideMargin(imeBottom: Int, sourceBottom: Int, targetBottom: Int): Dp {
+    val resting = GlasmioAdaptiveNavigationDefaults.PortraitLayoutSideMargin
+    val keyboard = 8.dp
+    if (imeBottom <= 0) return resting
+    if (minOf(sourceBottom, targetBottom) > 0) return keyboard
+    val fullHeight = maxOf(sourceBottom, targetBottom, 1)
+    val fraction = (imeBottom.toFloat() / fullHeight).coerceAtMost(1f)
+    return resting + (keyboard - resting) * fraction
+}
+
+/**
+ * 搜索栏位置按 Glasmio demo（GlasmioFloatingSearch），不做形变动画：
+ * 底边距 = glasmioBottomControlInsets（导航栏/刘海底部与 20dp 取大）与
+ * (ime + 8dp) 取并集的 Bottom；左右边距 floatingSearchSideMargin 随键盘
+ * 动画插值，另加导航栏横向 inset（demo sidePadding）。
+ * 根部 imePadding 已把容器抬高 ime 高度，这里只补 demo 底边距与 ime 的
+ * 差值，不双算键盘；insets 对象在根部 imePadding 外捕获（原始值未被消费），
+ * 在 layout 阶段读，与 demo 同步键盘动画帧。
+ */
+private fun Modifier.floatingSearchPosition(
+    ime: WindowInsets,
+    imeSource: WindowInsets,
+    imeTarget: WindowInsets,
+    navigationBars: WindowInsets,
+    displayCutout: WindowInsets,
+): Modifier = layout { measurable, constraints ->
+    val imeBottom = ime.getBottom(this)
+    val restingBottom = maxOf(
+        navigationBars.getBottom(this),
+        displayCutout.getBottom(this),
+        GlasmioAdaptiveNavigationDefaults.PortraitLayoutSideMargin.roundToPx(),
+    )
+    val demoBottom = maxOf(restingBottom, if (imeBottom > 0) imeBottom + 8.dp.roundToPx() else 0)
+    val bottomPadding = (demoBottom - imeBottom).coerceAtLeast(0)
+    val sideMargin = floatingSearchSideMargin(
+        imeBottom, imeSource.getBottom(this), imeTarget.getBottom(this),
+    ).roundToPx().coerceAtMost(constraints.maxWidth / 2)
+    val left = sideMargin + navigationBars.getLeft(this, layoutDirection)
+    val right = sideMargin + navigationBars.getRight(this, layoutDirection)
+    val placeable = measurable.measure(
+        constraints.offset(horizontal = -(left + right), vertical = -bottomPadding),
+    )
+    layout(placeable.width + left + right, placeable.height + bottomPadding) {
+        placeable.place(left, 0)
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -172,7 +225,7 @@ private fun queryForTab(
  * feed / gridState / 搜索状态全部 hoist 到 AnimatedContent 之外，
  * 开关查看器不丢列表与滚动位置。
  */
-@OptIn(ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AppRoot(activity: MainActivity) {
     val scope = rememberCoroutineScope()
@@ -454,6 +507,12 @@ private fun AppRoot(activity: MainActivity) {
     // 不变量：玻璃控件绝不采样包含自身的录制层（递归采样→原生栈溢出，
     // compare-108/110 SIGSEGV）。页内控件采样纯色源、chrome 采样页面录制，
     // 两者都不包含自身。
+    // 搜索栏定位用原始 insets：在根部 imePadding 消费前捕获
+    val rawIme = WindowInsets.ime
+    val rawImeSource = WindowInsets.imeAnimationSource
+    val rawImeTarget = WindowInsets.imeAnimationTarget
+    val rawNavigationBars = WindowInsets.navigationBars
+    val rawDisplayCutout = WindowInsets.displayCutout
     val pageBackdrop = rememberLayerBackdrop()
     val chromeBackdrop = rememberSharedGlassBackdrop(pageBackdrop, pageBackdrop)
     val modalBackdrop = rememberDetachedSharedGlassBackdrop(chromeBackdrop) { true }
@@ -754,7 +813,7 @@ private fun AppRoot(activity: MainActivity) {
                     .windowInsetsPadding(bottomBarInsets),
             )
         }
-        // 搜索打开：GlasmioSearchBar 在页底，已选标签作 tokens
+        // 搜索打开：GlasmioSearchBar 在页底，已选标签作 tokens；位置按 demo inset 计算
         AnimatedVisibility(
             visible = !viewerOpen && searchPanelOpen,
             enter = fadeIn(tween(150)),
@@ -782,9 +841,9 @@ private fun AppRoot(activity: MainActivity) {
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
-                    .padding(horizontal = bottomBarSideMargin(bottomBarStyle))
-                    .padding(bottom = bottomBarMargin)
-                    .windowInsetsPadding(bottomBarInsets),
+                    .floatingSearchPosition(
+                        rawIme, rawImeSource, rawImeTarget, rawNavigationBars, rawDisplayCutout,
+                    ),
             )
         }
         Box(Modifier.fillMaxSize()) {
