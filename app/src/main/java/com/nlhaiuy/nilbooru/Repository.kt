@@ -719,9 +719,9 @@ class DataRepository(
             pagingSourceFactory = { dao.feedPagingSource(key.cacheKey) },
         ).flow.map { pagingData ->
             // 结构损坏行跳过不显示（清理时删行），不造假帖
-            pagingData.map { entity -> entity.toPost() }
+            pagingData.map<FeedPostEntity, Post?> { entity -> entity.toPost() }
                 .filter { it != null }
-                .map { post: Post? -> post!! }
+                .map<Post?, Post> { post -> post!! }
         }
     }
 
