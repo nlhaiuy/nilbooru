@@ -147,11 +147,55 @@ data class TagSuggestion(
     val zh: String? = null,
 )
 
+/**
+ * 补全插入转义：Danbooru 自动补全不会给引号开头的名称加引号，
+ * pool:"foo"_bar 会被查询解析拆成 pool foo 和标签 _bar。
+ * pool:/favgroup:/search: 的名称含引号或空白时整体加引号并转义，
+ * 写成 pool:"\"foo\"_bar"。已正确加引号的不动。
+ */
+fun escapeMetatagValue(value: String): String {
+    val match = Regex("^(-)?(pool|favgroup|search):(.+)$").matchEntire(value) ?: return value
+    val name = match.groupValues[3]
+    if (!name.contains('"') && !name.contains(' ')) return value
+    val properlyQuoted = name.length >= 2 && name.first() == '"' && name.last() == '"' &&
+        !Regex("(?<!\\\\)\"").containsMatchIn(name.substring(1, name.length - 1))
+    if (properlyQuoted) return value
+    val escaped = name.replace("\\", "\\\\").replace("\"", "\\\"")
+    return "${match.groupValues[1]}${match.groupValues[2]}:\"$escaped\""
+}
+
+/** 按空白拆搜索串，引号内的空白不拆（pool:"foo bar" 是一个词）。 */
+fun splitSearchQuery(query: String): List<String> {
+    val parts = mutableListOf<String>()
+    val current = StringBuilder()
+    var inQuote = false
+    var i = 0
+    while (i < query.length) {
+        val c = query[i]
+        when {
+            c == '\\' && i + 1 < query.length -> {
+                current.append(c).append(query[i + 1]); i += 2
+            }
+            c == '"' -> {
+                inQuote = !inQuote; current.append(c); i++
+            }
+            c.isWhitespace() && !inQuote -> {
+                if (current.isNotEmpty()) { parts.add(current.toString()); current.clear() }
+                i++
+            }
+            else -> { current.append(c); i++ }
+        }
+    }
+    if (current.isNotEmpty()) parts.add(current.toString())
+    return parts
+}
+
 fun parseAutocomplete(body: String): List<TagSuggestion> {
     val array = JSONArray(body)
     return (0 until array.length()).mapNotNull { i ->
         val item = array.optJSONObject(i) ?: return@mapNotNull null
-        val value = item.optStringOrNull("value") ?: return@mapNotNull null
+        val value = item.optStringOrNull("value")?.let { escapeMetatagValue(it) }
+            ?: return@mapNotNull null
         TagSuggestion(
             value = value,
             label = item.optString("label", value),
@@ -180,10 +224,50 @@ enum class RatingFilter(val label: String, val tag: String?) {
 
 /** 用户手输的单个标签：空白转下划线（Danbooru 标签用下划线连词）。 */
 fun normalizeTagInput(raw: String): String =
-    raw.trim().replace(Regex("\\s+"), "_")
+    escapeMetatagValue(raw.trim().replace(Regex("\\s+"), "_"))
 
 fun buildSearchTags(tags: List<String>, rating: RatingFilter): String =
     (tags.filter { it.isNotBlank() } + listOfNotNull(rating.tag)).joinToString(" ")
+
+/**
+ * /counts/posts.json 响应 {"counts":{"posts":N}}。
+ * 计数超时（>1s）时 posts 为 null 且服务端缓存该结果 5 分钟——
+ * null 是「未知」，绝不能当 0 张显示或缓存为确定结果。
+ */
+fun parsePostCount(body: String): Long? {
+    val counts = JSONObject(body).optJSONObject("counts") ?: return null
+    if (!counts.has("posts") || counts.isNull("posts")) return null
+    return counts.optLong("posts")
+}
+
+data class RelatedTag(val name: String, val category: Int, val postCount: Int)
+
+/**
+ * /related_tag.json 响应。超时时 related_tags 为空数组且被服务端缓存，
+ * 空 = 「未知」，不是「没有相关标签」。条目形态兼容数组 [name, score]
+ * 与对象 {name, category, post_count/frequency}。
+ */
+fun parseRelatedTags(body: String): List<RelatedTag> {
+    val root = runCatching { JSONObject(body) }.getOrNull()
+    val array = root?.optJSONArray("related_tags")
+        ?: runCatching { JSONArray(body) }.getOrNull()
+        ?: return emptyList()
+    return (0 until array.length()).mapNotNull { i ->
+        val pair = array.optJSONArray(i)
+        if (pair != null) {
+            val name = pair.optString(0).takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            return@mapNotNull RelatedTag(name, 0, 0)
+        }
+        val item = array.optJSONObject(i) ?: return@mapNotNull null
+        val name = item.optStringOrNull("name") ?: item.optStringOrNull("tag")
+            ?: return@mapNotNull null
+        RelatedTag(
+            name = name,
+            category = item.optInt("category"),
+            postCount = item.optInt("post_count"),
+        )
+    }
+}
 
 data class UserProfile(
     val id: Long,
@@ -286,6 +370,22 @@ object DanbooruApi {
         }
         val body = request("GET", "/posts.json", params)
         return parsePosts(body)
+    }
+
+    /** 结果数预估。null = 未知（计数超时），不是 0。 */
+    fun fetchPostCount(tagsQuery: String, login: String? = null, apiKey: String? = null): Long? {
+        val params = mutableMapOf("tags" to tagsQuery)
+        if (login != null && apiKey != null) {
+            params["login"] = login
+            params["api_key"] = apiKey
+        }
+        return parsePostCount(request("GET", "/counts/posts.json", params))
+    }
+
+    /** 相关标签。空列表 = 未知（超时空结果被服务端缓存），不是没有。 */
+    fun fetchRelatedTags(queryTag: String): List<RelatedTag> {
+        val body = request("GET", "/related_tag.json", mapOf("query" to queryTag))
+        return parseRelatedTags(body)
     }
 
     fun autocomplete(query: String): List<TagSuggestion> {

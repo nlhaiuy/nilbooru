@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -633,6 +634,69 @@ private fun SearchPanel(
 ) {
     var suggestions by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
     var suggestError by remember { mutableStateOf<String?>(null) }
+    // 结果数预估：null+unknown = 计数超时未知，不是 0 张
+    var postCount by remember { mutableStateOf<Long?>(null) }
+    var countUnknown by remember { mutableStateOf(false) }
+    var countLoading by remember { mutableStateOf(false) }
+    // 相关标签：空+unknown = 超时未知，不是没有相关标签
+    var relatedTags by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
+    var relatedUnknown by remember { mutableStateOf(false) }
+
+    LaunchedEffect(tags, rating) {
+        val query = buildSearchTags(tags, rating)
+        if (query.isBlank()) {
+            postCount = null; countUnknown = false; countLoading = false
+            return@LaunchedEffect
+        }
+        delay(400)
+        countLoading = true
+        try {
+            val count = withContext(Dispatchers.IO) {
+                DanbooruApi.fetchPostCount(query, login = loginName, apiKey = apiKey)
+            }
+            postCount = count
+            countUnknown = count == null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            postCount = null
+            countUnknown = true
+        } finally {
+            countLoading = false
+        }
+    }
+
+    LaunchedEffect(tags) {
+        val seed = tags.lastOrNull { !it.contains(':') }
+        if (seed == null) {
+            relatedTags = emptyList(); relatedUnknown = false
+            return@LaunchedEffect
+        }
+        delay(400)
+        try {
+            val related = withContext(Dispatchers.IO) { DanbooruApi.fetchRelatedTags(seed) }
+                .filter { it.name !in tags && it.name != seed }
+                .take(12)
+            val zhByTag = withContext(Dispatchers.IO) {
+                tagData.lookup(related.map { it.name })
+            }
+            relatedTags = related.map { item ->
+                TagSuggestion(
+                    value = item.name,
+                    label = item.name,
+                    category = item.category,
+                    postCount = item.postCount,
+                    zh = zhByTag[item.name]?.zh?.takeIf { it.isNotBlank() && it != item.name },
+                )
+            }
+            relatedUnknown = related.isEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            relatedTags = emptyList()
+            relatedUnknown = true
+        }
+    }
     // 保存的搜索看更新：打开面板时逐条查最新帖，与上次看到的 id 比较
     var savedNewCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var savedLatestIds by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
@@ -737,6 +801,61 @@ private fun SearchPanel(
                 height = 38.dp,
             )
         }
+        if (tags.isNotEmpty() || rating != RatingFilter.ALL) {
+            Text(
+                when {
+                    countLoading -> "计数中…"
+                    countUnknown -> "结果数未知（计数超时）"
+                    postCount != null -> "约 ${formatCount(postCount!!)} 张"
+                    else -> ""
+                },
+                color = GlasmioTheme.colors.secondaryContent,
+                style = GlasmioTheme.typography.bodySmall,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        if (input.isBlank() && tags.isNotEmpty() && (relatedTags.isNotEmpty() || relatedUnknown)) {
+            Text(
+                "相关标签",
+                color = GlasmioTheme.colors.secondaryContent,
+                style = GlasmioTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+            )
+            if (relatedUnknown) {
+                Text(
+                    "相关标签未知（请求超时）",
+                    color = GlasmioTheme.colors.secondaryContent,
+                    style = GlasmioTheme.typography.bodySmall,
+                )
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (related in relatedTags) {
+                        Row(
+                            Modifier.clip(RoundedCornerShape(50))
+                                .background(GlasmioTheme.colors.elevatedBackground)
+                                .clickable { onTagsChange(tags + related.value) }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(tagCategoryColor(related.category)),
+                            )
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                related.zh ?: related.value,
+                                style = GlasmioTheme.typography.bodyMedium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
         suggestError?.let { message ->
             Text(
                 message,
@@ -817,7 +936,7 @@ private fun SearchPanel(
                         modifier = Modifier.weight(1f)
                             .clickable {
                                 savedLatestIds[saved]?.let { onMarkSavedSeen(saved, it) }
-                                onExecute(saved.split(" ").filter { it.isNotBlank() })
+                                onExecute(splitSearchQuery(saved))
                             },
                     )
                     val newCount = savedNewCounts[saved] ?: 0
@@ -862,7 +981,9 @@ private fun SearchPanel(
     }
 }
 
-fun formatCount(count: Int): String = when {
+fun formatCount(count: Int): String = formatCount(count.toLong())
+
+fun formatCount(count: Long): String = when {
     count >= 1_000_000 -> "%.1fM".format(count / 1_000_000.0)
     count >= 1_000 -> "%.1fk".format(count / 1_000.0)
     else -> count.toString()
