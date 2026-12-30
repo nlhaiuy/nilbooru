@@ -179,7 +179,6 @@ fun ViewerScreen(
     pagingItems: LazyPagingItems<Post>,
     initialIndex: Int,
     loginName: String?,
-    apiKey: String?,
     sharedScope: SharedTransitionScope,
     animatedScope: AnimatedVisibilityScope,
     sharedEnabled: Boolean,
@@ -300,7 +299,7 @@ fun ViewerScreen(
     BackHandler(enabled = !detailOpen && !videoFullscreen) { onClose() }
 
     fun toggleFavorite(post: Post) {
-        if (loginName == null || apiKey == null) {
+        if (loginName == null) {
             onNeedLogin()
             return
         }
@@ -670,7 +669,6 @@ fun ViewerScreen(
                 // lambda 延迟读缓存：只有标签区读这个状态，重组范围不扩散到整表
                 tagInfos = { tagInfoCache[post.id] ?: emptyMap() },
                 loginName = loginName,
-                apiKey = apiKey,
                 showMessage = showMessage,
                 repository = repository,
                 onTagSearch = { tag ->
@@ -1137,7 +1135,6 @@ private fun DetailContent(
     tagData: TagDataController,
     tagInfos: () -> Map<String, TagInfo>,
     loginName: String?,
-    apiKey: String?,
     showMessage: (String) -> Unit,
     repository: DataRepository,
     onTagSearch: (String) -> Unit,
@@ -1244,7 +1241,7 @@ private fun DetailContent(
             Column {
                 Spacer(Modifier.size(20.dp))
                 GlasmioDivider()
-                FavoriteGroupSection(post, repository, loginName, apiKey, showMessage)
+                FavoriteGroupSection(post, repository, loginName, showMessage)
             }
         }
         item(key = "pools") {
@@ -1253,13 +1250,13 @@ private fun DetailContent(
         item(key = "comments") {
             Column {
                 GlasmioDivider()
-                CommentSection(post, repository, loginName, apiKey, showMessage)
+                CommentSection(post, repository, loginName, showMessage)
             }
         }
         item(key = "similar") {
             Column {
                 GlasmioDivider()
-                SimilarSection(post, repository, loginName, apiKey, showMessage, onTagSearch)
+                SimilarSection(post, repository, loginName, showMessage, onTagSearch)
             }
         }
         item(key = "links") {
@@ -1484,7 +1481,6 @@ private fun FavoriteGroupSection(
     post: Post,
     repository: DataRepository,
     loginName: String?,
-    apiKey: String?,
     showMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -1513,7 +1509,7 @@ private fun FavoriteGroupSection(
     DetailDisclosureRow(
         title = "收藏分组",
         value = when {
-            loginName == null || apiKey == null -> "未登录"
+            loginName == null -> "未登录"
             loaded && joinedCount > 0 -> "已加入 $joinedCount 个"
             else -> null
         },
@@ -1526,7 +1522,7 @@ private fun FavoriteGroupSection(
         exit = shrinkVertically(),
     ) {
         Column(Modifier.padding(bottom = 14.dp)) {
-            if (loginName == null || apiKey == null) {
+            if (loginName == null) {
                 Text("登录后可加入收藏分组", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
                 return@Column
             }
@@ -1650,7 +1646,6 @@ private fun CommentSection(
     post: Post,
     repository: DataRepository,
     loginName: String?,
-    apiKey: String?,
     showMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -1716,7 +1711,7 @@ private fun CommentSection(
                     }
                 }
             }
-            if (loginName != null && apiKey != null) {
+            if (loginName != null) {
                 Row(
                     Modifier.fillMaxWidth().padding(top = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1755,7 +1750,6 @@ private fun SimilarSection(
     post: Post,
     repository: DataRepository,
     loginName: String?,
-    apiKey: String?,
     showMessage: (String) -> Unit,
     onTagSearch: (String) -> Unit,
 ) {
@@ -1768,7 +1762,7 @@ private fun SimilarSection(
     ) {
         Text("相似图", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         GlasmioButton(onClick = {
-            if (loginName == null || apiKey == null) {
+            if (loginName == null) {
                 showMessage("登录后可使用以图搜图")
                 return@GlasmioButton
             }

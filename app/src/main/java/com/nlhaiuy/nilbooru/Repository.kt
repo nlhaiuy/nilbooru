@@ -32,6 +32,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -160,6 +162,20 @@ interface DataDao {
     @Query("DELETE FROM feed_remote_keys WHERE cacheKey = :key")
     suspend fun deleteFeedRemoteKey(key: String)
 
+    // cacheKey 形如 "账号\n查询"：取换行前段判账号归属（不用 LIKE，
+    // 用户名含 _ 会被当通配符）
+    @Query(
+        "DELETE FROM feed_posts WHERE " +
+            "substr(cacheKey, 1, instr(cacheKey, char(10)) - 1) != :auth",
+    )
+    suspend fun deleteFeedPostsOfOtherAccounts(auth: String)
+
+    @Query(
+        "DELETE FROM feed_remote_keys WHERE " +
+            "substr(cacheKey, 1, instr(cacheKey, char(10)) - 1) != :auth",
+    )
+    suspend fun deleteFeedRemoteKeysOfOtherAccounts(auth: String)
+
     // 收藏分组
     @Query("SELECT * FROM fav_groups WHERE owner = :owner ORDER BY sortIndex")
     fun observeGroups(owner: String): Flow<List<FavGroupEntity>>
@@ -175,6 +191,9 @@ interface DataDao {
 
     @Query("DELETE FROM fav_groups WHERE owner = :owner AND id = :id")
     suspend fun deleteGroup(owner: String, id: Long)
+
+    @Query("DELETE FROM fav_groups WHERE owner != :owner")
+    suspend fun deleteGroupsOfOtherAccounts(owner: String)
 
     // 保存的搜索
     @Query("SELECT * FROM saved_searches ORDER BY sortIndex")
@@ -643,6 +662,27 @@ class DataRepository(
      * 收藏切换不跳位），下次切到该 feed 建新流时 initialize
      * 无远程键首拉 REFRESH 整表替换。不阻塞调用方。
      */
+    /**
+     * 账号隔离清理：退出/换账号时删其它账号的私有缓存——登录态
+     * feed（收藏/分组等结果）与收藏分组表；保留 keepAuth 自己的
+     * （退出时 keepAuth="" 只留匿名缓存）。黑名单/保存的搜索是
+     * 本地数据（并集同步语义），不在此删，声明如此。
+     * 与账号写操作同一把 Mutex 串行，不与在跑的同步交错。
+     */
+    suspend fun clearPrivateCache(keepAuth: String) {
+        accountMutex.withLock {
+            withContext(Dispatchers.IO) {
+                db.useWriterConnection { connection ->
+                    connection.immediateTransaction {
+                        dao.deleteFeedPostsOfOtherAccounts(keepAuth)
+                        dao.deleteFeedRemoteKeysOfOtherAccounts(keepAuth)
+                        dao.deleteGroupsOfOtherAccounts(keepAuth)
+                    }
+                }
+            }
+        }
+    }
+
     fun invalidateFeed(tagsQuery: String) {
         val key = feedKey(tagsQuery)
         scope.launch(Dispatchers.IO) {

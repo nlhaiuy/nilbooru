@@ -213,7 +213,6 @@ fun HomeScreen(
     onCheckBadges: () -> Unit = {},
     repository: DataRepository,
     loginName: String? = null,
-    apiKey: String? = null,
     onBrowseGroup: (Long, String) -> Unit = { _, _ -> },
     onOpenSavedSearch: (String) -> Unit = {},
     showMessage: (String) -> Unit = {},
@@ -265,8 +264,7 @@ fun HomeScreen(
             ) {
                 // 收藏页：收藏分组作瀑布流整行表头随列表滚走（设置里不再放）；
                 // 收藏为空/加载中/失败时分组照常显示，不被空状态吞掉
-                val showGroups = tab == HomeTab.FAV && !isSearch &&
-                    loginName != null && apiKey != null
+                val showGroups = tab == HomeTab.FAV && !isSearch && loginName != null
                 // 保存的搜索在收藏页（分组之下、图片流之上），未登录本地也照常显示
                 val showSaved = tab == HomeTab.FAV && !isSearch && savedSearches.isNotEmpty()
                 LazyVerticalStaggeredGrid(
@@ -287,7 +285,6 @@ fun HomeScreen(
                             FavoriteGroupManageSection(
                                 repository,
                                 loginName!!,
-                                apiKey!!,
                                 onBrowseGroup,
                                 showMessage,
                             )
@@ -307,7 +304,6 @@ fun HomeScreen(
                                 onOpenSavedSearch = onOpenSavedSearch,
                                 onDeleteSavedSearch = onDeleteSavedSearch,
                                 loginName = loginName,
-                                apiKey = apiKey,
                             )
                         }
                     }
@@ -1276,7 +1272,6 @@ private fun SavedSearchSection(
     onOpenSavedSearch: (String) -> Unit,
     onDeleteSavedSearch: (String) -> Unit,
     loginName: String?,
-    apiKey: String?,
 ) {
     var tagInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
     LaunchedEffect(savedSearches, tagData.readyVersion) {
@@ -1339,7 +1334,6 @@ private fun SavedSearchSection(
 private fun FavoriteGroupManageSection(
     repository: DataRepository,
     loginName: String,
-    apiKey: String,
     onBrowseGroup: (Long, String) -> Unit,
     showMessage: (String) -> Unit,
 ) {

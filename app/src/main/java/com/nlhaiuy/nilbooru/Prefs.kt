@@ -1,22 +1,109 @@
 package com.nlhaiuy.nilbooru
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
-/** 应用私有存储：登录信息。API key 只存本机，不进日志。 */
+/**
+ * 应用私有存储。登录凭据是唯一真相源：用户名与 API key 用
+ * Android Keystore 里的 AES-256-GCM 密钥加密后存 SharedPreferences
+ * （密钥不出 Keystore、不可导出；EncryptedSharedPreferences 已被
+ * Jetpack 弃用，官方现行做法即 Keystore 直管）。旧版明文凭据在
+ * 首次读取时迁移为密文并删明文。界面状态只镜像用户名做显示，
+ * api_key 不进 UiState/Bundle/日志，Repository 每次现读本存储。
+ * 解密失败（密钥被系统失效等）视为未登录并清掉密文，不崩不造假。
+ */
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("nilbooru", Context.MODE_PRIVATE)
 
     var loginName: String?
-        get() = sp.getString(KEY_LOGIN, null)
-        set(value) {
-            sp.edit().putString(KEY_LOGIN, value).apply()
-        }
+        get() = readCredential(KEY_LOGIN_ENC, KEY_LOGIN)
+        set(value) = writeCredential(KEY_LOGIN_ENC, KEY_LOGIN, value)
 
     var apiKey: String?
-        get() = sp.getString(KEY_API_KEY, null)
-        set(value) {
-            sp.edit().putString(KEY_API_KEY, value).apply()
+        get() = readCredential(KEY_API_KEY_ENC, KEY_API_KEY)
+        set(value) = writeCredential(KEY_API_KEY_ENC, KEY_API_KEY, value)
+
+    private fun readCredential(encKey: String, legacyKey: String): String? {
+        val stored = sp.getString(encKey, null)
+        if (stored != null) {
+            val plain = decrypt(stored)
+            if (plain == null) {
+                // 密文解不开（Keystore 密钥失效）：清掉，按未登录处理
+                sp.edit().remove(encKey).apply()
+            }
+            return plain
         }
+        // 旧明文迁移：读到即加密落盘并删明文，之后只存密文
+        val legacy = sp.getString(legacyKey, null) ?: return null
+        writeCredential(encKey, legacyKey, legacy)
+        return legacy
+    }
+
+    private fun writeCredential(encKey: String, legacyKey: String, value: String?) {
+        val editor = sp.edit().remove(legacyKey)
+        if (value == null) {
+            editor.remove(encKey)
+        } else {
+            editor.putString(encKey, encrypt(value))
+        }
+        editor.apply()
+    }
+
+    private fun secretKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let {
+            return it.secretKey
+        }
+        val generator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            "AndroidKeyStore",
+        )
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return generator.generateKey()
+    }
+
+    /** 密文格式：Base64(IV) + ":" + Base64(ciphertext)，GCM 随机 IV 每次不同。 */
+    private fun encrypt(plain: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val body = Base64.encodeToString(
+            cipher.doFinal(plain.toByteArray(Charsets.UTF_8)),
+            Base64.NO_WRAP,
+        )
+        return "$iv:$body"
+    }
+
+    private fun decrypt(stored: String): String? = runCatching {
+        val parts = stored.split(":", limit = 2)
+        require(parts.size == 2)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            secretKey(),
+            GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)),
+        )
+        String(
+            cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)),
+            Charsets.UTF_8,
+        )
+    }.getOrNull()
 
 
     /** 启动时自动检查更新（默认开，设置页开关）。 */
@@ -69,7 +156,10 @@ class Prefs(context: Context) {
         set(value) { sp.edit().putString(KEY_GALLERY_SORT, value).apply() }
 
     fun clearLogin() {
-        sp.edit().remove(KEY_LOGIN).remove(KEY_API_KEY).apply()
+        sp.edit()
+            .remove(KEY_LOGIN).remove(KEY_API_KEY)
+            .remove(KEY_LOGIN_ENC).remove(KEY_API_KEY_ENC)
+            .apply()
     }
 
     init {
@@ -82,6 +172,9 @@ class Prefs(context: Context) {
     private companion object {
         const val KEY_LOGIN = "login_name"
         const val KEY_API_KEY = "api_key"
+        const val KEY_LOGIN_ENC = "login_name_enc"
+        const val KEY_API_KEY_ENC = "api_key_enc"
+        const val KEY_ALIAS = "nilbooru_credentials"
         const val KEY_QUALITY_SAMPLE = "viewer_quality_sample"
         const val KEY_AUTO_UPDATE = "auto_update"
         const val KEY_VIDEO_MUTED = "video_muted"

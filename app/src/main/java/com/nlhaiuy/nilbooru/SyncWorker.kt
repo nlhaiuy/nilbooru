@@ -30,10 +30,20 @@ class SyncWorker(
         val name = prefs.loginName
         val key = prefs.apiKey
         if (name == null || key == null) return Result.success()
+        // 凭据每次现读 Prefs：worker 跑动中换账号时同步守卫能发现，
+        // 不拿启动时快照把旧账号数据串写下去
         val repository = DataRepository(
             applicationContext,
             CoroutineScope(Dispatchers.IO),
-        ) { name to key }
+        ) {
+            val currentName = prefs.loginName
+            val currentKey = prefs.apiKey
+            if (currentName != null && currentKey != null) {
+                currentName to currentKey
+            } else {
+                null
+            }
+        }
         repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
         val ok = repository.syncAccount()
         return if (ok) Result.success() else Result.retry()

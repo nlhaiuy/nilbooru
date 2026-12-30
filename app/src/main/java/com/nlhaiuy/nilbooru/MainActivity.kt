@@ -258,7 +258,6 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     val gallerySearchTags = state.gallerySearchTags
     val viewerOpen = state.viewerOpen
     val loginName = state.loginName
-    val apiKey = state.apiKey
     val blacklistTags = state.blacklistTags
     val savedEntities = state.savedEntities
     val savedSearches = savedEntities.map { it.query }
@@ -507,7 +506,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         val target = state.pendingGridScroll
                         if (target != null && pagingItems.itemCount > 0) {
                             val headerOffset = if (tab == HomeTab.FAV && !feed.query.isSearch) {
-                                (if (loginName != null && apiKey != null) 1 else 0) +
+                                (if (loginName != null) 1 else 0) +
                                     (if (savedSearches.isNotEmpty()) 1 else 0)
                             } else {
                                 0
@@ -565,7 +564,6 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         },
                         onDeleteSavedSearch = { saved -> vm.deleteSavedSearch(saved) },
                         loginName = loginName,
-                        apiKey = apiKey,
                         onBrowseGroup = { groupId, name ->
                             // 分组在收藏页内打开，返回落点仍是收藏；
                             // 用 favgroup:<id> 查，不靠名字解析
@@ -602,7 +600,6 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         pagingItems = pagingItems,
                         initialIndex = state.viewerIndex,
                         loginName = loginName,
-                        apiKey = apiKey,
                         sharedScope = sharedScope,
                         animatedScope = animatedScope,
                         sharedEnabled = state.sharedEnabled,
@@ -647,11 +644,13 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 },
                 onLogin = { name, key -> vm.onLogin(name, key) },
                 onLogout = {
-                    prefs.clearLogin()
-                    vm.update { it.copy(loginName = null, apiKey = null) }
+                    vm.onLogout()
                     if (tab == HomeTab.FAV) {
                         vm.update { it.copy(tab = HomeTab.GALLERY, gallerySearchTags = null) }
                         vm.loadFeed(galleryQuery(sort, filter))
+                    } else {
+                        // 当前 feed 换匿名 cacheKey 重拉，不看旧账号缓存
+                        vm.reloadCurrentFeed()
                     }
                     showMessage("已退出登录")
                 },

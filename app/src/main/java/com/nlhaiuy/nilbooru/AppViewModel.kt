@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
  * 当前 feed 身份（查询串/标题/是否搜索/标签搜索标签）、
  * 查看器开合与当前页下标/帖 id、每 feed 网格滚动位置（index+offset）。
  *
- * 不进 SavedState（声明）：登录名/API key（Prefs 本机存储，凭据不进
+ * 不进 SavedState（声明）：登录名/API key（Prefs Keystore 加密存储，凭据不进
  * Bundle）、黑名单/保存的搜索（Room 单一数据源）、分页数据（Room）、
  * toast/筛选 sheet 开合/共享转场标志/待滚动目标/可见范围（瞬态）、
  * 搜索框光标选区（由输入文本重建）、更新/标签数据进度（控制器内存态，
@@ -59,8 +59,8 @@ data class AppUiState(
     val lastVisibleRange: IntRange = 0..0,
     val filterSheetOpen: Boolean = false,
     val toastMessage: String? = null,
+    /** 仅显示用镜像；凭据唯一真相在 Prefs 加密存储，api_key 不进状态。 */
     val loginName: String? = null,
-    val apiKey: String? = null,
     val autoUpdate: Boolean = true,
     val blacklistTags: Set<String> = emptySet(),
     val savedEntities: List<SavedSearchEntity> = emptyList(),
@@ -78,10 +78,11 @@ class AppViewModel(
     private val appContext = application.applicationContext
     val prefs = Prefs(appContext)
 
+    // 凭据现读 Prefs（唯一真相）：换账号/退出后旧同步的守卫靠它
+    // 发现凭据已变，不把旧账号数据串写到新账号。
     val repository = DataRepository(appContext, viewModelScope) {
-        val state = _uiState.value
-        val name = state.loginName
-        val key = state.apiKey
+        val name = prefs.loginName
+        val key = prefs.apiKey
         if (name != null && key != null) name to key else null
     }
 
@@ -137,7 +138,7 @@ class AppViewModel(
                     if (count > 0) SyncWork.enqueue(appContext)
                 }
             }
-            if (restored.loginName != null && restored.apiKey != null) syncNow()
+            if (restored.loginName != null) syncNow()
         }
         if (prefs.autoUpdate) updater.autoCheck()
         tagData.checkAndUpdate()
@@ -155,7 +156,6 @@ class AppViewModel(
             ?.let { name -> HomeTab.entries.firstOrNull { it.name == name } }
             ?: HomeTab.GALLERY
         val loginName = prefs.loginName
-        val apiKey = prefs.apiKey
         // 收藏页恢复但已退出登录：回图库根，不停在无账号的收藏流
         val effectiveTab = if (tab == HomeTab.FAV && loginName == null) HomeTab.GALLERY else tab
         val savedQuery = handle.get<String>(KEY_FEED_QUERY)
@@ -187,7 +187,6 @@ class AppViewModel(
             viewerIndex = handle.get<Int>(KEY_VIEWER_INDEX) ?: 0,
             viewerPostId = handle.get<Long>(KEY_VIEWER_POST_ID),
             loginName = loginName,
-            apiKey = apiKey,
             autoUpdate = prefs.autoUpdate,
             blacklistTags = prefs.blacklistTags,
         )
@@ -280,8 +279,7 @@ class AppViewModel(
 
     fun syncNow() {
         if (syncJob?.isActive == true) return
-        val state = _uiState.value
-        if (state.loginName == null || state.apiKey == null) return
+        if (_uiState.value.loginName == null) return
         syncJob = viewModelScope.launch {
             val ok = repository.syncAccount()
             update { it.copy(syncFailed = !ok) }
@@ -295,11 +293,36 @@ class AppViewModel(
     fun onLogin(name: String, key: String) {
         prefs.loginName = name
         prefs.apiKey = key
-        update { it.copy(loginName = name, apiKey = key) }
+        update { it.copy(loginName = name, syncFailed = false) }
+        // 当前 feed 换新账号的 cacheKey 重拉，旧账号私有缓存先清
+        reloadCurrentFeed()
         viewModelScope.launch {
+            repository.clearPrivateCache(keepAuth = name)
             repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
             syncNow()
         }
+    }
+
+    fun onLogout() {
+        prefs.clearLogin()
+        update { it.copy(loginName = null, syncFailed = false) }
+        viewModelScope.launch {
+            // 退出清私有缓存（登录态 feed + 分组），匿名缓存保留；
+            // 黑名单/保存的搜索是本地数据（并集同步语义）保留，声明如此
+            repository.clearPrivateCache(keepAuth = "")
+        }
+    }
+
+    /** 按当前凭据重算 cacheKey 重载当前 feed（登录/退出后调用）。 */
+    fun reloadCurrentFeed() {
+        val state = _uiState.value
+        feed.load(
+            FeedQuery(
+                tagsQuery = state.feedTagsQuery,
+                title = state.feedTitle,
+                isSearch = state.feedIsSearch,
+            ),
+        )
     }
 
     fun addSavedSearch(query: String) {

@@ -107,6 +107,8 @@ private suspend fun DataRepository.refreshGroupsLocked(
     owner: String,
     force: Boolean,
 ): Boolean = withContext(Dispatchers.IO) {
+    // 换账号后旧界面的刷新不写：owner 必须与当前凭据一致
+    if (credentials()?.first != owner) return@withContext false
     val local = dao.groups(owner)
     val fetchedAt = local.maxOfOrNull { it.fetchedAt } ?: 0L
     if (!force && local.isNotEmpty() &&
@@ -141,7 +143,8 @@ suspend fun DataRepository.renameGroup(
     name: String,
 ): Result<Unit> = accountMutex.withLock {
     withContext(Dispatchers.IO) {
-        val auth = credentials() ?: return@withContext Result.failure(Exception("未登录"))
+        val auth = credentials()?.takeIf { it.first == owner }
+            ?: return@withContext Result.failure(Exception("未登录或账号已切换"))
         val groups = dao.groups(owner)
         val before = groups.firstOrNull { it.id == groupId }
             ?: return@withContext Result.failure(Exception("分组不存在"))
@@ -166,7 +169,8 @@ suspend fun DataRepository.renameGroup(
 suspend fun DataRepository.deleteGroup(owner: String, groupId: Long): Result<Unit> =
     accountMutex.withLock {
         withContext(Dispatchers.IO) {
-            val auth = credentials() ?: return@withContext Result.failure(Exception("未登录"))
+            val auth = credentials()?.takeIf { it.first == owner }
+            ?: return@withContext Result.failure(Exception("未登录或账号已切换"))
             val before = dao.groups(owner).firstOrNull { it.id == groupId }
                 ?: return@withContext Result.failure(Exception("分组不存在"))
             dao.deleteGroup(owner, groupId)
@@ -192,7 +196,8 @@ suspend fun DataRepository.toggleGroupPost(
     joined: Boolean,
 ): Result<Unit> = accountMutex.withLock {
     withContext(Dispatchers.IO) {
-        val auth = credentials() ?: return@withContext Result.failure(Exception("未登录"))
+        val auth = credentials()?.takeIf { it.first == owner }
+            ?: return@withContext Result.failure(Exception("未登录或账号已切换"))
         val before = dao.groups(owner).firstOrNull { it.id == groupId }
             ?: return@withContext Result.failure(Exception("分组不存在"))
         val ids = before.postIdsJson.split(',').mapNotNull { it.toLongOrNull() }
@@ -231,7 +236,8 @@ suspend fun DataRepository.createGroupAndAdd(
     postId: Long,
 ): Result<Unit> = accountMutex.withLock {
     withContext(Dispatchers.IO) {
-        val auth = credentials() ?: return@withContext Result.failure(Exception("未登录"))
+        val auth = credentials()?.takeIf { it.first == owner }
+            ?: return@withContext Result.failure(Exception("未登录或账号已切换"))
         try {
             refreshGroupsLocked(owner, force = true)
             val local = dao.groups(owner)
@@ -337,7 +343,10 @@ suspend fun DataRepository.addSavedSearch(query: String): Boolean =
             val pushed = runCatching {
                 api.createSavedSearch(query, auth)
             }.isSuccess
-            if (pushed) dao.upsertSavedSearch(entity.copy(pendingCreate = false))
+            // 推完发现已换账号：不标已推，留 pending 给新账号同步判定
+            if (pushed && credentials() == auth) {
+                dao.upsertSavedSearch(entity.copy(pendingCreate = false))
+            }
             !pushed
         }
     }
@@ -359,8 +368,8 @@ suspend fun DataRepository.deleteSavedSearch(query: String): Boolean =
                     .filter { it.query == query }
                     .forEach { api.deleteSavedSearch(it.id, auth) }
             }.isSuccess
-            if (deleted) dao.deleteSavedSearch(query)
-            !deleted
+            if (deleted && credentials() == auth) dao.deleteSavedSearch(query)
+            !deleted || credentials() != auth
         }
     }
 
@@ -514,6 +523,7 @@ private suspend fun DataRepository.pushBlacklistLocked(): Boolean {
             mapOf("blacklisted_tags" to tags.sorted().joinToString("\n")),
             auth,
         )
+        if (credentials() != auth) return false
         db.useWriterConnection { connection ->
             connection.immediateTransaction {
                 dao.deleteAllBlacklist()
@@ -543,6 +553,8 @@ suspend fun DataRepository.syncAccount(): Boolean = accountMutex.withLock {
         try {
             var allOk = true
             val profile = api.fetchProfile(auth)
+            // 同步中途换账号：旧账号数据不串写，整轮中止等新账号同步
+            if (credentials() != auth) return@withContext false
             // 黑名单
             if (dao.meta(META_BLACKLIST_DIRTY) == "1") {
                 if (!pushBlacklistLocked()) allOk = false
@@ -593,8 +605,10 @@ suspend fun DataRepository.syncAccount(): Boolean = accountMutex.withLock {
                     }
                 }
             }
+            if (credentials() != auth) return@withContext false
             // 保存的搜索（远程分页拉全）
             val remote = api.fetchSavedSearches(auth)
+            if (credentials() != auth) return@withContext false
             val remoteByQuery = remote.associateBy { it.query }
             var nextIndex = (dao.savedSearches().maxOfOrNull { it.sortIndex } ?: -1) + 1
             for (entity in dao.savedSearches()) {
