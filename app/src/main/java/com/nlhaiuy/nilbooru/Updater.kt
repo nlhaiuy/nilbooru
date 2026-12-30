@@ -1,6 +1,7 @@
 package com.nlhaiuy.nilbooru
 
 import android.app.Activity
+import android.content.Context
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
@@ -56,11 +57,22 @@ class InstallUserService : IInstallService.Stub() {
 
 private data class ReleaseInfo(val tag: String, val number: Int, val apkUrl: String, val apkSize: Long)
 
+/**
+ * 更新控制器由 ViewModel 持有（配置变更不重建、状态不丢）：
+ * 只持 applicationContext，Activity 仅弱引用（通知权限请求用），
+ * 界面每次组合 attach 当前 Activity，不泄漏已销毁的 Activity。
+ */
 class UpdateController(
-    private val activity: Activity,
+    context: Context,
     private val scope: CoroutineScope,
     private val canInstallNow: () -> Boolean,
 ) {
+    private val appContext = context.applicationContext
+    private var activityRef = java.lang.ref.WeakReference<Activity>(null)
+
+    fun attachActivity(activity: Activity) {
+        activityRef = java.lang.ref.WeakReference(activity)
+    }
     val versionName: String
     val versionCode: Long
 
@@ -81,7 +93,7 @@ class UpdateController(
     private var autoInstallAttemptedVersion = -1
 
     init {
-        val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
+        val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
         versionName = info.versionName ?: "?"
         versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
     }
@@ -150,7 +162,7 @@ class UpdateController(
             }
             status = "发现新版 ${release.tag}，正在下载…"
             if (!manual) downloadProgress = if (release.apkSize > 0) 0f else -1f
-            DownloadNotify.requestPermission(activity)
+            activityRef.get()?.let { DownloadNotify.requestPermission(it) }
             val apk = downloadViaService(release, showProgress = !manual)
             downloaded = apk
             if (!manual) downloadProgress = 1f
@@ -258,7 +270,7 @@ class UpdateController(
     private suspend fun downloadViaService(release: ReleaseInfo, showProgress: Boolean): File {
         val key = DownloadService.updateKey(release.tag)
         // 按本次 runId 等结果：旧完成态不冒充本次，进行中任务复用同一 runId
-        val runId = DownloadService.startUpdate(activity, release.tag, release.apkUrl, release.apkSize)
+        val runId = DownloadService.startUpdate(appContext, release.tag, release.apkUrl, release.apkSize)
         val progressJob = scope.launch {
             DownloadTasks.states.collect { states ->
                 val state = states[key] ?: return@collect
@@ -338,7 +350,7 @@ class UpdateController(
 
     private suspend fun bindInstallService(): IInstallService {
         val args = Shizuku.UserServiceArgs(
-            ComponentName(activity.packageName, InstallUserService::class.java.name),
+            ComponentName(appContext.packageName, InstallUserService::class.java.name),
         )
             .daemon(false)
             .processNameSuffix("installer")
@@ -368,7 +380,7 @@ class UpdateController(
         val connection = serviceConnection ?: return
         serviceConnection = null
         val args = Shizuku.UserServiceArgs(
-            ComponentName(activity.packageName, InstallUserService::class.java.name),
+            ComponentName(appContext.packageName, InstallUserService::class.java.name),
         )
             .daemon(false)
             .processNameSuffix("installer")
@@ -379,8 +391,8 @@ class UpdateController(
 
     private fun installViaSystem(apk: File) {
         val uri: Uri = FileProvider.getUriForFile(
-            activity,
-            "${activity.packageName}.fileprovider",
+            appContext,
+            "${appContext.packageName}.fileprovider",
             apk,
         )
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -388,7 +400,7 @@ class UpdateController(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { activity.startActivity(intent) }
+        runCatching { appContext.startActivity(intent) }
             .onFailure { status = "无法打开系统安装器：${it.message}" }
     }
 

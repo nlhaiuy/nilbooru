@@ -5,6 +5,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -28,14 +33,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -89,10 +92,7 @@ import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
 import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
 import io.github.neoruaa.glasmio.ui.GlasmioSearchToken
 import io.github.neoruaa.glasmio.ui.GlasmioTabItem
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.paging.compose.collectAsLazyPagingItems
 
 /** 底栏位置按 Glasmio demo（SampleBottomBar）做法，底栏/搜索栏/内容留白共用一份。 */
@@ -169,13 +169,16 @@ private fun Modifier.floatingSearchPosition(
 }
 
 class MainActivity : ComponentActivity() {
+    // 状态层 ViewModel：配置变更不重建，SavedStateHandle 恢复进程回收
+    private val viewModel: AppViewModel by viewModels { AppViewModel.Factory }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         showCrashDialogIfNeeded()
         setContent {
             GlasmioTheme(isDark = isSystemInDarkTheme()) {
-                AppRoot(this)
+                AppRoot(this, viewModel)
             }
         }
     }
@@ -224,165 +227,131 @@ private fun queryForTab(
  * 根组织：网格与查看器同一转场面（compare-8 接法）。
  * SharedTransitionLayout + AnimatedContent(open)，容器淡化打开 220 / 关闭 170，
  * 共享元素在 overlay 渲染、不受父级 alpha 影响；不叠整屏缩放。
- * feed / gridState / 搜索状态全部 hoist 到 AnimatedContent 之外，
- * 开关查看器不丢列表与滚动位置。
+ * 全部界面状态在 AppViewModel（StateFlow + SavedStateHandle）：
+ * 配置变更/进程回收不丢 tab/搜索/查看器/排序筛选/滚动；
+ * 每 feed 独立网格滚动状态，切页恢复各自位置。
+ * 重按当前 tab 按 iOS 标准：已在根则动画回顶，不在根（搜索/分组/
+ * 保存的搜索）先回根；设置页重按回顶。
  */
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun AppRoot(activity: MainActivity) {
+private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
+    val state by vm.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    val prefs = remember { Prefs(activity) }
-    // 黑名单/保存的搜索读 Room 本地（离线优先），旧 Prefs 数据一次性导入
-    var blacklistTags by remember { mutableStateOf(prefs.blacklistTags) }
-    var savedEntities by remember { mutableStateOf<List<SavedSearchEntity>>(emptyList()) }
+    val prefs = vm.prefs
+    val repository = vm.repository
+    val feed = vm.feed
+    val updater = vm.updater
+    val tagData = vm.tagData
+    SideEffect { vm.attachActivity(activity) }
+
+    val tab = state.tab
+    val settingsOpen = state.settingsOpen
+    val searchPanelOpen = state.searchPanelOpen
+    val searchInput = state.searchInput
+    val searchField = state.searchField
+    val searchTags = state.searchTags
+    val filter = state.filter
+    val sort = state.sort
+    val gallerySearchTags = state.gallerySearchTags
+    val viewerOpen = state.viewerOpen
+    val loginName = state.loginName
+    val apiKey = state.apiKey
+    val blacklistTags = state.blacklistTags
+    val savedEntities = state.savedEntities
     val savedSearches = savedEntities.map { it.query }
     val savedSearchSeen = savedEntities.mapNotNull { entity ->
         entity.seenLatestId?.let { entity.query to it }
     }.toMap()
-    var loginName by remember { mutableStateOf(prefs.loginName) }
-    var apiKey by remember { mutableStateOf(prefs.apiKey) }
-    val repository = remember {
-        DataRepository(activity, scope) {
-            val name = loginName
-            val key = apiKey
-            if (name != null && key != null) name to key else null
-        }
-    }
-    val feed = remember { FeedPager(scope, repository) }
+    val toastMessage = state.toastMessage
+
     // 单一数据源：网格与查看器读同一个 LazyPagingItems，不抄第二份列表，
     // 点卡片的下标与查看器页码恒指同一帖，shared transition key 对齐。
+    // 分页流挂 viewModelScope（FeedPager），配置变更不取消。
     val pagingItems = feed.pagingData.collectAsLazyPagingItems()
-    LaunchedEffect(repository) {
-        repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
-        launch { repository.observeBlacklist().collect { blacklistTags = it } }
-        launch { repository.observeSavedSearches().collect { savedEntities = it } }
-    }
-    val gridState = rememberLazyStaggeredGridState()
-    var toastMessage by remember { mutableStateOf<String?>(null) }
 
-    var tab by remember { mutableStateOf(HomeTab.GALLERY) }
-    var autoUpdate by remember { mutableStateOf(prefs.autoUpdate) }
-    var settingsOpen by remember { mutableStateOf(false) }
-    var searchPanelOpen by remember { mutableStateOf(false) }
-    var searchInput by remember { mutableStateOf("") }
-    var searchField by remember { mutableStateOf(TextFieldValue()) }
-    var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
-    // 图库/搜索共用一份筛选，持久化；收藏页不生效
-    var filter by remember { mutableStateOf(FeedFilter.decode(prefs.feedFilter)) }
-    // 顶栏排序：图库与标签搜索共用，持久化；旧版筛选里的排序迁移过来
-    var sort by remember {
-        mutableStateOf(
-            prefs.gallerySort?.let { GallerySort.fromName(it) }
-                ?: FeedFilter.legacySort(prefs.feedFilter)
-                ?: GallerySort.LATEST,
-        )
-    }
-    var filterSheetOpen by remember { mutableStateOf(false) }
-    // 当前 feed 若是标签搜索，记住标签串，改筛选时按新筛选重查；
-    // 分组/保存的搜索/收藏流为 null，改筛选不刷新它们
-    var gallerySearchTags by remember { mutableStateOf<List<String>?>(null) }
-
-    var viewerOpen by remember { mutableStateOf(false) }
-    var viewerInitialIndex by remember { mutableIntStateOf(0) }
-    var viewerCurrentIndex by remember { mutableIntStateOf(0) }
-    var sharedTargetPostId by remember { mutableStateOf<Long?>(null) }
-    var sharedEnabled by remember { mutableStateOf(true) }
-    var pendingGridScroll by remember { mutableStateOf<Int?>(null) }
-    var lastVisibleRange by remember { mutableStateOf(0..0) }
-
-    // 每屏一个玻璃采样源（内容层登记，chrome/横幅/toast 采样折射）
-
-    // 自动更新只在不在查看器时安装，避免打断看图
-    val updater = remember { UpdateController(activity, scope) { !viewerOpen } }
-    val tagData = remember { TagDataController(activity, scope) }
-
-    LaunchedEffect(Unit) {
-        // 冷启动：先显示 Room 缓存，过期由 RemoteMediator.initialize 后台刷新
-        feed.load(galleryQuery(sort, filter))
-        if (prefs.autoUpdate) updater.autoCheck()
-        tagData.checkAndUpdate()
+    // 当前 feed 的独立滚动状态；滚动位置持续写 SavedState（进程回收恢复）
+    val feedScrollKey = vm.feedScrollKey(state)
+    val gridState = vm.gridStateFor(feedScrollKey)
+    LaunchedEffect(gridState, feedScrollKey) {
+        snapshotFlow {
+            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) -> vm.saveGridScroll(feedScrollKey, index, offset) }
     }
 
-    // 账号同步：黑名单/保存搜索与 Danbooru 账号合并，结果写 Room，
-    // 界面读本地。保存搜索即标签订阅，新帖徽标在收藏页显示。
-    LaunchedEffect(loginName, apiKey) {
-        if (loginName == null || apiKey == null) return@LaunchedEffect
-        repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
-        repository.syncAccount()
-    }
-
-    fun deleteSavedSearchEverywhere(saved: String) {
-        // 先本地标记删除（界面立即消失），推账号失败留 pending 下次同步补推
-        scope.launch { repository.deleteSavedSearch(saved) }
-    }
-
-    // 非冷启动回到前台也检查更新，每次都查
+    // 非冷启动回到前台也检查更新/标签数据，每次都查
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                if (prefs.autoUpdate) updater.autoCheck()
-                tagData.checkAndUpdate()
-            }
+            if (event == Lifecycle.Event.ON_RESUME) vm.onResume()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val showMessage: (String) -> Unit = { message ->
-        toastMessage = message
-        scope.launch {
-            delay(2600)
-            if (toastMessage == message) toastMessage = null
-        }
-    }
+    val showMessage: (String) -> Unit = { vm.showToast(it) }
 
     fun openPost(index: Int) {
-        viewerInitialIndex = index
-        viewerCurrentIndex = index
-        sharedTargetPostId = pagingItems.peekOrNull(index)?.id
-        sharedEnabled = true
-        viewerOpen = true
+        vm.update {
+            it.copy(
+                viewerIndex = index,
+                viewerPostId = pagingItems.peekOrNull(index)?.id,
+                sharedEnabled = true,
+                viewerOpen = true,
+            )
+        }
     }
 
     fun closeViewer() {
-        val targetIndex = viewerCurrentIndex
-        val range = lastVisibleRange
+        val targetIndex = state.viewerIndex
+        val range = state.lastVisibleRange
         if (targetIndex in (range.first - 4)..(range.last + 4)) {
             // 落点缩略图在网格已组合范围内：共享形变落到对应缩略图
-            sharedEnabled = true
+            vm.update { it.copy(sharedEnabled = true, viewerOpen = false) }
         } else {
             // 翻页太远、落点缩略图未组合：如实降级为淡出关闭，
             // 回到首页后滚动到该帖，不默默跳变
-            sharedEnabled = false
-            pendingGridScroll = targetIndex
+            vm.update {
+                it.copy(
+                    sharedEnabled = false,
+                    pendingGridScroll = targetIndex,
+                    viewerOpen = false,
+                )
+            }
         }
-        viewerOpen = false
     }
 
     fun startSearch(tags: List<String>) {
-        sharedEnabled = false
-        viewerOpen = false
-        settingsOpen = false
-        gallerySearchTags = tags
-        feed.load(searchQuery(tags, filter, sort))
-        pendingGridScroll = 0
+        val query = searchQuery(tags, filter, sort)
+        vm.update {
+            it.copy(
+                sharedEnabled = false,
+                viewerOpen = false,
+                settingsOpen = false,
+                gallerySearchTags = tags,
+            )
+        }
+        vm.loadFeed(query)
+        // 执行新搜索回顶（该 feed 之前的位置不带过来）
+        vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
     }
 
     /** 改筛选：存 Prefs，并按新筛选刷新当前图库/搜索 feed 回顶；收藏页不动。 */
     fun applyFilter(updated: FeedFilter) {
         if (updated == filter) return
-        filter = updated
         prefs.feedFilter = updated.encode()
+        vm.update { it.copy(filter = updated) }
         val searchTagsNow = gallerySearchTags
         when {
             searchTagsNow != null -> {
-                feed.load(searchQuery(searchTagsNow, updated, sort))
-                pendingGridScroll = 0
+                val query = searchQuery(searchTagsNow, updated, sort)
+                vm.loadFeed(query)
+                vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
             }
             tab != HomeTab.FAV && !feed.query.isSearch -> {
-                feed.load(queryForTab(tab, loginName, updated, sort))
-                pendingGridScroll = 0
+                val query = queryForTab(tab, loginName, updated, sort)
+                vm.loadFeed(query)
+                vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
             }
             // 收藏页（分组/保存的搜索/我的收藏）不生效，不刷新
         }
@@ -391,17 +360,19 @@ private fun AppRoot(activity: MainActivity) {
     /** 切顶栏排序：存 Prefs，刷新当前图库/标签搜索 feed 回顶；收藏页不显示分段。 */
     fun applySort(updated: GallerySort) {
         if (updated == sort) return
-        sort = updated
         prefs.gallerySort = updated.name
+        vm.update { it.copy(sort = updated) }
         val searchTagsNow = gallerySearchTags
         when {
             searchTagsNow != null -> {
-                feed.load(searchQuery(searchTagsNow, filter, updated))
-                pendingGridScroll = 0
+                val query = searchQuery(searchTagsNow, filter, updated)
+                vm.loadFeed(query)
+                vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
             }
             tab != HomeTab.FAV && !feed.query.isSearch -> {
-                feed.load(queryForTab(tab, loginName, filter, updated))
-                pendingGridScroll = 0
+                val query = queryForTab(tab, loginName, filter, updated)
+                vm.loadFeed(query)
+                vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
             }
         }
     }
@@ -414,40 +385,49 @@ private fun AppRoot(activity: MainActivity) {
             searchTags
         }
         if (finalTags.isEmpty() && filter.isDefault && sort == GallerySort.LATEST) return
-        searchInput = ""
-        searchField = TextFieldValue()
-        searchPanelOpen = false
+        vm.update {
+            it.copy(
+                searchInput = "",
+                searchField = TextFieldValue(),
+                searchPanelOpen = false,
+            )
+        }
         startSearch(finalTags)
     }
 
-
     fun openFavorites(): Boolean {
-        searchPanelOpen = false
         return if (loginName != null) {
-            settingsOpen = false
             if (tab != HomeTab.FAV) {
-                tab = HomeTab.FAV
-                gallerySearchTags = null
-                feed.load(queryForTab(HomeTab.FAV, loginName, filter, sort))
-                pendingGridScroll = 0
+                vm.update {
+                    it.copy(
+                        searchPanelOpen = false,
+                        settingsOpen = false,
+                        tab = HomeTab.FAV,
+                        gallerySearchTags = null,
+                    )
+                }
+                // 切到收藏恢复收藏 feed 自己的滚动位置，不回顶
+                vm.loadFeed(queryForTab(HomeTab.FAV, loginName, filter, sort))
+            } else {
+                vm.update { it.copy(searchPanelOpen = false, settingsOpen = false) }
             }
             true
         } else {
-            settingsOpen = true
+            vm.update { it.copy(searchPanelOpen = false, settingsOpen = true) }
             showMessage("先登录 Danbooru 账号再看收藏")
             false
         }
     }
 
+    /** 回当前 tab 的根 feed（退出搜索/分组/保存的搜索），恢复根 feed 滚动位置。 */
     fun exitSearch() {
-        gallerySearchTags = null
-        feed.load(queryForTab(tab, loginName, filter, sort))
-        pendingGridScroll = 0
+        vm.update { it.copy(gallerySearchTags = null) }
+        vm.loadFeed(queryForTab(tab, loginName, filter, sort))
     }
 
-    // 首页可见后消费待滚动位置（搜索回顶 / 查看器远距离关闭落点）
-    LaunchedEffect(pendingGridScroll, viewerOpen, pagingItems.itemCount) {
-        val target = pendingGridScroll
+    // 首页可见后消费待滚动位置（查看器远距离关闭落点）
+    LaunchedEffect(state.pendingGridScroll, viewerOpen, pagingItems.itemCount) {
+        val target = state.pendingGridScroll
         if (target != null && !viewerOpen && pagingItems.itemCount > 0) {
             // 收藏页分组/保存的搜索表头占网格前几位，帖子下标整体后移
             val headerOffset = if (tab == HomeTab.FAV && !feed.query.isSearch) {
@@ -460,14 +440,16 @@ private fun AppRoot(activity: MainActivity) {
             gridState.scrollToItem(
                 gridIndex.coerceIn(0, pagingItems.itemCount - 1 + headerOffset),
             )
-            pendingGridScroll = null
+            vm.update { it.copy(pendingGridScroll = null) }
         }
     }
 
-    BackHandler(enabled = settingsOpen) { settingsOpen = false }
+    BackHandler(enabled = settingsOpen) { vm.update { it.copy(settingsOpen = false) } }
     BackHandler(enabled = !viewerOpen && !settingsOpen && feed.query.isSearch) { exitSearch() }
     // 搜索面板打开时返回先关面板（后注册优先于退出搜索）；面板与设置互斥打开
-    BackHandler(enabled = searchPanelOpen && !viewerOpen) { searchPanelOpen = false }
+    BackHandler(enabled = searchPanelOpen && !viewerOpen) {
+        vm.update { it.copy(searchPanelOpen = false) }
+    }
 
     // 键盘高度只在根容器消费一次：页面与底栏一起让位，任何输入法都走同一机制
     // 按 Glasmio demo 的两层接法（sample MainActivity）：
@@ -523,89 +505,99 @@ private fun AppRoot(activity: MainActivity) {
                         showSort = tab != HomeTab.FAV || gallerySearchTags != null,
                         sharedScope = sharedScope,
                         animatedScope = animatedScope,
-                        sharedTargetPostId = sharedTargetPostId,
+                        sharedTargetPostId = state.viewerPostId,
                         transitionRunning = transition.isRunning,
                         onPostClick = { index -> openPost(index) },
                         onExitSearch = { exitSearch() },
                         onSearch = { tags -> startSearch(tags) },
-                        onOpenSettings = { settingsOpen = true },
+                        onOpenSettings = { vm.update { it.copy(settingsOpen = true) } },
                         onOpenFavorites = { openFavorites() },
                         searchPanelOpen = searchPanelOpen,
-                        onSearchPanelOpenChange = { searchPanelOpen = it },
+                        onSearchPanelOpenChange = { open -> vm.update { it.copy(searchPanelOpen = open) } },
                         searchInput = searchInput,
-                        onSearchInputChange = { searchInput = it; if (it.isEmpty()) searchField = TextFieldValue() },
+                        onSearchInputChange = { input -> vm.update { it.copy(searchInput = input, searchField = if (input.isEmpty()) TextFieldValue() else it.searchField) } },
                         searchTags = searchTags,
-                        onSearchTagsChange = { searchTags = it },
+                        onSearchTagsChange = { tags -> vm.update { it.copy(searchTags = tags) } },
                         filter = filter,
-                        onVisibleRangeChange = { range -> lastVisibleRange = range },
+                        onVisibleRangeChange = { range -> if (range != state.lastVisibleRange) vm.update { it.copy(lastVisibleRange = range) } },
                         tagData = tagData,
                         savedSearches = savedSearches,
                         savedSearchSeen = savedSearchSeen,
-                        onMarkSavedSeen = { saved, latestId ->
-                            scope.launch { repository.markSavedSeen(saved, latestId) }
-                        },
+                        onMarkSavedSeen = { saved, latestId -> vm.markSavedSeen(saved, latestId) },
                         savedNewCounts = savedEntities.associate { it.query to it.newCount },
+                        savedNewLowerBounds = savedEntities.associate {
+                            it.query to it.newCountLowerBound
+                        },
                         savedLatestIds = savedEntities.mapNotNull { entity ->
                             entity.latestId?.let { entity.query to it }
                         }.toMap(),
-                        onCheckBadges = { scope.launch { repository.checkSavedBadges() } },
+                        onCheckBadges = { vm.checkBadges() },
                         repository = repository,
                         onSaveSearch = { saved ->
-                            if (saved !in savedSearches) {
-                                scope.launch { repository.addSavedSearch(saved) }
-                                showMessage("已保存搜索")
-                            }
+                            if (saved !in savedSearches) vm.addSavedSearch(saved)
                         },
-                        onDeleteSavedSearch = { saved -> deleteSavedSearchEverywhere(saved) },
+                        onDeleteSavedSearch = { saved -> vm.deleteSavedSearch(saved) },
                         loginName = loginName,
                         apiKey = apiKey,
                         onBrowseGroup = { groupId, name ->
                             // 分组在收藏页内打开，返回落点仍是收藏；
                             // 用 favgroup:<id> 查，不靠名字解析
-                            tab = HomeTab.FAV
-                            gallerySearchTags = null
-                            feed.load(
+                            vm.update { it.copy(tab = HomeTab.FAV, gallerySearchTags = null) }
+                            // 分组 feed 独立滚动状态，再次打开恢复上次位置
+                            vm.loadFeed(
                                 FeedQuery(
                                     tagsQuery = "favgroup:$groupId",
                                     title = name,
                                     isSearch = true,
                                 ),
                             )
-                            pendingGridScroll = 0
                         },
                         onOpenSavedSearch = { saved ->
                             // 保存的搜索在收藏页内打开，返回落点仍是收藏
-                            tab = HomeTab.FAV
-                            settingsOpen = false
-                            searchPanelOpen = false
-                            gallerySearchTags = null
-                            // 保存的搜索在收藏页内，筛选不生效
-                            feed.load(searchQuery(splitSearchQuery(saved), FeedFilter(), GallerySort.LATEST))
-                            pendingGridScroll = 0
+                            vm.update {
+                                it.copy(
+                                    tab = HomeTab.FAV,
+                                    settingsOpen = false,
+                                    searchPanelOpen = false,
+                                    gallerySearchTags = null,
+                                )
+                            }
+                            // 保存的搜索在收藏页内，筛选不生效；独立滚动状态恢复位置
+                            vm.loadFeed(
+                                searchQuery(splitSearchQuery(saved), FeedFilter(), GallerySort.LATEST),
+                            )
                         },
                         showMessage = showMessage,
                     )
                 } else {
                     ViewerScreen(
                         pagingItems = pagingItems,
-                        initialIndex = viewerInitialIndex,
+                        initialIndex = state.viewerIndex,
                         loginName = loginName,
                         apiKey = apiKey,
                         sharedScope = sharedScope,
                         animatedScope = animatedScope,
-                        sharedEnabled = sharedEnabled,
+                        sharedEnabled = state.sharedEnabled,
                         onSettledPage = { index ->
-                            viewerCurrentIndex = index
-                            sharedTargetPostId = pagingItems.peekOrNull(index)?.id
+                            vm.update {
+                                it.copy(
+                                    viewerIndex = index,
+                                    viewerPostId = pagingItems.peekOrNull(index)?.id,
+                                )
+                            }
                             // APPEND 由查看器读 pagingItems[page] 触发 Paging
                             // 官方预取（prefetchDistance），不再触碰尾项 hack
                         },
                         onClose = { closeViewer() },
                         onTagSearch = { tag -> startSearch(listOf(tag)) },
                         onNeedLogin = {
-                            sharedEnabled = false
-                            viewerOpen = false
-                            settingsOpen = true
+                            vm.update {
+                                it.copy(
+                                    sharedEnabled = false,
+                                    viewerOpen = false,
+                                    settingsOpen = true,
+                                )
+                            }
                             showMessage("先登录 Danbooru 账号再收藏")
                         },
                         showMessage = showMessage,
@@ -619,53 +611,44 @@ private fun AppRoot(activity: MainActivity) {
         if (settingsOpen) {
             SettingsScreen(
                 loginName = loginName,
-                autoUpdate = autoUpdate,
+                autoUpdate = state.autoUpdate,
                 onAutoUpdateChange = { enabled ->
-                    autoUpdate = enabled
                     prefs.autoUpdate = enabled
+                    vm.update { it.copy(autoUpdate = enabled) }
                 },
-                onLogin = { name, key ->
-                    loginName = name
-                    apiKey = key
-                    prefs.loginName = name
-                    prefs.apiKey = key
-                },
+                onLogin = { name, key -> vm.onLogin(name, key) },
                 onLogout = {
-                    loginName = null
-                    apiKey = null
                     prefs.clearLogin()
+                    vm.update { it.copy(loginName = null, apiKey = null) }
                     if (tab == HomeTab.FAV) {
-                        tab = HomeTab.GALLERY
-                        gallerySearchTags = null
-                        feed.load(galleryQuery(sort, filter))
-                        pendingGridScroll = 0
+                        vm.update { it.copy(tab = HomeTab.GALLERY, gallerySearchTags = null) }
+                        vm.loadFeed(galleryQuery(sort, filter))
                     }
                     showMessage("已退出登录")
                 },
                 updater = updater,
                 tagData = tagData,
-                onGallery = { settingsOpen = false },
+                onGallery = { vm.update { it.copy(settingsOpen = false) } },
                 onFavorites = { openFavorites() },
                 onSearch = {
-                    settingsOpen = false
-                    searchPanelOpen = true
+                    vm.update { it.copy(settingsOpen = false, searchPanelOpen = true) }
                 },
                 showMessage = showMessage,
                 blacklistTags = blacklistTags,
                 onBlacklistChange = { updated ->
-                    // 先本地（Room）后推账号，失败留 dirty 下次同步补推
-                    blacklistTags = updated
+                    // 先本地（Room）后推账号，失败留 dirty + WorkManager 补推；
                     // 黑名单在分页查询层过滤，Room 自动失效分页源重查
-                    scope.launch { repository.setBlacklist(updated) }
+                    vm.setBlacklist(updated)
                 },
+                scrollState = vm.settingsScrollState,
             )
         }
 
         FilterSheet(
-            visible = filterSheetOpen,
+            visible = state.filterSheetOpen,
             filter = filter,
             onFilterChange = { applyFilter(it) },
-            onDismiss = { filterSheetOpen = false },
+            onDismiss = { vm.update { it.copy(filterSheetOpen = false) } },
         )
         }
         }
@@ -715,7 +698,7 @@ private fun AppRoot(activity: MainActivity) {
                 // 筛选只对图库/标签搜索生效，收藏页（含分组/保存的搜索）不显示按钮
                 showFilter = tab != HomeTab.FAV || gallerySearchTags != null,
                 filterActiveCount = filter.activeCount,
-                onOpenFilter = { filterSheetOpen = true },
+                onOpenFilter = { vm.update { it.copy(filterSheetOpen = true) } },
             )
                 }
             }
@@ -745,22 +728,55 @@ private fun AppRoot(activity: MainActivity) {
                     else -> "gallery"
                 },
                 onSelected = { key: String ->
+                    // 重按当前 tab 按 iOS 标准：不在根（搜索/分组/保存的搜索）
+                    // 先回根，已在根动画回顶；切 tab 恢复该 feed 滚动位置
                     when (key) {
                         "gallery" -> {
-                            settingsOpen = false
-                            searchPanelOpen = false
-                            if (tab == HomeTab.FAV) {
-                                tab = HomeTab.GALLERY
-                                gallerySearchTags = null
-                                feed.load(queryForTab(HomeTab.GALLERY, loginName, filter, sort))
-                                pendingGridScroll = 0
+                            val wasSettings = settingsOpen
+                            vm.update {
+                                it.copy(settingsOpen = false, searchPanelOpen = false)
+                            }
+                            when {
+                                tab == HomeTab.FAV -> {
+                                    vm.update {
+                                        it.copy(
+                                            tab = HomeTab.GALLERY,
+                                            gallerySearchTags = null,
+                                        )
+                                    }
+                                    vm.loadFeed(
+                                        queryForTab(HomeTab.GALLERY, loginName, filter, sort),
+                                    )
+                                }
+                                wasSettings -> Unit // 从设置返回图库，不回顶
+                                feed.query.isSearch -> exitSearch()
+                                else -> vm.animateFeedToTop()
                             }
                         }
-                        "favorites" -> openFavorites()
-                        "settings" -> settingsOpen = true
+                        "favorites" -> {
+                            val wasSettings = settingsOpen
+                            if (tab == HomeTab.FAV && !wasSettings) {
+                                vm.update { it.copy(searchPanelOpen = false) }
+                                if (feed.query.isSearch) {
+                                    exitSearch()
+                                } else {
+                                    vm.animateFeedToTop()
+                                }
+                            } else {
+                                openFavorites()
+                            }
+                        }
+                        "settings" -> {
+                            if (settingsOpen) {
+                                scope.launch { vm.settingsScrollState.animateScrollTo(0) }
+                            } else {
+                                vm.update { it.copy(settingsOpen = true) }
+                            }
+                        }
                         "search" -> {
-                            settingsOpen = false
-                            searchPanelOpen = true
+                            vm.update {
+                                it.copy(settingsOpen = false, searchPanelOpen = true)
+                            }
                         }
                     }
                 },
@@ -784,10 +800,10 @@ private fun AppRoot(activity: MainActivity) {
         ) {
             GlasmioSearchBar(
                 query = searchField,
-                onQueryChange = { searchField = it; searchInput = it.text },
+                onQueryChange = { field -> vm.update { it.copy(searchField = field, searchInput = field.text) } },
                 active = true,
                 onActiveChange = {},
-                onClose = { searchPanelOpen = false },
+                onClose = { vm.update { it.copy(searchPanelOpen = false) } },
                 onSearch = { executeSearch() },
                 placeholder = "搜索标签",
                 closeContentDescription = "关闭搜索",
@@ -796,7 +812,7 @@ private fun AppRoot(activity: MainActivity) {
                         for (tag in searchTags) {
                             GlasmioSearchToken(
                                 label = tag,
-                                onRemove = { searchTags = searchTags - tag },
+                                onRemove = { vm.update { it.copy(searchTags = it.searchTags - tag) } },
                                 removeLabel = "删除标签 $tag",
                             )
                         }
@@ -817,6 +833,27 @@ private fun AppRoot(activity: MainActivity) {
             ) {
                 GlasmioUpdateBanner(text = updater.status, progress = updater.downloadProgress)
                 GlasmioUpdateBanner(text = tagData.status, progress = tagData.progress)
+                // 同步失败/待补推可见：横幅常驻直到同步成功，点按立即重试，
+                // 后台另有 WorkManager 联网自动补推
+                if (state.syncFailed || state.syncPendingCount > 0) {
+                    GlassSurface(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .clickable { vm.syncNow() },
+                        backdrop = GlasmioLocalBackdrop.current,
+                        shape = RoundedCornerShape(24.dp),
+                    ) {
+                        Text(
+                            when {
+                                state.syncPendingCount > 0 ->
+                                    "有 ${state.syncPendingCount} 项待同步到账号，联网后自动补推，点按重试"
+                                else -> "账号同步失败，点按重试"
+                            },
+                            style = GlasmioTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
+                    }
+                }
             }
 
             GlasmioToast(

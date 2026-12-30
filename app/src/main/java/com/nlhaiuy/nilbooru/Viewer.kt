@@ -200,25 +200,29 @@ fun ViewerScreen(
         initialPage = initialIndex.coerceIn(0, (pagingItems.itemCount - 1).coerceAtLeast(0)),
         pageCount = { pagingItems.itemCount },
     )
-    var chromeVisible by remember { mutableStateOf(true) }
+    var chromeVisible by rememberSaveable { mutableStateOf(true) }
     var videoMuted by remember { mutableStateOf(Prefs(context).videoMuted) }
     val videoControls = remember { VideoControls() }
     var videoFullscreen by remember { mutableStateOf(false) }
-    var detailOpen by remember { mutableStateOf(false) }
+    var detailOpen by rememberSaveable { mutableStateOf(false) }
     var pagerScrollEnabled by remember { mutableStateOf(true) }
     var favStates by remember { mutableStateOf<Map<Long, Boolean>>(emptyMap()) }
     // 详情译名预查缓存：翻页停稳就查好，打开详情已有中文，动画中途不整表重排
     var tagInfoCache by remember { mutableStateOf<Map<Long, Map<String, TagInfo>>>(emptyMap()) }
     var favBusy by remember { mutableStateOf(false) }
     // 「查看原图」只对当前 settled 页生效；翻页后回到 sample 档
-    var originalPostId by remember { mutableStateOf<Long?>(null) }
+    var originalPostId by rememberSaveable { mutableStateOf<Long?>(null) }
     var originalDisplayed by remember { mutableStateOf(false) }
 
     val settledPost = pagingItems.peekOrNull(pagerState.settledPage)
 
     LaunchedEffect(pagerState.settledPage) {
-        originalPostId = null
-        originalDisplayed = false
+        // 翻到别的帖才退出原图档；配置变更重组时 settled 页未变，
+        // 不清掉已恢复的原图状态
+        if (originalPostId != pagingItems.peekOrNull(pagerState.settledPage)?.id) {
+            originalPostId = null
+            originalDisplayed = false
+        }
         onSettledPage(pagerState.settledPage)
         if (pagingItems.peekOrNull(pagerState.settledPage)?.isVideo == true) {
             chromeVisible = true
@@ -1498,7 +1502,7 @@ private fun FavoriteGroupSection(
     var loaded by remember(post.id) { mutableStateOf(false) }
     var loadFailed by remember(post.id) { mutableStateOf(false) }
     var reloadKey by remember(post.id) { mutableStateOf(0) }
-    var newName by remember(post.id) { mutableStateOf("") }
+    var newName by rememberSaveable(post.id) { mutableStateOf("") }
     // 分组读 Room 本地，展开时过期才刷新；打开详情不发请求
     LaunchedEffect(loginName) {
         val owner = loginName ?: return@LaunchedEffect
@@ -1664,7 +1668,7 @@ private fun CommentSection(
     var comments by remember(post.id) { mutableStateOf<List<PostComment>>(emptyList()) }
     var loaded by remember(post.id) { mutableStateOf(false) }
     var loadFailed by remember(post.id) { mutableStateOf(false) }
-    var draft by remember(post.id) { mutableStateOf("") }
+    var draft by rememberSaveable(post.id) { mutableStateOf("") }
     var refreshKey by remember(post.id) { mutableStateOf(0) }
     // 展开才加载评论，打开详情不发这个请求
     LaunchedEffect(expanded, post.id, refreshKey) {

@@ -5,16 +5,21 @@ import androidx.room3.useWriterConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * 账号数据离线优先（批2）：收藏分组/保存的搜索/黑名单进 Room，
+ * 账号数据离线优先：收藏分组/保存的搜索/黑名单进 Room，
  * 界面读本地 Flow，账号同步写库。操作先改本地再推服务器：
- * - 保存搜索新增/删除推失败留 pending 标记，下次同步补推，界面不回滚；
+ * - 保存搜索新增/删除推失败留 pending 标记，WorkManager 联网补推，
+ *   界面不回滚，待补推数在界面横幅可见；
  * - 黑名单推失败留 dirty 标记，同步时本地为准推服务器（不并集复活已删）；
  * - 分组改名/删除/加入移出推失败回滚本地并提示（分组是服务器实体）。
- * 角标检查限频 5 分钟，seen 记录在 Room。
+ * 全部账号写操作经进程级 Mutex 串行（见 DataRepository.accountMutex），
+ * 连点/并发不互相回滚；远程列表分页拉全（limit 只是单页上限）。
+ * 角标检查限频 5 分钟，seen 记录在 Room；检查失败不记已检查。
  */
 
 const val BADGE_CHECK_INTERVAL_MS = 5 * 60 * 1000L
@@ -47,6 +52,15 @@ fun DataRepository.observeSavedSearches(): Flow<List<SavedSearchEntity>> =
 
 fun DataRepository.observeBlacklist(): Flow<Set<String>> =
     dao.observeBlacklist().map { list -> list.map { it.tag }.toSet() }
+
+/** 待补推项数：保存搜索 pending 条数 + 黑名单 dirty（算 1 项）。 */
+fun DataRepository.observeSyncPendingCount(): Flow<Int> =
+    combine(
+        dao.observePendingSavedCount(),
+        dao.observeMeta(META_BLACKLIST_DIRTY),
+    ) { savedPending, blacklistDirty ->
+        savedPending + if (blacklistDirty == "1") 1 else 0
+    }
 
 // ---- 旧 Prefs 数据一次性导入 Room ----
 
@@ -87,64 +101,109 @@ suspend fun DataRepository.importLegacy(
 
 /** 分组过期（10 分钟）或强制时拉取写库；失败保留本地返回 false。 */
 suspend fun DataRepository.refreshGroups(owner: String, force: Boolean = false): Boolean =
-    withContext(Dispatchers.IO) {
-        val local = dao.groups(owner)
-        val fetchedAt = local.maxOfOrNull { it.fetchedAt } ?: 0L
-        if (!force && local.isNotEmpty() &&
-            System.currentTimeMillis() - fetchedAt < GROUPS_TTL_MS
-        ) {
-            return@withContext true
-        }
-        try {
-            val remote = DanbooruApi.fetchFavoriteGroups(owner)
-            val now = System.currentTimeMillis()
-            db.useWriterConnection { connection ->
-                connection.immediateTransaction {
-                    dao.deleteGroups(owner)
-                    dao.upsertGroups(
-                        remote.mapIndexed { index, group ->
-                            group.toEntity(owner, index, now)
-                        },
-                    )
-                }
-            }
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            false
-        }
+    accountMutex.withLock { refreshGroupsLocked(owner, force) }
+
+private suspend fun DataRepository.refreshGroupsLocked(
+    owner: String,
+    force: Boolean,
+): Boolean = withContext(Dispatchers.IO) {
+    val local = dao.groups(owner)
+    val fetchedAt = local.maxOfOrNull { it.fetchedAt } ?: 0L
+    if (!force && local.isNotEmpty() &&
+        System.currentTimeMillis() - fetchedAt < GROUPS_TTL_MS
+    ) {
+        return@withContext true
     }
+    try {
+        val remote = DanbooruApi.fetchFavoriteGroups(owner)
+        val now = System.currentTimeMillis()
+        db.useWriterConnection { connection ->
+            connection.immediateTransaction {
+                dao.deleteGroups(owner)
+                dao.upsertGroups(
+                    remote.mapIndexed { index, group ->
+                        group.toEntity(owner, index, now)
+                    },
+                )
+            }
+        }
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
+    }
+}
 
 suspend fun DataRepository.renameGroup(
     owner: String,
     groupId: Long,
     name: String,
-): Result<Unit> = withContext(Dispatchers.IO) {
-    val auth = credentials() ?: return@withContext Result.failure(Exception("未登录"))
-    val before = dao.groups(owner).firstOrNull { it.id == groupId }
-        ?: return@withContext Result.failure(Exception("分组不存在"))
-    dao.upsertGroups(listOf(before.copy(name = name)))
-    try {
-        DanbooruApi.renameFavoriteGroup(groupId, name, auth.first, auth.second)
-        Result.success(Unit)
-    } catch (e: CancellationException) {
-        dao.upsertGroups(listOf(before))
-        throw e
-    } catch (e: Exception) {
-        dao.upsertGroups(listOf(before))
-        Result.failure(e)
+): Result<Unit> = accountMutex.withLock {
+    withContext(Dispatchers.IO) {
+        val auth = credentials() ?: return@withContext Result.failure(Exception("未登录"))
+        val groups = dao.groups(owner)
+        val before = groups.firstOrNull { it.id == groupId }
+            ?: return@withContext Result.failure(Exception("分组不存在"))
+        // 同名不建重名：与其它分组重名直接拒绝，不乐观更新
+        if (groups.any { it.id != groupId && it.name.equals(name, ignoreCase = true) }) {
+            return@withContext Result.failure(Exception("已有同名分组「$name」"))
+        }
+        dao.upsertGroups(listOf(before.copy(name = name)))
+        try {
+            DanbooruApi.renameFavoriteGroup(groupId, name, auth.first, auth.second)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            dao.upsertGroups(listOf(before))
+            throw e
+        } catch (e: Exception) {
+            dao.upsertGroups(listOf(before))
+            Result.failure(e)
+        }
     }
 }
 
 suspend fun DataRepository.deleteGroup(owner: String, groupId: Long): Result<Unit> =
+    accountMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val auth = credentials() ?: return@withContext Result.failure(Exception("未登录"))
+            val before = dao.groups(owner).firstOrNull { it.id == groupId }
+                ?: return@withContext Result.failure(Exception("分组不存在"))
+            dao.deleteGroup(owner, groupId)
+            try {
+                DanbooruApi.deleteFavoriteGroup(groupId, auth.first, auth.second)
+                invalidateFeed("favgroup:$groupId")
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                dao.upsertGroups(listOf(before))
+                throw e
+            } catch (e: Exception) {
+                dao.upsertGroups(listOf(before))
+                Result.failure(e)
+            }
+        }
+    }
+
+/** 加入/移出分组：先本地改 postIds，推失败回滚。Mutex 串行，连点不互相回滚。 */
+suspend fun DataRepository.toggleGroupPost(
+    owner: String,
+    groupId: Long,
+    postId: Long,
+    joined: Boolean,
+): Result<Unit> = accountMutex.withLock {
     withContext(Dispatchers.IO) {
         val auth = credentials() ?: return@withContext Result.failure(Exception("未登录"))
         val before = dao.groups(owner).firstOrNull { it.id == groupId }
             ?: return@withContext Result.failure(Exception("分组不存在"))
-        dao.deleteGroup(owner, groupId)
+        val ids = before.postIdsJson.split(',').mapNotNull { it.toLongOrNull() }
+        val updatedIds = if (joined) ids - postId else (ids + postId).distinct()
+        dao.upsertGroups(listOf(before.copy(postIdsJson = updatedIds.joinToString(","))))
         try {
-            DanbooruApi.deleteFavoriteGroup(groupId, auth.first, auth.second)
+            if (joined) {
+                DanbooruApi.removePostFromFavoriteGroup(groupId, postId, auth.first, auth.second)
+            } else {
+                DanbooruApi.addPostToFavoriteGroup(groupId, postId, auth.first, auth.second)
+            }
             invalidateFeed("favgroup:$groupId")
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -155,117 +214,157 @@ suspend fun DataRepository.deleteGroup(owner: String, groupId: Long): Result<Uni
             Result.failure(e)
         }
     }
-
-/** 加入/移出分组：先本地改 postIds，推失败回滚。 */
-suspend fun DataRepository.toggleGroupPost(
-    owner: String,
-    groupId: Long,
-    postId: Long,
-    joined: Boolean,
-): Result<Unit> = withContext(Dispatchers.IO) {
-    val auth = credentials() ?: return@withContext Result.failure(Exception("未登录"))
-    val before = dao.groups(owner).firstOrNull { it.id == groupId }
-        ?: return@withContext Result.failure(Exception("分组不存在"))
-    val ids = before.postIdsJson.split(',').mapNotNull { it.toLongOrNull() }
-    val updatedIds = if (joined) ids - postId else (ids + postId).distinct()
-    dao.upsertGroups(listOf(before.copy(postIdsJson = updatedIds.joinToString(","))))
-    try {
-        if (joined) {
-            DanbooruApi.removePostFromFavoriteGroup(groupId, postId, auth.first, auth.second)
-        } else {
-            DanbooruApi.addPostToFavoriteGroup(groupId, postId, auth.first, auth.second)
-        }
-        invalidateFeed("favgroup:$groupId")
-        Result.success(Unit)
-    } catch (e: CancellationException) {
-        dao.upsertGroups(listOf(before))
-        throw e
-    } catch (e: Exception) {
-        dao.upsertGroups(listOf(before))
-        Result.failure(e)
-    }
 }
 
-/** 新建分组并加入（同名复用现有，与原行为一致）。 */
+/**
+ * 新建分组并加入，原子语义：
+ * 1. 先强制刷新远程分组（分页拉全），同名已存在则复用加入，不建重名；
+ * 2. 新建时同一请求带 post_ids，建组+加帖一个请求完成；
+ * 3. 若服务端忽略 post_ids（返回空组），补 add_post，仍失败则删掉
+ *    刚建的空组补偿回滚，不留孤儿；
+ * 4. 创建请求本身失败（如同名冲突）时再拉远程确认同名组，存在则复用。
+ * 全程 Mutex 串行，连点新建不会建出两个同名组。
+ */
 suspend fun DataRepository.createGroupAndAdd(
     owner: String,
     name: String,
     postId: Long,
-): Result<Unit> = withContext(Dispatchers.IO) {
-    val auth = credentials() ?: return@withContext Result.failure(Exception("未登录"))
-    try {
-        val local = dao.groups(owner)
-        val existing = local.firstOrNull { it.name.equals(name, ignoreCase = true) }
-        if (existing != null) {
-            val ids = existing.postIdsJson.split(',').mapNotNull { it.toLongOrNull() }
-            if (postId !in ids) {
-                DanbooruApi.addPostToFavoriteGroup(existing.id, postId, auth.first, auth.second)
+): Result<Unit> = accountMutex.withLock {
+    withContext(Dispatchers.IO) {
+        val auth = credentials() ?: return@withContext Result.failure(Exception("未登录"))
+        try {
+            refreshGroupsLocked(owner, force = true)
+            val local = dao.groups(owner)
+            val existing = local.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            if (existing != null) {
+                val ids = existing.postIdsJson.split(',').mapNotNull { it.toLongOrNull() }
+                if (postId !in ids) {
+                    DanbooruApi.addPostToFavoriteGroup(existing.id, postId, auth.first, auth.second)
+                    dao.upsertGroups(
+                        listOf(
+                            existing.copy(
+                                postIdsJson = (ids + postId).joinToString(","),
+                            ),
+                        ),
+                    )
+                    invalidateFeed("favgroup:${existing.id}")
+                }
+                return@withContext Result.success(Unit)
+            }
+            val created = try {
+                DanbooruApi.createFavoriteGroup(name, auth.first, auth.second, postId = postId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 可能与远程同名冲突（刷新后又被别处建了）：拉远程确认后复用
+                val remoteSameName = runCatching {
+                    DanbooruApi.fetchFavoriteGroups(owner)
+                        .firstOrNull { it.name.equals(name, ignoreCase = true) }
+                }.getOrNull() ?: throw e
+                if (postId !in remoteSameName.postIds) {
+                    DanbooruApi.addPostToFavoriteGroup(
+                        remoteSameName.id, postId, auth.first, auth.second,
+                    )
+                }
                 dao.upsertGroups(
                     listOf(
-                        existing.copy(
-                            postIdsJson = (ids + postId).joinToString(","),
-                        ),
+                        remoteSameName.copy(
+                            postIds = (remoteSameName.postIds + postId).distinct(),
+                            postCount = (remoteSameName.postIds + postId).distinct().size,
+                        ).toEntity(owner, local.size, System.currentTimeMillis()),
                     ),
                 )
-                invalidateFeed("favgroup:${existing.id}")
+                invalidateFeed("favgroup:${remoteSameName.id}")
+                return@withContext Result.success(Unit)
             }
-        } else {
-            val created = DanbooruApi.createFavoriteGroup(name, auth.first, auth.second)
-            DanbooruApi.addPostToFavoriteGroup(created.id, postId, auth.first, auth.second)
-            dao.upsertGroups(
-                listOf(
-                    created.copy(postIds = listOf(postId), postCount = 1)
-                        .toEntity(owner, local.size, System.currentTimeMillis()),
-                ),
-            )
+            if (postId in created.postIds) {
+                dao.upsertGroups(
+                    listOf(created.toEntity(owner, local.size, System.currentTimeMillis())),
+                )
+            } else {
+                // 服务端没带上 post_ids：补加帖，失败删空组补偿，不留孤儿
+                try {
+                    DanbooruApi.addPostToFavoriteGroup(created.id, postId, auth.first, auth.second)
+                } catch (e: CancellationException) {
+                    runCatching {
+                        DanbooruApi.deleteFavoriteGroup(created.id, auth.first, auth.second)
+                    }
+                    throw e
+                } catch (e: Exception) {
+                    runCatching {
+                        DanbooruApi.deleteFavoriteGroup(created.id, auth.first, auth.second)
+                    }
+                    throw e
+                }
+                dao.upsertGroups(
+                    listOf(
+                        created.copy(postIds = listOf(postId), postCount = 1)
+                            .toEntity(owner, local.size, System.currentTimeMillis()),
+                    ),
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
-        Result.success(Unit)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Result.failure(e)
     }
 }
 
 // ---- 保存的搜索 ----
 
-suspend fun DataRepository.addSavedSearch(query: String) = withContext(Dispatchers.IO) {
-    val local = dao.savedSearches()
-    if (local.any { it.query == query && !it.pendingDelete }) return@withContext
-    val auth = credentials()
-    val entity = SavedSearchEntity(
-        query = query,
-        remoteId = null,
-        seenLatestId = null,
-        latestId = null,
-        newCount = 0,
-        badgeCheckedAt = 0L,
-        sortIndex = (local.maxOfOrNull { it.sortIndex } ?: -1) + 1,
-        pendingCreate = auth != null,
-        pendingDelete = false,
-    )
-    dao.upsertSavedSearch(entity)
-    if (auth != null) {
-        runCatching { DanbooruApi.createSavedSearch(query, auth.first, auth.second) }
-            .onSuccess { dao.upsertSavedSearch(entity.copy(pendingCreate = false)) }
+/** 新增保存搜索；返回 true = 尚未推到账号（pending，待补推）。 */
+suspend fun DataRepository.addSavedSearch(query: String): Boolean =
+    accountMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val local = dao.savedSearches()
+            if (local.any { it.query == query && !it.pendingDelete }) {
+                return@withContext local.first { it.query == query }.pendingCreate
+            }
+            val auth = credentials()
+            val entity = SavedSearchEntity(
+                query = query,
+                remoteId = null,
+                seenLatestId = null,
+                latestId = null,
+                newCount = 0,
+                badgeCheckedAt = 0L,
+                sortIndex = (local.maxOfOrNull { it.sortIndex } ?: -1) + 1,
+                pendingCreate = auth != null,
+                pendingDelete = false,
+            )
+            dao.upsertSavedSearch(entity)
+            if (auth == null) return@withContext false
+            val pushed = runCatching {
+                DanbooruApi.createSavedSearch(query, auth.first, auth.second)
+            }.isSuccess
+            if (pushed) dao.upsertSavedSearch(entity.copy(pendingCreate = false))
+            !pushed
+        }
     }
-}
 
-suspend fun DataRepository.deleteSavedSearch(query: String) = withContext(Dispatchers.IO) {
-    val entity = dao.savedSearches().firstOrNull { it.query == query } ?: return@withContext
-    val auth = credentials()
-    if (auth == null) {
-        dao.deleteSavedSearch(query)
-        return@withContext
+/** 删除保存搜索；返回 true = 尚未推到账号（pendingDelete，待补推）。 */
+suspend fun DataRepository.deleteSavedSearch(query: String): Boolean =
+    accountMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val entity = dao.savedSearches().firstOrNull { it.query == query }
+                ?: return@withContext false
+            val auth = credentials()
+            if (auth == null) {
+                dao.deleteSavedSearch(query)
+                return@withContext false
+            }
+            dao.upsertSavedSearch(entity.copy(pendingDelete = true))
+            val deleted = runCatching {
+                DanbooruApi.fetchSavedSearches(auth.first, auth.second)
+                    .filter { it.query == query }
+                    .forEach { DanbooruApi.deleteSavedSearch(it.id, auth.first, auth.second) }
+            }.isSuccess
+            if (deleted) dao.deleteSavedSearch(query)
+            !deleted
+        }
     }
-    dao.upsertSavedSearch(entity.copy(pendingDelete = true))
-    val deleted = runCatching {
-        DanbooruApi.fetchSavedSearches(auth.first, auth.second)
-            .filter { it.query == query }
-            .forEach { DanbooruApi.deleteSavedSearch(it.id, auth.first, auth.second) }
-    }.isSuccess
-    if (deleted) dao.deleteSavedSearch(query)
-}
 
 suspend fun DataRepository.markSavedSeen(query: String, latestId: Long) =
     withContext(Dispatchers.IO) {
@@ -276,62 +375,148 @@ suspend fun DataRepository.markSavedSeen(query: String, latestId: Long) =
                 entity.copy(
                     seenLatestId = maxOf(entity.seenLatestId ?: 0L, latestId),
                     newCount = 0,
+                    newCountLowerBound = false,
                 ),
             )
         }
     }
 
-/** 角标检查：每条 5 分钟内不重查；失败也记检查时间，避免反复请求。 */
+/**
+ * 角标结果合并（纯逻辑，可单测）：检查期间用户可能已点开标记已看，
+ * 写回时以本地最新 seen 为准重算，不把已清的角标复活。
+ * exactCount 非 null 是计数接口的真实新帖数；null 时按已抓页内
+ * 计数，抓满一页且全是新帖则只是下限（lowerBound=true，显示「N+」）。
+ */
+internal fun badgeResult(
+    current: SavedSearchEntity,
+    latestId: Long,
+    pageNewCount: Int,
+    pageFull: Boolean,
+    exactCount: Long?,
+    now: Long,
+): SavedSearchEntity {
+    val seen = current.seenLatestId
+    return when {
+        seen == null -> current.copy(
+            seenLatestId = latestId,
+            latestId = latestId,
+            newCount = 0,
+            newCountLowerBound = false,
+            badgeCheckedAt = now,
+        )
+        latestId <= seen -> current.copy(
+            latestId = maxOf(current.latestId ?: latestId, latestId),
+            newCount = 0,
+            newCountLowerBound = false,
+            badgeCheckedAt = now,
+        )
+        exactCount != null -> current.copy(
+            latestId = latestId,
+            newCount = exactCount.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+            newCountLowerBound = false,
+            badgeCheckedAt = now,
+        )
+        else -> current.copy(
+            latestId = latestId,
+            newCount = pageNewCount,
+            newCountLowerBound = pageFull && pageNewCount >= BADGE_PAGE_SIZE,
+            badgeCheckedAt = now,
+        )
+    }
+}
+
+const val BADGE_PAGE_SIZE = 20
+
+/**
+ * 角标检查：每条 5 分钟内不重查。失败不记已检查（badgeCheckedAt
+ * 不动，下次进收藏页立即重试，不被限频吞掉）；成功但无帖记已检查。
+ * 新帖数优先计数接口（query + id:>seen 的真实 count），计数失败
+ * 才按已抓 20 条计并标下限，界面显示「20+」如实声明是下限。
+ */
 suspend fun DataRepository.checkSavedBadges() = withContext(Dispatchers.IO) {
     val auth = credentials()
     val now = System.currentTimeMillis()
     for (entity in dao.savedSearches()) {
         if (entity.pendingDelete) continue
         if (now - entity.badgeCheckedAt < BADGE_CHECK_INTERVAL_MS) continue
-        val posts = runCatching {
+        val posts = try {
             DanbooruApi.fetchPosts(
                 entity.query,
                 page = 1,
-                limit = 20,
+                limit = BADGE_PAGE_SIZE,
                 login = auth?.first,
                 apiKey = auth?.second,
             )
-        }.getOrNull()
-        val latest = posts?.maxOfOrNull { it.id }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null // 失败：不写 badgeCheckedAt，下次可立即重试
+        } ?: continue
+        val latest = posts.maxOfOrNull { it.id }
+        // 写回前重读本地最新行，合并期间的已看标记
+        val current = dao.savedSearches().firstOrNull { it.query == entity.query }
+            ?: continue
+        if (current.pendingDelete) continue
+        if (latest == null) {
+            dao.upsertSavedSearch(current.copy(badgeCheckedAt = now))
+            continue
+        }
+        val seen = current.seenLatestId
+        val exactCount = if (seen != null && latest > seen) {
+            runCatching {
+                DanbooruApi.fetchPostCount(
+                    "${entity.query} id:>$seen",
+                    login = auth?.first,
+                    apiKey = auth?.second,
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
         dao.upsertSavedSearch(
-            when {
-                latest == null -> entity.copy(badgeCheckedAt = now)
-                entity.seenLatestId == null -> entity.copy(
-                    seenLatestId = latest,
-                    latestId = latest,
-                    newCount = 0,
-                    badgeCheckedAt = now,
-                )
-                else -> entity.copy(
-                    latestId = latest,
-                    newCount = posts.count { it.id > entity.seenLatestId },
-                    badgeCheckedAt = now,
-                )
-            },
+            badgeResult(
+                current = current,
+                latestId = latest,
+                pageNewCount = if (seen == null) 0 else posts.count { it.id > seen },
+                pageFull = posts.size >= BADGE_PAGE_SIZE,
+                exactCount = exactCount,
+                now = now,
+            ),
         )
     }
 }
 
 // ---- 黑名单 ----
 
-suspend fun DataRepository.setBlacklist(tags: Set<String>) = withContext(Dispatchers.IO) {
-    db.useWriterConnection { connection ->
-        connection.immediateTransaction {
-            dao.deleteAllBlacklist()
-            dao.upsertBlacklist(tags.map { BlacklistEntity(it, dirty = true) })
-            dao.putMeta(DataMetaEntity(META_BLACKLIST_DIRTY, "1"))
+/** 设置黑名单；返回 true = 已推到账号（或未登录只存本地）。 */
+suspend fun DataRepository.setBlacklist(tags: Set<String>): Boolean =
+    accountMutex.withLock {
+        withContext(Dispatchers.IO) {
+            db.useWriterConnection { connection ->
+                connection.immediateTransaction {
+                    dao.deleteAllBlacklist()
+                    dao.upsertBlacklist(tags.map { BlacklistEntity(it, dirty = true) })
+                    dao.putMeta(DataMetaEntity(META_BLACKLIST_DIRTY, "1"))
+                }
+            }
+            if (credentials() == null) {
+                // 未登录只存本地，清 dirty 不算待补推；登录同步时并集推上
+                db.useWriterConnection { connection ->
+                    connection.immediateTransaction {
+                        dao.deleteAllBlacklist()
+                        dao.upsertBlacklist(tags.map { BlacklistEntity(it, dirty = false) })
+                        dao.putMeta(DataMetaEntity(META_BLACKLIST_DIRTY, "0"))
+                    }
+                }
+                true
+            } else {
+                pushBlacklistLocked()
+            }
         }
     }
-    pushBlacklist()
-}
 
-/** 推黑名单到账号；成功清 dirty，失败留标记下次同步补推。 */
-private suspend fun DataRepository.pushBlacklist(): Boolean {
+/** 推黑名单到账号；成功清 dirty，失败留标记待补推。调用方须持 accountMutex。 */
+private suspend fun DataRepository.pushBlacklistLocked(): Boolean {
     val auth = credentials() ?: return false
     return try {
         val tags = dao.blacklist().map { it.tag }.toSet()
@@ -362,85 +547,124 @@ private suspend fun DataRepository.pushBlacklist(): Boolean {
 /**
  * 登录后同步：黑名单（本地 dirty 时本地为准，否则并集）、
  * 保存搜索（pending 补推 + 并集）。结果写 Room，界面读本地。
+ * 任一步失败/仍有 pending 返回 false（界面可见 + WorkManager 退避补推），
+ * 不静默报成功。远程列表分页拉全，截断不参与判定。
  */
-suspend fun DataRepository.syncAccount(): Boolean = withContext(Dispatchers.IO) {
-    val auth = credentials() ?: return@withContext false
-    try {
-        val profile = DanbooruApi.fetchProfile(auth.first, auth.second)
-        // 黑名单
-        if (dao.meta(META_BLACKLIST_DIRTY) == "1") {
-            pushBlacklist()
-        } else {
-            val local = dao.blacklist().map { it.tag }.toSet()
-            val merged = local + profile.blacklistedTags.toSet()
-            db.useWriterConnection { connection ->
-                connection.immediateTransaction {
-                    dao.deleteAllBlacklist()
-                    dao.upsertBlacklist(merged.map { BlacklistEntity(it, dirty = false) })
+suspend fun DataRepository.syncAccount(): Boolean = accountMutex.withLock {
+    withContext(Dispatchers.IO) {
+        val auth = credentials() ?: return@withContext false
+        try {
+            var allOk = true
+            val profile = DanbooruApi.fetchProfile(auth.first, auth.second)
+            // 黑名单
+            if (dao.meta(META_BLACKLIST_DIRTY) == "1") {
+                if (!pushBlacklistLocked()) allOk = false
+            } else {
+                val local = dao.blacklist().map { it.tag }.toSet()
+                val remoteTags = profile.blacklistedTags.toSet()
+                val merged = local + remoteTags
+                db.useWriterConnection { connection ->
+                    connection.immediateTransaction {
+                        dao.deleteAllBlacklist()
+                        dao.upsertBlacklist(
+                            merged.map {
+                                BlacklistEntity(it, dirty = merged != remoteTags)
+                            },
+                        )
+                        // 合并结果还没推上服务器前 dirty=1，推失败留待补推，
+                        // 不会因本地已合并就误判已同步
+                        dao.putMeta(
+                            DataMetaEntity(
+                                META_BLACKLIST_DIRTY,
+                                if (merged != remoteTags) "1" else "0",
+                            ),
+                        )
+                    }
                 }
-            }
-            if (merged != profile.blacklistedTags.toSet()) {
-                DanbooruApi.updateUser(
-                    profile.id,
-                    mapOf("blacklisted_tags" to merged.sorted().joinToString("\n")),
-                    auth.first,
-                    auth.second,
-                )
-            }
-        }
-        // 保存的搜索
-        val remote = DanbooruApi.fetchSavedSearches(auth.first, auth.second)
-        val remoteByQuery = remote.associateBy { it.query }
-        var nextIndex = (dao.savedSearches().maxOfOrNull { it.sortIndex } ?: -1) + 1
-        for (entity in dao.savedSearches()) {
-            when {
-                entity.pendingDelete -> {
-                    val ok = runCatching {
-                        remote.filter { it.query == entity.query }.forEach {
-                            DanbooruApi.deleteSavedSearch(it.id, auth.first, auth.second)
-                        }
+                if (merged != remoteTags) {
+                    val pushed = runCatching {
+                        DanbooruApi.updateUser(
+                            profile.id,
+                            mapOf(
+                                "blacklisted_tags" to merged.sorted().joinToString("\n"),
+                            ),
+                            auth.first,
+                            auth.second,
+                        )
                     }.isSuccess
-                    if (ok) dao.deleteSavedSearch(entity.query)
+                    if (pushed) {
+                        db.useWriterConnection { connection ->
+                            connection.immediateTransaction {
+                                dao.deleteAllBlacklist()
+                                dao.upsertBlacklist(
+                                    merged.map { BlacklistEntity(it, dirty = false) },
+                                )
+                                dao.putMeta(DataMetaEntity(META_BLACKLIST_DIRTY, "0"))
+                            }
+                        }
+                    } else {
+                        allOk = false
+                    }
                 }
-                entity.query in remoteByQuery -> {
+            }
+            // 保存的搜索（远程分页拉全）
+            val remote = DanbooruApi.fetchSavedSearches(auth.first, auth.second)
+            val remoteByQuery = remote.associateBy { it.query }
+            var nextIndex = (dao.savedSearches().maxOfOrNull { it.sortIndex } ?: -1) + 1
+            for (entity in dao.savedSearches()) {
+                when {
+                    entity.pendingDelete -> {
+                        val ok = runCatching {
+                            remote.filter { it.query == entity.query }.forEach {
+                                DanbooruApi.deleteSavedSearch(it.id, auth.first, auth.second)
+                            }
+                        }.isSuccess
+                        if (ok) dao.deleteSavedSearch(entity.query) else allOk = false
+                    }
+                    entity.query in remoteByQuery -> {
+                        dao.upsertSavedSearch(
+                            entity.copy(
+                                remoteId = remoteByQuery.getValue(entity.query).id,
+                                pendingCreate = false,
+                            ),
+                        )
+                    }
+                    else -> {
+                        // 本地独有（pending 或旧并集语义）：推到账号
+                        val ok = runCatching {
+                            DanbooruApi.createSavedSearch(entity.query, auth.first, auth.second)
+                        }.isSuccess
+                        if (ok) {
+                            dao.upsertSavedSearch(entity.copy(pendingCreate = false))
+                        } else {
+                            allOk = false
+                        }
+                    }
+                }
+            }
+            val localQueries = dao.savedSearches().map { it.query }.toSet()
+            for (item in remote) {
+                if (item.query !in localQueries) {
                     dao.upsertSavedSearch(
-                        entity.copy(
-                            remoteId = remoteByQuery.getValue(entity.query).id,
+                        SavedSearchEntity(
+                            query = item.query,
+                            remoteId = item.id,
+                            seenLatestId = null,
+                            latestId = null,
+                            newCount = 0,
+                            badgeCheckedAt = 0L,
+                            sortIndex = nextIndex++,
                             pendingCreate = false,
+                            pendingDelete = false,
                         ),
                     )
                 }
-                else -> {
-                    // 本地独有（pending 或旧并集语义）：推到账号
-                    val ok = runCatching {
-                        DanbooruApi.createSavedSearch(entity.query, auth.first, auth.second)
-                    }.isSuccess
-                    if (ok) dao.upsertSavedSearch(entity.copy(pendingCreate = false))
-                }
             }
+            allOk
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
         }
-        val localQueries = dao.savedSearches().map { it.query }.toSet()
-        for (item in remote) {
-            if (item.query !in localQueries) {
-                dao.upsertSavedSearch(
-                    SavedSearchEntity(
-                        query = item.query,
-                        remoteId = item.id,
-                        seenLatestId = null,
-                        latestId = null,
-                        newCount = 0,
-                        badgeCheckedAt = 0L,
-                        sortIndex = nextIndex++,
-                        pendingCreate = false,
-                        pendingDelete = false,
-                    ),
-                )
-            }
-        }
-        true
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        false
     }
 }

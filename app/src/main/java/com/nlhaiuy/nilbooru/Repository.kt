@@ -107,6 +107,8 @@ data class SavedSearchEntity(
     val seenLatestId: Long?,
     val latestId: Long?,
     val newCount: Int,
+    // true = newCount 只是下限（真实计数接口失败时按已抓页数计），界面显示「N+」
+    val newCountLowerBound: Boolean = false,
     val badgeCheckedAt: Long,
     val sortIndex: Int,
     // 本地新增/删除尚未推到账号（断网操作），下次同步补推
@@ -208,6 +210,14 @@ interface DataDao {
     @Query("SELECT value FROM data_meta WHERE key = :key")
     suspend fun meta(key: String): String?
 
+    @Query("SELECT value FROM data_meta WHERE key = :key")
+    fun observeMeta(key: String): Flow<String?>
+
+    @Query(
+        "SELECT COUNT(*) FROM saved_searches WHERE pendingCreate = 1 OR pendingDelete = 1",
+    )
+    fun observePendingSavedCount(): Flow<Int>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putMeta(entity: DataMetaEntity)
 }
@@ -221,7 +231,7 @@ interface DataDao {
         BlacklistEntity::class,
         DataMetaEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class DataDatabase : RoomDatabase() {
@@ -505,6 +515,18 @@ private val MIGRATION_1_2 = Migration(1, 2) { connection ->
     )
 }
 
+/** v2→v3：保存的搜索加角标下限标记列，其余表不动。 */
+private val MIGRATION_2_3 = Migration(2, 3) { connection ->
+    val statement = connection.prepare(
+        "ALTER TABLE saved_searches ADD COLUMN newCountLowerBound INTEGER NOT NULL DEFAULT 0",
+    )
+    try {
+        statement.step()
+    } finally {
+        statement.close()
+    }
+}
+
 class DataRepository(
     context: Context,
     private val scope: CoroutineScope,
@@ -516,9 +538,22 @@ class DataRepository(
         "nilbooru-data.db",
     )
         .setDriver(AndroidSQLiteDriver())
-        .addMigrations(MIGRATION_1_2)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
         .build()
     val dao: DataDao = db.dataDao()
+
+    /**
+     * 账号写操作互斥锁：分组改名/删除/加入移出/新建、保存搜索增删、
+     * 黑名单推送、账号同步、分组刷新全部串行。连点/并发时后到操作
+     * 等前一个完成再读本地最新状态，乐观更新的回滚不会互相覆盖。
+     * 进程级共享：界面与 WorkManager 各建一个 DataRepository 实例，
+     * 锁必须跨实例才真正串行。
+     */
+    internal val accountMutex: kotlinx.coroutines.sync.Mutex get() = sharedAccountMutex
+
+    companion object {
+        private val sharedAccountMutex = kotlinx.coroutines.sync.Mutex()
+    }
 
     fun feedKey(tagsQuery: String): FeedKey =
         FeedKey(authName = credentials()?.first ?: "", tagsQuery = tagsQuery)

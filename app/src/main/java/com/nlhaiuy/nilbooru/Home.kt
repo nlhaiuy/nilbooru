@@ -46,7 +46,9 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -135,9 +137,8 @@ import kotlinx.coroutines.flow.flatMapLatest
  * 加载/错误/到底全读 LazyPagingItems.loadState；网格与查看器读同一
  * 个 LazyPagingItems（单一数据源），这里不再抄第二份帖子列表。
  *
- * scope 是 AppRoot 的 rememberCoroutineScope：跨查看器/搜索/切页保留，
- * 不跨配置变更保留。全面状态层（ViewModel）是下一批的事，本批只把
- * 流的接法改成官方单流，不顺带搬状态。
+ * scope 是 AppViewModel 的 viewModelScope：跨查看器/搜索/切页与
+ * 配置变更（深色/字号/语言/旋转）都保留，不重建不取消。
  */
 class FeedPager(
     scope: CoroutineScope,
@@ -207,6 +208,7 @@ fun HomeScreen(
     savedSearchSeen: Map<String, Long> = emptyMap(),
     onMarkSavedSeen: (String, Long) -> Unit = { _, _ -> },
     savedNewCounts: Map<String, Int> = emptyMap(),
+    savedNewLowerBounds: Map<String, Boolean> = emptyMap(),
     savedLatestIds: Map<String, Long> = emptyMap(),
     onCheckBadges: () -> Unit = {},
     repository: DataRepository,
@@ -299,6 +301,7 @@ fun HomeScreen(
                                 savedSearchSeen = savedSearchSeen,
                                 onMarkSavedSeen = onMarkSavedSeen,
                                 savedNewCounts = savedNewCounts,
+                                savedNewLowerBounds = savedNewLowerBounds,
                                 savedLatestIds = savedLatestIds,
                                 onCheckBadges = onCheckBadges,
                                 onOpenSavedSearch = onOpenSavedSearch,
@@ -870,18 +873,20 @@ fun SettingsScreen(
     showMessage: (String) -> Unit,
     blacklistTags: Set<String> = emptySet(),
     onBlacklistChange: (Set<String>) -> Unit = {},
+    // 设置页滚动状态由 ViewModel 持有：配置变更保留、重按设置 tab 回顶
+    scrollState: ScrollState = ScrollState(0),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var blacklistInput by remember { mutableStateOf("") }
-    var blacklistOpen by remember { mutableStateOf(false) }
+    var blacklistInput by rememberSaveable { mutableStateOf("") }
+    var blacklistOpen by rememberSaveable { mutableStateOf(false) }
     var blacklistInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
     LaunchedEffect(blacklistTags, tagData.readyVersion) {
         blacklistInfos = if (blacklistTags.isEmpty()) emptyMap() else withContext(Dispatchers.IO) {
             runCatching { tagData.lookup(blacklistTags.toList()) }.getOrDefault(emptyMap())
         }
     }
-    var usernameInput by remember { mutableStateOf("") }
+    var usernameInput by rememberSaveable { mutableStateOf("") }
     var apiKeyInput by remember { mutableStateOf("") }
     var verifying by remember { mutableStateOf(false) }
     var loginError by remember { mutableStateOf<String?>(null) }
@@ -909,7 +914,7 @@ fun SettingsScreen(
     Box(Modifier.fillMaxSize().background(colors.groupedBackground)) {
         Column(
             Modifier.fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(
                     top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp,
                     bottom = bottomContentPadding(),
@@ -1044,7 +1049,7 @@ fun SettingsScreen(
             )
 
             Section("崩溃日志") {
-                var crashExpanded by remember { mutableStateOf(false) }
+                var crashExpanded by rememberSaveable { mutableStateOf(false) }
                 var crashTick by remember { mutableIntStateOf(0) }
                 val crashCount = remember(crashTick) { CrashLog.count(context) }
                 GlasmioListRow(
@@ -1270,6 +1275,7 @@ private fun SavedSearchSection(
     savedSearchSeen: Map<String, Long>,
     onMarkSavedSeen: (String, Long) -> Unit,
     savedNewCounts: Map<String, Int>,
+    savedNewLowerBounds: Map<String, Boolean>,
     savedLatestIds: Map<String, Long>,
     onCheckBadges: () -> Unit,
     onOpenSavedSearch: (String) -> Unit,
@@ -1304,7 +1310,12 @@ private fun SavedSearchSection(
                             val newCount = savedNewCounts[saved] ?: 0
                             if (newCount > 0) {
                                 Text(
-                                    if (newCount >= 20) "20+ 新" else "$newCount 新",
+                                    // 真实计数显示确切数；只有下限时如实显示「N+」
+                                    if (savedNewLowerBounds[saved] == true) {
+                                        "$newCount+ 新"
+                                    } else {
+                                        "$newCount 新"
+                                    },
                                     color = Color.White,
                                     style = GlasmioTheme.typography.labelSmall,
                                     modifier = Modifier
@@ -1343,8 +1354,8 @@ private fun FavoriteGroupManageSection(
     var loaded by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
     var reloadKey by remember { mutableStateOf(0) }
-    var renamingId by remember { mutableStateOf<Long?>(null) }
-    var renameInput by remember { mutableStateOf("") }
+    var renamingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var renameInput by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(loginName) {
         repository.observeGroups(loginName).collect {
             groups = it

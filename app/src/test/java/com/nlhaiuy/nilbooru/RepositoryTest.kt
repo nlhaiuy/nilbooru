@@ -86,4 +86,99 @@ class RepositoryTest {
         assertEquals(post, decodePost(encodePost(post)))
         assertEquals(null, decodePost("not json"))
     }
+
+    @Test
+    fun paginateAllFetchesBeyondFirstPage() {
+        // limit=100 是单页上限：250 条要拉 3 页全量，同步判定不被截断
+        val all = (1..250).toList()
+        val pages = mutableListOf<Int>()
+        val result = paginateAll(pageSize = 100) { page ->
+            pages += page
+            all.drop((page - 1) * 100).take(100)
+        }
+        assertEquals(all, result)
+        assertEquals(listOf(1, 2, 3), pages)
+        // 恰好整页时多拉一页确认到底，不漏不重
+        val exact = paginateAll(pageSize = 2) { page ->
+            listOf(1, 2, 3, 4).drop((page - 1) * 2).take(2)
+        }
+        assertEquals(listOf(1, 2, 3, 4), exact)
+        assertEquals(emptyList<Int>(), paginateAll(pageSize = 100) { emptyList() })
+    }
+
+    private fun savedEntity(seen: Long?, newCount: Int = 0) = SavedSearchEntity(
+        query = "1girl",
+        remoteId = 1L,
+        seenLatestId = seen,
+        latestId = seen,
+        newCount = newCount,
+        badgeCheckedAt = 0L,
+        sortIndex = 0,
+        pendingCreate = false,
+        pendingDelete = false,
+    )
+
+    @Test
+    fun badgeExactCountAndLowerBoundSemantics() {
+        // 计数接口给真实数：显示确切值，不是下限
+        val exact = badgeResult(
+            current = savedEntity(seen = 100L),
+            latestId = 200L,
+            pageNewCount = 20,
+            pageFull = true,
+            exactCount = 57L,
+            now = 1000L,
+        )
+        assertEquals(57, exact.newCount)
+        assertEquals(false, exact.newCountLowerBound)
+        assertEquals(1000L, exact.badgeCheckedAt)
+        // 计数失败且抓满一页全是新帖：只是下限，标 lowerBound 显示「20+」
+        val lower = badgeResult(
+            current = savedEntity(seen = 100L),
+            latestId = 200L,
+            pageNewCount = 20,
+            pageFull = true,
+            exactCount = null,
+            now = 1000L,
+        )
+        assertEquals(20, lower.newCount)
+        assertEquals(true, lower.newCountLowerBound)
+        // 没抓满：页内计数即确切数
+        val small = badgeResult(
+            current = savedEntity(seen = 100L),
+            latestId = 105L,
+            pageNewCount = 3,
+            pageFull = false,
+            exactCount = null,
+            now = 1000L,
+        )
+        assertEquals(3, small.newCount)
+        assertEquals(false, small.newCountLowerBound)
+    }
+
+    @Test
+    fun badgeDoesNotResurrectAfterSeenDuringCheck() {
+        // 检查期间用户已点开标记已看（seen 推进到 latest）：写回不复活角标
+        val result = badgeResult(
+            current = savedEntity(seen = 200L, newCount = 0),
+            latestId = 200L,
+            pageNewCount = 20,
+            pageFull = true,
+            exactCount = 57L,
+            now = 1000L,
+        )
+        assertEquals(0, result.newCount)
+        assertEquals(200L, result.seenLatestId)
+        // 首次检查只建基线，不报新帖
+        val baseline = badgeResult(
+            current = savedEntity(seen = null),
+            latestId = 200L,
+            pageNewCount = 0,
+            pageFull = true,
+            exactCount = null,
+            now = 1000L,
+        )
+        assertEquals(0, baseline.newCount)
+        assertEquals(200L, baseline.seenLatestId)
+    }
 }

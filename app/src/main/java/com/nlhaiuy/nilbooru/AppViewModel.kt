@@ -1,0 +1,365 @@
+package com.nlhaiuy.nilbooru
+
+import android.app.Activity
+import android.app.Application
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.CreationExtras
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * 全局状态层（官方 Jetpack ViewModel + StateFlow + SavedStateHandle）：
+ * 界面状态单向流——Compose 读 [uiState]，事件调 ViewModel 方法改状态；
+ * 配置变更（深色/字号/语言/旋转）ViewModel 不重建，状态与
+ * viewModelScope 里的 FeedPager 分页流、同步、标签数据任务都不丢。
+ *
+ * 进 SavedStateHandle（进程回收后恢复，官方 saved state 机制）：
+ * tab、设置/搜索面板开合、搜索输入与已选标签、筛选/排序、
+ * 当前 feed 身份（查询串/标题/是否搜索/标签搜索标签）、
+ * 查看器开合与当前页下标/帖 id、每 feed 网格滚动位置（index+offset）。
+ *
+ * 不进 SavedState（声明）：登录名/API key（Prefs 本机存储，凭据不进
+ * Bundle）、黑名单/保存的搜索（Room 单一数据源）、分页数据（Room）、
+ * toast/筛选 sheet 开合/共享转场标志/待滚动目标/可见范围（瞬态）、
+ * 搜索框光标选区（由输入文本重建）、更新/标签数据进度（控制器内存态，
+ * 下载本体在前台服务）。
+ */
+data class AppUiState(
+    val tab: HomeTab = HomeTab.GALLERY,
+    val settingsOpen: Boolean = false,
+    val searchPanelOpen: Boolean = false,
+    val searchInput: String = "",
+    val searchField: TextFieldValue = TextFieldValue(),
+    val searchTags: List<String> = emptyList(),
+    val filter: FeedFilter = FeedFilter(),
+    val sort: GallerySort = GallerySort.LATEST,
+    /** 当前 feed 若是标签搜索的标签串；分组/保存的搜索/收藏流为 null。 */
+    val gallerySearchTags: List<String>? = null,
+    val feedTagsQuery: String = "",
+    val feedTitle: String = "",
+    val feedIsSearch: Boolean = false,
+    val viewerOpen: Boolean = false,
+    val viewerIndex: Int = 0,
+    val viewerPostId: Long? = null,
+    val sharedEnabled: Boolean = true,
+    val pendingGridScroll: Int? = null,
+    val lastVisibleRange: IntRange = 0..0,
+    val filterSheetOpen: Boolean = false,
+    val toastMessage: String? = null,
+    val loginName: String? = null,
+    val apiKey: String? = null,
+    val autoUpdate: Boolean = true,
+    val blacklistTags: Set<String> = emptySet(),
+    val savedEntities: List<SavedSearchEntity> = emptyList(),
+    /** 待补推项数（保存搜索 pending + 黑名单 dirty），Room 派生，重启可见。 */
+    val syncPendingCount: Int = 0,
+    /** 最近一次账号同步失败（界面横幅可见，点按重试）。 */
+    val syncFailed: Boolean = false,
+)
+
+class AppViewModel(
+    application: Application,
+    private val savedStateHandle: SavedStateHandle,
+) : ViewModel() {
+
+    private val appContext = application.applicationContext
+    val prefs = Prefs(appContext)
+
+    val repository = DataRepository(appContext, viewModelScope) {
+        val state = _uiState.value
+        val name = state.loginName
+        val key = state.apiKey
+        if (name != null && key != null) name to key else null
+    }
+
+    /** 分页流挂 viewModelScope：配置变更不取消、不重建。 */
+    val feed = FeedPager(viewModelScope, repository)
+    val tagData = TagDataController(appContext, viewModelScope)
+    val updater = UpdateController(appContext, viewModelScope) { !_uiState.value.viewerOpen }
+
+    private val _uiState: MutableStateFlow<AppUiState>
+    val uiState: StateFlow<AppUiState> get() = _uiState.asStateFlow()
+
+    /** 每 feed 独立网格滚动状态（key = tab + 查询串），切页恢复各自位置。 */
+    private val gridStates = mutableMapOf<String, LazyStaggeredGridState>()
+
+    /** 设置页滚动状态（重按设置 tab 回顶用），配置变更保留。 */
+    val settingsScrollState = ScrollState(0)
+
+    private var toastJob: Job? = null
+    private var syncJob: Job? = null
+
+    init {
+        val restored = restoreState()
+        _uiState = MutableStateFlow(restored)
+        // 恢复当前 feed（进程回收后回到原 tab/搜索/分组/收藏流）
+        feed.load(
+            FeedQuery(
+                tagsQuery = restored.feedTagsQuery,
+                title = restored.feedTitle,
+                isSearch = restored.feedIsSearch,
+            ),
+        )
+        viewModelScope.launch {
+            repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
+            launch { repository.observeBlacklist().collect { tags -> update { it.copy(blacklistTags = tags) } } }
+            launch {
+                repository.observeSavedSearches().collect { entities ->
+                    update { it.copy(savedEntities = entities) }
+                }
+            }
+            launch {
+                repository.observeSyncPendingCount().collect { count ->
+                    update { it.copy(syncPendingCount = count) }
+                    // 启动发现待补推（上次断网操作）：排 WorkManager 联网补推
+                    if (count > 0) SyncWork.enqueue(appContext)
+                }
+            }
+            if (restored.loginName != null && restored.apiKey != null) syncNow()
+        }
+        if (prefs.autoUpdate) updater.autoCheck()
+        tagData.checkAndUpdate()
+    }
+
+    private fun restoreState(): AppUiState {
+        val handle = savedStateHandle
+        val filter = handle.get<String>(KEY_FILTER)?.let { FeedFilter.decode(it) }
+            ?: FeedFilter.decode(prefs.feedFilter)
+        val sort = handle.get<String>(KEY_SORT)?.let { GallerySort.fromName(it) }
+            ?: prefs.gallerySort?.let { GallerySort.fromName(it) }
+            ?: FeedFilter.legacySort(prefs.feedFilter)
+            ?: GallerySort.LATEST
+        val tab = handle.get<String>(KEY_TAB)
+            ?.let { name -> HomeTab.entries.firstOrNull { it.name == name } }
+            ?: HomeTab.GALLERY
+        val loginName = prefs.loginName
+        val apiKey = prefs.apiKey
+        // 收藏页恢复但已退出登录：回图库根，不停在无账号的收藏流
+        val effectiveTab = if (tab == HomeTab.FAV && loginName == null) HomeTab.GALLERY else tab
+        val savedQuery = handle.get<String>(KEY_FEED_QUERY)
+        val initialQuery = when {
+            effectiveTab != tab -> galleryQuery(sort, filter)
+            savedQuery != null -> FeedQuery(
+                tagsQuery = savedQuery,
+                title = handle.get<String>(KEY_FEED_TITLE) ?: "",
+                isSearch = handle.get<Boolean>(KEY_FEED_IS_SEARCH) ?: false,
+            )
+            effectiveTab == HomeTab.FAV -> favQuery(loginName ?: "")
+            else -> galleryQuery(sort, filter)
+        }
+        val searchInput = handle.get<String>(KEY_SEARCH_INPUT) ?: ""
+        return AppUiState(
+            tab = effectiveTab,
+            settingsOpen = handle.get<Boolean>(KEY_SETTINGS_OPEN) ?: false,
+            searchPanelOpen = handle.get<Boolean>(KEY_SEARCH_PANEL_OPEN) ?: false,
+            searchInput = searchInput,
+            searchField = TextFieldValue(searchInput),
+            searchTags = handle.get<ArrayList<String>>(KEY_SEARCH_TAGS)?.toList() ?: emptyList(),
+            filter = filter,
+            sort = sort,
+            gallerySearchTags = handle.get<ArrayList<String>>(KEY_GALLERY_SEARCH_TAGS)?.toList(),
+            feedTagsQuery = initialQuery.tagsQuery,
+            feedTitle = initialQuery.title,
+            feedIsSearch = initialQuery.isSearch,
+            viewerOpen = handle.get<Boolean>(KEY_VIEWER_OPEN) ?: false,
+            viewerIndex = handle.get<Int>(KEY_VIEWER_INDEX) ?: 0,
+            viewerPostId = handle.get<Long>(KEY_VIEWER_POST_ID),
+            loginName = loginName,
+            apiKey = apiKey,
+            autoUpdate = prefs.autoUpdate,
+            blacklistTags = prefs.blacklistTags,
+        )
+    }
+
+    /** 单向状态更新：改 StateFlow 并把关键状态同步写 SavedStateHandle。 */
+    fun update(transform: (AppUiState) -> AppUiState) {
+        _uiState.update { current ->
+            val next = transform(current)
+            persist(next)
+            next
+        }
+    }
+
+    private fun persist(state: AppUiState) {
+        val handle = savedStateHandle
+        handle[KEY_TAB] = state.tab.name
+        handle[KEY_SETTINGS_OPEN] = state.settingsOpen
+        handle[KEY_SEARCH_PANEL_OPEN] = state.searchPanelOpen
+        handle[KEY_SEARCH_INPUT] = state.searchInput
+        handle[KEY_SEARCH_TAGS] = ArrayList(state.searchTags)
+        handle[KEY_FILTER] = state.filter.encode()
+        handle[KEY_SORT] = state.sort.name
+        handle[KEY_GALLERY_SEARCH_TAGS] = state.gallerySearchTags?.let { ArrayList(it) }
+        handle[KEY_FEED_QUERY] = state.feedTagsQuery
+        handle[KEY_FEED_TITLE] = state.feedTitle
+        handle[KEY_FEED_IS_SEARCH] = state.feedIsSearch
+        handle[KEY_VIEWER_OPEN] = state.viewerOpen
+        handle[KEY_VIEWER_INDEX] = state.viewerIndex
+        handle[KEY_VIEWER_POST_ID] = state.viewerPostId
+    }
+
+    /** 切 feed：状态与分页流一起换，滚动位置按 feed key 独立保留。 */
+    fun loadFeed(query: FeedQuery) {
+        update {
+            it.copy(
+                feedTagsQuery = query.tagsQuery,
+                feedTitle = query.title,
+                feedIsSearch = query.isSearch,
+            )
+        }
+        feed.load(query)
+    }
+
+    fun feedScrollKey(state: AppUiState = _uiState.value): String =
+        "${state.tab.name}\n${state.feedTagsQuery}"
+
+    fun gridStateFor(key: String): LazyStaggeredGridState = gridStates.getOrPut(key) {
+        val saved = savedStateHandle.get<IntArray>("scroll:$key")
+        LazyStaggeredGridState(
+            firstVisibleItemIndex = saved?.getOrNull(0) ?: 0,
+            firstVisibleItemScrollOffset = saved?.getOrNull(1) ?: 0,
+        )
+    }
+
+    /** 网格滚动位置写 SavedState：进程回收后恢复到原位置。 */
+    fun saveGridScroll(key: String, index: Int, offset: Int) {
+        savedStateHandle["scroll:$key"] = intArrayOf(index, offset)
+    }
+
+    fun scrollFeedToTop(key: String = feedScrollKey()) {
+        saveGridScroll(key, 0, 0)
+        viewModelScope.launch { gridStateFor(key).scrollToItem(0) }
+    }
+
+    fun animateFeedToTop(key: String = feedScrollKey()) {
+        viewModelScope.launch { gridStateFor(key).animateScrollToItem(0) }
+    }
+
+    fun showToast(message: String) {
+        update { it.copy(toastMessage = message) }
+        toastJob?.cancel()
+        toastJob = viewModelScope.launch {
+            delay(2600)
+            if (_uiState.value.toastMessage == message) {
+                update { it.copy(toastMessage = null) }
+            }
+        }
+    }
+
+    fun attachActivity(activity: Activity) {
+        updater.attachActivity(activity)
+    }
+
+    /** 前台恢复：更新/标签数据检查（与旧行为一致，每次都查）。 */
+    fun onResume() {
+        if (prefs.autoUpdate) updater.autoCheck()
+        tagData.checkAndUpdate()
+    }
+
+    // ---- 账号同步：失败可见 + WorkManager 补推 ----
+
+    fun syncNow() {
+        if (syncJob?.isActive == true) return
+        val state = _uiState.value
+        if (state.loginName == null || state.apiKey == null) return
+        syncJob = viewModelScope.launch {
+            val ok = repository.syncAccount()
+            update { it.copy(syncFailed = !ok) }
+            if (!ok) {
+                // 界面横幅提示 + 排后台补推（联网约束 + 指数退避）
+                SyncWork.enqueue(appContext)
+            }
+        }
+    }
+
+    fun onLogin(name: String, key: String) {
+        prefs.loginName = name
+        prefs.apiKey = key
+        update { it.copy(loginName = name, apiKey = key) }
+        viewModelScope.launch {
+            repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
+            syncNow()
+        }
+    }
+
+    fun addSavedSearch(query: String) {
+        viewModelScope.launch {
+            val pending = repository.addSavedSearch(query)
+            if (pending) {
+                SyncWork.enqueue(appContext)
+                showToast("已保存搜索，联网后同步到账号")
+            } else {
+                showToast("已保存搜索")
+            }
+        }
+    }
+
+    fun deleteSavedSearch(query: String) {
+        viewModelScope.launch {
+            val pending = repository.deleteSavedSearch(query)
+            if (pending) {
+                SyncWork.enqueue(appContext)
+                showToast("已删除，联网后同步到账号")
+            }
+        }
+    }
+
+    fun setBlacklist(tags: Set<String>) {
+        update { it.copy(blacklistTags = tags) }
+        viewModelScope.launch {
+            val pushed = repository.setBlacklist(tags)
+            if (!pushed && _uiState.value.loginName != null) {
+                SyncWork.enqueue(appContext)
+                showToast("黑名单已保存，联网后同步到账号")
+            }
+        }
+    }
+
+    fun checkBadges() {
+        viewModelScope.launch { repository.checkSavedBadges() }
+    }
+
+    fun markSavedSeen(query: String, latestId: Long) {
+        viewModelScope.launch { repository.markSavedSeen(query, latestId) }
+    }
+
+    companion object {
+        private const val KEY_TAB = "tab"
+        private const val KEY_SETTINGS_OPEN = "settings_open"
+        private const val KEY_SEARCH_PANEL_OPEN = "search_panel_open"
+        private const val KEY_SEARCH_INPUT = "search_input"
+        private const val KEY_SEARCH_TAGS = "search_tags"
+        private const val KEY_FILTER = "filter"
+        private const val KEY_SORT = "sort"
+        private const val KEY_GALLERY_SEARCH_TAGS = "gallery_search_tags"
+        private const val KEY_FEED_QUERY = "feed_query"
+        private const val KEY_FEED_TITLE = "feed_title"
+        private const val KEY_FEED_IS_SEARCH = "feed_is_search"
+        private const val KEY_VIEWER_OPEN = "viewer_open"
+        private const val KEY_VIEWER_INDEX = "viewer_index"
+        private const val KEY_VIEWER_POST_ID = "viewer_post_id"
+
+        /** 官方 CreationExtras 接法：Application + SavedStateHandle 注入。 */
+        val Factory: ViewModelProvider.Factory = viewModelFactory {
+            initializer {
+                val application = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]
+                    ?: error("Application missing in CreationExtras")
+                AppViewModel(application, createSavedStateHandle())
+            }
+        }
+    }
+}

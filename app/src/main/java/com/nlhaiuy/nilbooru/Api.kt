@@ -477,6 +477,22 @@ fun searchQuery(
     )
 }
 
+/**
+ * 分页拉全：limit 是单页上限不是总量上限。按 page 逐页拉到不满一页
+ * 为止，同步判定（并集/删除/同名复用）永远基于完整远程列表，
+ * 不因截断把第 101 条误判为不存在而重复创建/误删。
+ */
+internal fun <T> paginateAll(pageSize: Int, fetchPage: (page: Int) -> List<T>): List<T> {
+    val all = mutableListOf<T>()
+    var page = 1
+    while (true) {
+        val items = fetchPage(page)
+        all += items
+        if (items.size < pageSize) return all
+        page++
+    }
+}
+
 class DanbooruException(message: String) : Exception(message)
 
 /**
@@ -642,18 +658,25 @@ object DanbooruApi {
         )
     }
 
-    fun fetchSavedSearches(login: String, apiKey: String): List<SavedSearch> {
-        val body = request(
-            "GET",
-            "/saved_searches.json",
-            mapOf("login" to login, "api_key" to apiKey, "limit" to "100"),
-        )
-        val array = org.json.JSONArray(body)
-        return (0 until array.length()).map { i ->
-            val json = array.getJSONObject(i)
-            SavedSearch(json.optLong("id"), json.optString("query"))
+
+    fun fetchSavedSearches(login: String, apiKey: String): List<SavedSearch> =
+        paginateAll(pageSize = 100) { page ->
+            val body = request(
+                "GET",
+                "/saved_searches.json",
+                mapOf(
+                    "login" to login,
+                    "api_key" to apiKey,
+                    "limit" to "100",
+                    "page" to page.toString(),
+                ),
+            )
+            val array = org.json.JSONArray(body)
+            (0 until array.length()).map { i ->
+                val json = array.getJSONObject(i)
+                SavedSearch(json.optLong("id"), json.optString("query"))
+            }
         }
-    }
 
     fun createSavedSearch(query: String, login: String, apiKey: String) {
         request(
@@ -679,38 +702,50 @@ object DanbooruApi {
         )
     }
 
-    fun fetchFavoriteGroups(username: String): List<FavoriteGroup> {
-        val body = request(
-            "GET",
-            "/favorite_groups.json",
-            mapOf("search[creator_name]" to username, "limit" to "100"),
-        )
-        val array = org.json.JSONArray(body)
-        return (0 until array.length()).map { i ->
-            val json = array.getJSONObject(i)
-            val ids = json.optJSONArray("post_ids")
-            val postIds = if (ids == null) emptyList()
-                else (0 until ids.length()).map { ids.optLong(it) }
-            FavoriteGroup(
-                id = json.optLong("id"),
-                name = json.optString("name"),
-                // Danbooru 分组 JSON 没有 post_count 字段，只有 post_ids 数组，张数数它
-                postCount = postIds.size,
-                postIds = postIds,
+    fun fetchFavoriteGroups(username: String): List<FavoriteGroup> =
+        paginateAll(pageSize = 100) { page ->
+            val body = request(
+                "GET",
+                "/favorite_groups.json",
+                mapOf(
+                    "search[creator_name]" to username,
+                    "limit" to "100",
+                    "page" to page.toString(),
+                ),
             )
+            val array = org.json.JSONArray(body)
+            (0 until array.length()).map { i ->
+                val json = array.getJSONObject(i)
+                val ids = json.optJSONArray("post_ids")
+                val postIds = if (ids == null) emptyList()
+                    else (0 until ids.length()).map { ids.optLong(it) }
+                FavoriteGroup(
+                    id = json.optLong("id"),
+                    name = json.optString("name"),
+                    // Danbooru 分组 JSON 没有 post_count 字段，只有 post_ids 数组，张数数它
+                    postCount = postIds.size,
+                    postIds = postIds,
+                )
+            }
         }
-    }
 
-    fun createFavoriteGroup(name: String, login: String, apiKey: String): FavoriteGroup {
-        val body = request(
-            "POST",
-            "/favorite_groups.json",
-            mapOf(
-                "favorite_group[name]" to name,
-                "login" to login,
-                "api_key" to apiKey,
-            ),
+    /**
+     * 新建分组；带 postId 时同一请求带 favorite_group[post_ids]，
+     * 建组与加帖一个请求原子完成，不留建了组没加进帖的孤儿空组。
+     */
+    fun createFavoriteGroup(
+        name: String,
+        login: String,
+        apiKey: String,
+        postId: Long? = null,
+    ): FavoriteGroup {
+        val params = mutableMapOf(
+            "favorite_group[name]" to name,
+            "login" to login,
+            "api_key" to apiKey,
         )
+        if (postId != null) params["favorite_group[post_ids]"] = postId.toString()
+        val body = request("POST", "/favorite_groups.json", params)
         val json = JSONObject(body)
         val ids = json.optJSONArray("post_ids")
         val postIds = if (ids == null) emptyList()
@@ -752,38 +787,47 @@ object DanbooruApi {
 
     fun fetchPools(poolIds: List<Long>): List<Pool> {
         if (poolIds.isEmpty()) return emptyList()
-        val body = request(
-            "GET",
-            "/pools.json",
-            mapOf("search[id]" to poolIds.joinToString(","), "limit" to "20"),
-        )
-        val array = org.json.JSONArray(body)
-        val pools = (0 until array.length()).map { i ->
-            val json = array.getJSONObject(i)
-            Pool(json.optLong("id"), json.optString("name"), json.optInt("post_count"))
+        // limit=20 是单页上限：id 超过 20 个时分批查，不静默截断
+        val pools = poolIds.chunked(20).flatMap { chunk ->
+            val body = request(
+                "GET",
+                "/pools.json",
+                mapOf("search[id]" to chunk.joinToString(","), "limit" to "20"),
+            )
+            val array = org.json.JSONArray(body)
+            (0 until array.length()).map { i ->
+                val json = array.getJSONObject(i)
+                Pool(json.optLong("id"), json.optString("name"), json.optInt("post_count"))
+            }
         }
         // 只保留帖子 pool_string 里声明的图集，防查询参数被忽略时返回无关图集
         return pools.filter { it.id in poolIds }
     }
 
-    fun fetchComments(postId: Long): List<PostComment> {
-        val body = request(
-            "GET",
-            "/comments.json",
-            mapOf("search[post_id]" to postId.toString(), "limit" to "50"),
-        )
-        val array = org.json.JSONArray(body)
-        return (0 until array.length()).map { i ->
-            val json = array.getJSONObject(i)
-            PostComment(
-                id = json.optLong("id"),
-                creatorName = json.optString("creator_name", "匿名"),
-                body = json.optString("body"),
-                score = json.optInt("score"),
-                createdAt = json.optString("created_at"),
+    fun fetchComments(postId: Long): List<PostComment> =
+        // limit=50 是单页上限：评论超过 50 条分页拉全，不静默截断
+        paginateAll(pageSize = 50) { page ->
+            val body = request(
+                "GET",
+                "/comments.json",
+                mapOf(
+                    "search[post_id]" to postId.toString(),
+                    "limit" to "50",
+                    "page" to page.toString(),
+                ),
             )
+            val array = org.json.JSONArray(body)
+            (0 until array.length()).map { i ->
+                val json = array.getJSONObject(i)
+                PostComment(
+                    id = json.optLong("id"),
+                    creatorName = json.optString("creator_name", "匿名"),
+                    body = json.optString("body"),
+                    score = json.optInt("score"),
+                    createdAt = json.optString("created_at"),
+                )
+            }
         }
-    }
 
     fun postComment(postId: Long, text: String, login: String, apiKey: String) {
         request(
