@@ -15,6 +15,15 @@ val keystorePassword = System.getenv("KEYSTORE_PASSWORD")
 val keyAliasName = System.getenv("KEY_ALIAS")
 val keyPasswordValue = System.getenv("KEY_PASSWORD") ?: keystorePassword
 
+// CI 构建必须有签名：Secret 缺失时配置期直接失败，不产出未签名包。
+// 本地 debug/单测不受影响（CI 环境变量只在 GitHub Actions 为 true）。
+if (System.getenv("CI") == "true" &&
+    (keystorePath.isNullOrBlank() || keystorePassword.isNullOrBlank() ||
+        keyAliasName.isNullOrBlank())
+) {
+    throw GradleException("签名 Secret 缺失（qianming/mima 未注入 KEYSTORE_*），拒绝构建未签名包")
+}
+
 android {
     namespace = "com.nlhaiuy.nilbooru"
     compileSdk {

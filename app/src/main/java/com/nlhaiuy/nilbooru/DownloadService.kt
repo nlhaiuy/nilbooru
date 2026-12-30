@@ -20,16 +20,25 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** 一个下载任务的状态；界面观察它更新横幅/提示，下载本身在前台服务里跑。 */
+/**
+ * 一个下载任务的状态；界面观察它更新横幅/提示，下载本身在前台服务里跑。
+ * runId 区分同一 key 的 successive 任务：完成态保留给本次等待者读，
+ * 下一次任务换新 runId，旧完成态永不冒充新任务结果。
+ */
 data class DownloadTaskState(
     val key: String,
     val title: String,
+    val runId: Long = 0,
     val doneBytes: Long = 0,
     val totalBytes: Long = -1,
     val finished: Boolean = false,
@@ -42,12 +51,50 @@ data class DownloadTaskState(
 object DownloadTasks {
     private val _states = MutableStateFlow<Map<String, DownloadTaskState>>(emptyMap())
     val states: StateFlow<Map<String, DownloadTaskState>> = _states.asStateFlow()
+    private val lock = Any()
+    private val runCounter = AtomicLong(0)
 
+    /**
+     * 开始一次任务（原子）：同 key 已有进行中任务则复用它（返回其
+     * runId、isNew=false，调用方不再重复启动服务，等待者等同一结果，
+     * 不会等一个被去重掉的任务而挂起）；否则登记新 runId 的进行中
+     * 状态，覆盖旧完成态。
+     */
+    fun begin(key: String, title: String, totalBytes: Long): Pair<DownloadTaskState, Boolean> =
+        synchronized(lock) {
+            val current = _states.value[key]
+            if (current != null && !current.finished) {
+                current to false
+            } else {
+                val state = DownloadTaskState(
+                    key = key,
+                    title = title,
+                    runId = runCounter.incrementAndGet(),
+                    totalBytes = totalBytes,
+                )
+                _states.value = _states.value + (key to state)
+                state to true
+            }
+        }
+
+    /** 服务写入进度/完成态；旧 runId 的迟到写入不覆盖新任务。 */
     fun put(state: DownloadTaskState) {
-        _states.update { it + (state.key to state) }
+        _states.update { states ->
+            val current = states[state.key]
+            if (current != null && current.runId > state.runId) {
+                states
+            } else {
+                states + (state.key to state)
+            }
+        }
     }
 
     fun isActive(key: String): Boolean = _states.value[key]?.finished == false
+
+    /** 等指定 runId 的完成态；服务每条终止路径都写完成态，不挂起。 */
+    suspend fun awaitFinished(key: String, runId: Long): DownloadTaskState =
+        states.first { it[key]?.let { state -> state.runId == runId && state.finished } == true }
+            .getValue(key)
 }
 
 /**
@@ -62,45 +109,81 @@ class DownloadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeKeys = mutableSetOf<String>()
     private var foregroundKey: String? = null
+    // 最近一次 onStartCommand 的 startId（与 activeKeys 同锁更新）：
+    // finishTask 用它 stopSelf(startId)，新任务已启动时不误停服务。
+    private var latestStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent == null) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        val key = intent.getStringExtra(EXTRA_KEY) ?: run {
-            stopSelf()
+        val key = intent?.getStringExtra(EXTRA_KEY)
+        if (intent == null || key == null) {
+            // 无效启动：没有任务在跑才停，有任务不误杀
+            val shouldStop = synchronized(activeKeys) {
+                latestStartId = startId
+                activeKeys.isEmpty()
+            }
+            if (shouldStop) stopSelf(startId)
             return START_NOT_STICKY
         }
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "下载"
         val notifyId = intent.getIntExtra(EXTRA_NOTIFY_ID, DownloadNotify.UPDATE_ID)
+        val runId = intent.getLongExtra(EXTRA_RUN_ID, 0)
+        val isNewTask = synchronized(activeKeys) {
+            latestStartId = startId
+            if (key in activeKeys) {
+                false // 同一下载不重复下（正常路径已被 DownloadTasks.begin 复用拦截）
+            } else {
+                activeKeys += key
+                true
+            }
+        }
         // 无论是否重复触发，先进前台状态（startForegroundService 的系统要求）
         if (foregroundKey == null) {
             foregroundKey = key
-            startForegroundCompat(
-                notifyId,
-                DownloadNotify.buildProgress(this, title, 0, intent.getLongExtra(EXTRA_TOTAL, -1)),
-            )
+            try {
+                startForegroundCompat(
+                    notifyId,
+                    DownloadNotify.buildProgress(this, title, 0, intent.getLongExtra(EXTRA_TOTAL, -1)),
+                )
+            } catch (e: Exception) {
+                // 进前台失败也写完成态，等待者不挂起、activeKeys 不留死任务
+                foregroundKey = null
+                val message = "下载失败：${e.message ?: e.javaClass.simpleName}"
+                if (isNewTask) {
+                    DownloadTasks.put(
+                        DownloadTaskState(
+                            key, title, runId = runId,
+                            finished = true, success = false, message = message,
+                        ),
+                    )
+                    finishTask(
+                        key, notifyId,
+                        DownloadNotify.buildFailed(this, title, message),
+                    )
+                } else {
+                    stopSelf(startId)
+                }
+                return START_NOT_STICKY
+            }
         }
-        synchronized(activeKeys) {
-            if (key in activeKeys) return START_NOT_STICKY // 同一下载不重复下
-            activeKeys += key
-        }
+        if (!isNewTask) return START_NOT_STICKY
         DownloadTasks.put(
-            DownloadTaskState(key, title, totalBytes = intent.getLongExtra(EXTRA_TOTAL, -1)),
+            DownloadTaskState(
+                key, title, runId = runId,
+                totalBytes = intent.getLongExtra(EXTRA_TOTAL, -1),
+            ),
         )
         scope.launch {
             try {
                 val result = when (intent.getStringExtra(EXTRA_KIND)) {
-                    KIND_UPDATE -> downloadUpdate(intent, key, title, notifyId)
-                    KIND_ORIGINAL -> downloadOriginal(intent, key, title, notifyId)
+                    KIND_UPDATE -> downloadUpdate(intent, key, title, runId, notifyId)
+                    KIND_ORIGINAL -> downloadOriginal(intent, key, title, runId, notifyId)
                     else -> throw IllegalArgumentException("未知下载类型")
                 }
                 DownloadTasks.put(
                     DownloadTaskState(
-                        key, title,
+                        key, title, runId = runId,
                         doneBytes = result.second, totalBytes = result.second,
                         finished = true, success = true,
                         message = result.first, filePath = result.third,
@@ -108,11 +191,25 @@ class DownloadService : Service() {
                 )
                 finishTask(key, notifyId, DownloadNotify.buildDone(this@DownloadService, title, result.first))
             } catch (e: CancellationException) {
+                // 取消也写完成态，等待者不挂起
+                val message = "下载已取消"
+                DownloadTasks.put(
+                    DownloadTaskState(
+                        key, title, runId = runId,
+                        finished = true, success = false, message = message,
+                    ),
+                )
+                runCatching {
+                    finishTask(key, notifyId, DownloadNotify.buildFailed(this@DownloadService, title, message))
+                }
                 throw e
             } catch (e: Exception) {
                 val message = "下载失败：${e.message ?: e.javaClass.simpleName}"
                 DownloadTasks.put(
-                    DownloadTaskState(key, title, finished = true, success = false, message = message),
+                    DownloadTaskState(
+                        key, title, runId = runId,
+                        finished = true, success = false, message = message,
+                    ),
                 )
                 finishTask(key, notifyId, DownloadNotify.buildFailed(this@DownloadService, title, message))
             }
@@ -123,9 +220,13 @@ class DownloadService : Service() {
     /** 任务结束：发完成/失败通知；还有别的任务则前台通知切到下一个，否则停服务。 */
     private fun finishTask(key: String, notifyId: Int, notification: Notification) {
         val nextKey: String?
+        val stopStartId: Int
         synchronized(activeKeys) {
             activeKeys -= key
             nextKey = activeKeys.firstOrNull()
+            // 在锁内捕获：此后新启动的任务会更新 latestStartId，
+            // stopSelf(旧 startId) 不会停掉带新任务的服务
+            stopStartId = latestStartId
         }
         val nm = NotificationManagerCompat.from(this)
         if (nextKey == null) {
@@ -133,7 +234,7 @@ class DownloadService : Service() {
             stopForeground(STOP_FOREGROUND_DETACH)
             foregroundKey = null
             runCatching { nm.notify(notifyId, notification) }
-            stopSelf()
+            stopSelf(stopStartId)
         } else {
             if (foregroundKey == key) {
                 foregroundKey = nextKey
@@ -164,8 +265,17 @@ class DownloadService : Service() {
         }
     }
 
-    private fun reportProgress(key: String, title: String, notifyId: Int, done: Long, total: Long) {
-        DownloadTasks.put(DownloadTaskState(key, title, doneBytes = done, totalBytes = total))
+    private fun reportProgress(
+        key: String,
+        title: String,
+        runId: Long,
+        notifyId: Int,
+        done: Long,
+        total: Long,
+    ) {
+        DownloadTasks.put(
+            DownloadTaskState(key, title, runId = runId, doneBytes = done, totalBytes = total),
+        )
         val notification = DownloadNotify.buildProgress(this, title, done, total)
         if (foregroundKey == key) {
             startForegroundCompat(notifyId, notification)
@@ -175,10 +285,11 @@ class DownloadService : Service() {
     }
 
     /** 更新 APK 下载到 cacheDir/updates；返回（完成文案，字节数，文件路径）。 */
-    private fun downloadUpdate(
+    private suspend fun downloadUpdate(
         intent: Intent,
         key: String,
         title: String,
+        runId: Long,
         notifyId: Int,
     ): Triple<String, Long, String?> {
         val tag = intent.getStringExtra(EXTRA_TAG) ?: throw IllegalArgumentException("缺少版本标签")
@@ -195,24 +306,32 @@ class DownloadService : Service() {
         conn.connectTimeout = 15_000
         conn.readTimeout = 30_000
         try {
+            // 先查状态码：404 等错误页不能当 APK 落盘（大小未知时无校验可拦）
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("下载更新失败（HTTP ${conn.responseCode}）")
+            }
             conn.inputStream.use { input ->
                 tmp.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
                     var done = 0L
                     var lastNotify = 0L
-                    reportProgress(key, title, notifyId, 0, size)
+                    reportProgress(key, title, runId, notifyId, 0, size)
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read < 0) break
                         output.write(buffer, 0, read)
                         done += read
                         if (done - lastNotify >= 512 * 1024) {
                             lastNotify = done
-                            reportProgress(key, title, notifyId, done, size)
+                            reportProgress(key, title, runId, notifyId, done, size)
                         }
                     }
                 }
             }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
         } finally {
             conn.disconnect()
         }
@@ -225,10 +344,11 @@ class DownloadService : Service() {
     }
 
     /** 原图下载到相册（图片 Pictures/nilbooru、视频 Movies/nilbooru、ugoira zip 到 Download/nilbooru）。 */
-    private fun downloadOriginal(
+    private suspend fun downloadOriginal(
         intent: Intent,
         key: String,
         title: String,
+        runId: Long,
         notifyId: Int,
     ): Triple<String, Long, String?> {
         val postId = intent.getLongExtra(EXTRA_POST_ID, 0)
@@ -289,19 +409,20 @@ class DownloadService : Service() {
                 val out = resolver.openOutputStream(uri)
                     ?: throw DanbooruException("无法打开相册文件写入")
                 val total = conn.contentLengthLong.takeIf { it > 0 } ?: fileSize
-                reportProgress(key, title, notifyId, 0, total)
+                reportProgress(key, title, runId, notifyId, 0, total)
                 conn.inputStream.use { input ->
                     out.use { output ->
                         val buffer = ByteArray(64 * 1024)
                         var lastNotify = 0L
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val read = input.read(buffer)
                             if (read < 0) break
                             output.write(buffer, 0, read)
                             doneBytes += read
                             if (doneBytes - lastNotify >= 512 * 1024) {
                                 lastNotify = doneBytes
-                                reportProgress(key, title, notifyId, doneBytes, total)
+                                reportProgress(key, title, runId, notifyId, doneBytes, total)
                             }
                         }
                     }
@@ -350,35 +471,71 @@ class DownloadService : Service() {
         private const val EXTRA_TAG = "tag"
         private const val EXTRA_POST_ID = "post_id"
         private const val EXTRA_EXT = "ext"
+        private const val EXTRA_RUN_ID = "run_id"
 
         fun updateKey(tag: String): String = "update:$tag"
         fun originalKey(postId: Long): String = "original:$postId"
 
-        fun startUpdate(context: Context, tag: String, url: String, size: Long) {
+        /** 返回本次任务 runId（同 key 进行中则复用其 runId，不重复启动）。 */
+        fun startUpdate(context: Context, tag: String, url: String, size: Long): Long {
+            val key = updateKey(tag)
+            val title = "下载更新 $tag"
+            val (state, isNew) = DownloadTasks.begin(key, title, size)
+            if (!isNew) return state.runId
             val intent = Intent(context, DownloadService::class.java).apply {
                 putExtra(EXTRA_KIND, KIND_UPDATE)
-                putExtra(EXTRA_KEY, updateKey(tag))
-                putExtra(EXTRA_TITLE, "下载更新 $tag")
+                putExtra(EXTRA_KEY, key)
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_RUN_ID, state.runId)
                 putExtra(EXTRA_NOTIFY_ID, DownloadNotify.UPDATE_ID)
                 putExtra(EXTRA_URL, url)
                 putExtra(EXTRA_TOTAL, size)
                 putExtra(EXTRA_TAG, tag)
             }
-            ContextCompat.startForegroundService(context, intent)
+            startServiceOrFail(context, intent, key, title, state.runId)
+            return state.runId
         }
 
-        fun startOriginal(context: Context, post: Post) {
+        /** 返回本次任务 runId（同帖进行中则复用其 runId，不重复启动）。 */
+        fun startOriginal(context: Context, post: Post): Long {
+            val key = originalKey(post.id)
+            val title = "下载原图 #${post.id}"
+            val (state, isNew) = DownloadTasks.begin(key, title, post.fileSize)
+            if (!isNew) return state.runId
             val intent = Intent(context, DownloadService::class.java).apply {
                 putExtra(EXTRA_KIND, KIND_ORIGINAL)
-                putExtra(EXTRA_KEY, originalKey(post.id))
-                putExtra(EXTRA_TITLE, "下载原图 #${post.id}")
+                putExtra(EXTRA_KEY, key)
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_RUN_ID, state.runId)
                 putExtra(EXTRA_NOTIFY_ID, DownloadNotify.originalId(post.id))
                 putExtra(EXTRA_URL, post.originalUrl)
                 putExtra(EXTRA_TOTAL, post.fileSize)
                 putExtra(EXTRA_POST_ID, post.id)
                 putExtra(EXTRA_EXT, post.fileExt)
             }
-            ContextCompat.startForegroundService(context, intent)
+            startServiceOrFail(context, intent, key, title, state.runId)
+            return state.runId
+        }
+
+        /** 启动服务失败（后台限制等）写完成态，等待者拿到失败而不是挂起。 */
+        private fun startServiceOrFail(
+            context: Context,
+            intent: Intent,
+            key: String,
+            title: String,
+            runId: Long,
+        ) {
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (e: Exception) {
+                DownloadTasks.put(
+                    DownloadTaskState(
+                        key, title, runId = runId,
+                        finished = true, success = false,
+                        message = "下载失败：${e.message ?: e.javaClass.simpleName}",
+                    ),
+                )
+            }
         }
     }
 }

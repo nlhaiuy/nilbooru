@@ -213,31 +213,47 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
         scope.launch {
             var changed = false
             var downloadedAny = false
+            // 单分类失败不阻塞其余分类：逐个隔离，失败分类与原因汇总可见
+            val failures = mutableListOf<String>()
             try {
                 status = "正在检查标签中文数据…"
                 for ((index, name) in TAG_FILES.keys.withIndex()) {
-                    val result = updateCategory(name) { fraction ->
-                        progress = (index + fraction) / TAG_FILES.size
-                    }
-                    if (result) {
-                        changed = true
-                        downloadedAny = true
+                    try {
+                        val result = updateCategory(name) { fraction ->
+                            progress = (index + fraction) / TAG_FILES.size
+                        }
+                        if (result) {
+                            changed = true
+                            downloadedAny = true
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val reason = e.message ?: e.javaClass.simpleName
+                        android.util.Log.w("TagData", "分类 $name 更新失败：$reason", e)
+                        failures += "$name（$reason）"
                     }
                 }
-                if (changed) {
-                    readyVersion++
-                    status = "标签中文数据已更新（$entryCount 条）"
-                } else {
-                    status = if (entryCount > 0) {
+                refreshMeta()
+                if (changed) readyVersion++
+                status = when {
+                    failures.isEmpty() && changed ->
+                        "标签中文数据已更新（$entryCount 条）"
+                    failures.isEmpty() -> if (entryCount > 0) {
                         "标签中文数据已是最新（$entryCount 条）"
                     } else {
                         "标签中文数据未下载"
                     }
+                    changed ->
+                        "标签中文数据部分更新（$entryCount 条），" +
+                            "失败分类：${failures.joinToString("、")}"
+                    else ->
+                        "标签数据更新失败，失败分类：${failures.joinToString("、")}"
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // 部分分类已入库时也要刷新界面，不能数据变了界面不知道
+                // 循环外异常（refreshMeta 等）：已入库部分也要刷新界面
                 if (changed) readyVersion++
                 status = "标签数据更新失败：${e.message ?: e.javaClass.simpleName}"
             } finally {

@@ -22,7 +22,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -258,11 +257,12 @@ class UpdateController(
      */
     private suspend fun downloadViaService(release: ReleaseInfo, showProgress: Boolean): File {
         val key = DownloadService.updateKey(release.tag)
-        DownloadService.startUpdate(activity, release.tag, release.apkUrl, release.apkSize)
+        // 按本次 runId 等结果：旧完成态不冒充本次，进行中任务复用同一 runId
+        val runId = DownloadService.startUpdate(activity, release.tag, release.apkUrl, release.apkSize)
         val progressJob = scope.launch {
             DownloadTasks.states.collect { states ->
                 val state = states[key] ?: return@collect
-                if (state.finished) return@collect
+                if (state.runId != runId || state.finished) return@collect
                 if (release.apkSize > 0) {
                     val pct = (state.doneBytes * 100 / release.apkSize).toInt().coerceIn(0, 100)
                     status = "正在下载 ${release.tag}… $pct%" +
@@ -274,7 +274,7 @@ class UpdateController(
             }
         }
         try {
-            val finished = DownloadTasks.states.first { states -> states[key]?.finished == true }.getValue(key)
+            val finished = DownloadTasks.awaitFinished(key, runId)
             if (!finished.success) {
                 throw IllegalStateException(finished.message ?: "下载失败")
             }

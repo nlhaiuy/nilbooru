@@ -249,11 +249,9 @@ private fun AppRoot(activity: MainActivity) {
         }
     }
     val feed = remember { FeedPager(scope, repository) }
-    // 网格读 LazyPagingItems；已加载快照同步回 feed.posts 供查看器读同一份数据
+    // 单一数据源：网格与查看器读同一个 LazyPagingItems，不抄第二份列表，
+    // 点卡片的下标与查看器页码恒指同一帖，shared transition key 对齐。
     val pagingItems = feed.pagingData.collectAsLazyPagingItems()
-    LaunchedEffect(pagingItems.itemCount, pagingItems.loadState) {
-        feed.posts = pagingItems.itemSnapshotList.items
-    }
     LaunchedEffect(repository) {
         repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
         launch { repository.observeBlacklist().collect { blacklistTags = it } }
@@ -342,7 +340,7 @@ private fun AppRoot(activity: MainActivity) {
     fun openPost(index: Int) {
         viewerInitialIndex = index
         viewerCurrentIndex = index
-        sharedTargetPostId = feed.posts.getOrNull(index)?.id
+        sharedTargetPostId = pagingItems.peekOrNull(index)?.id
         sharedEnabled = true
         viewerOpen = true
     }
@@ -448,9 +446,9 @@ private fun AppRoot(activity: MainActivity) {
     }
 
     // 首页可见后消费待滚动位置（搜索回顶 / 查看器远距离关闭落点）
-    LaunchedEffect(pendingGridScroll, viewerOpen, feed.posts.size) {
+    LaunchedEffect(pendingGridScroll, viewerOpen, pagingItems.itemCount) {
         val target = pendingGridScroll
-        if (target != null && !viewerOpen && feed.posts.isNotEmpty()) {
+        if (target != null && !viewerOpen && pagingItems.itemCount > 0) {
             // 收藏页分组/保存的搜索表头占网格前几位，帖子下标整体后移
             val headerOffset = if (tab == HomeTab.FAV && !feed.query.isSearch) {
                 (if (loginName != null && apiKey != null) 1 else 0) +
@@ -460,7 +458,7 @@ private fun AppRoot(activity: MainActivity) {
             }
             val gridIndex = if (target == 0) 0 else target + headerOffset
             gridState.scrollToItem(
-                gridIndex.coerceIn(0, feed.posts.lastIndex + headerOffset),
+                gridIndex.coerceIn(0, pagingItems.itemCount - 1 + headerOffset),
             )
             pendingGridScroll = null
         }
@@ -468,6 +466,8 @@ private fun AppRoot(activity: MainActivity) {
 
     BackHandler(enabled = settingsOpen) { settingsOpen = false }
     BackHandler(enabled = !viewerOpen && !settingsOpen && feed.query.isSearch) { exitSearch() }
+    // 搜索面板打开时返回先关面板（后注册优先于退出搜索）；面板与设置互斥打开
+    BackHandler(enabled = searchPanelOpen && !viewerOpen) { searchPanelOpen = false }
 
     // 键盘高度只在根容器消费一次：页面与底栏一起让位，任何输入法都走同一机制
     // 按 Glasmio demo 的两层接法（sample MainActivity）：
@@ -587,7 +587,7 @@ private fun AppRoot(activity: MainActivity) {
                     )
                 } else {
                     ViewerScreen(
-                        posts = feed.posts,
+                        pagingItems = pagingItems,
                         initialIndex = viewerInitialIndex,
                         loginName = loginName,
                         apiKey = apiKey,
@@ -596,11 +596,9 @@ private fun AppRoot(activity: MainActivity) {
                         sharedEnabled = sharedEnabled,
                         onSettledPage = { index ->
                             viewerCurrentIndex = index
-                            sharedTargetPostId = feed.posts.getOrNull(index)?.id
-                            // 查看器翻近尾部：触碰最后一项触发 Paging APPEND
-                            if (index >= feed.posts.size - 8 && pagingItems.itemCount > 0) {
-                                pagingItems[pagingItems.itemCount - 1]
-                            }
+                            sharedTargetPostId = pagingItems.peekOrNull(index)?.id
+                            // APPEND 由查看器读 pagingItems[page] 触发 Paging
+                            // 官方预取（prefetchDistance），不再触碰尾项 hack
                         },
                         onClose = { closeViewer() },
                         onTagSearch = { tag -> startSearch(listOf(tag)) },

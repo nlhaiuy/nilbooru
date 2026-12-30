@@ -35,7 +35,13 @@ jobs:
         env:
           QIANMING: ${{ secrets.qianming }}
           MIMA: ${{ secrets.mima }}
-        run: bash tools/signing.sh
+        run: |
+          # 签名 Secret 缺失即失败，绝不出未签名包（不打印 secret 值）
+          if [ -z "$QIANMING" ] || [ -z "$MIMA" ]; then
+            echo "::error::签名 Secret 缺失（qianming/mima），拒绝构建未签名包"
+            exit 1
+          fi
+          bash tools/signing.sh
       - name: Unit tests
         run: |
           set -o pipefail

@@ -131,12 +131,12 @@ import coil3.request.crossfade
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
 import me.saket.telephoto.zoomable.rememberZoomableState
+import androidx.paging.compose.LazyPagingItems
 
 // Danbooru 标签分类色（浅色底可读的深色版站点色）
 val TagColorGeneral = Color(0xFF0066CC)
@@ -176,7 +176,7 @@ private enum class ViewerDragAnchor { Detail, Resting, Close }
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun ViewerScreen(
-    posts: List<Post>,
+    pagingItems: LazyPagingItems<Post>,
     initialIndex: Int,
     loginName: String?,
     apiKey: String?,
@@ -194,9 +194,11 @@ fun ViewerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
+    // 与网格同一份 LazyPagingItems：读 pagingItems[page] 即 Paging 官方
+    // 预取（翻近尾部自动 APPEND），peek 只读已加载项不触发加载。
     val pagerState = rememberPagerState(
-        initialPage = initialIndex.coerceIn(0, (posts.size - 1).coerceAtLeast(0)),
-        pageCount = { posts.size },
+        initialPage = initialIndex.coerceIn(0, (pagingItems.itemCount - 1).coerceAtLeast(0)),
+        pageCount = { pagingItems.itemCount },
     )
     var chromeVisible by remember { mutableStateOf(true) }
     var videoMuted by remember { mutableStateOf(Prefs(context).videoMuted) }
@@ -212,13 +214,13 @@ fun ViewerScreen(
     var originalPostId by remember { mutableStateOf<Long?>(null) }
     var originalDisplayed by remember { mutableStateOf(false) }
 
-    val settledPost = posts.getOrNull(pagerState.settledPage)
+    val settledPost = pagingItems.peekOrNull(pagerState.settledPage)
 
     LaunchedEffect(pagerState.settledPage) {
         originalPostId = null
         originalDisplayed = false
         onSettledPage(pagerState.settledPage)
-        if (posts.getOrNull(pagerState.settledPage)?.isVideo == true) {
+        if (pagingItems.peekOrNull(pagerState.settledPage)?.isVideo == true) {
             chromeVisible = true
         }
     }
@@ -267,7 +269,9 @@ fun ViewerScreen(
             controller.hide(WindowInsetsCompat.Type.systemBars())
             chromeVisible = false
         } else {
-            WindowCompat.setDecorFitsSystemWindows(activity.window, true)
+            // 恢复 enableEdgeToEdge 的状态：decor 不 fit 系统窗，
+            // 内容继续铺到系统栏下由 insets 处理，不双倍空白
+            WindowCompat.setDecorFitsSystemWindows(activity.window, false)
             controller.show(WindowInsetsCompat.Type.systemBars())
             chromeVisible = true
         }
@@ -279,7 +283,8 @@ fun ViewerScreen(
             val activity = context as? Activity
             if (activity != null) {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                WindowCompat.setDecorFitsSystemWindows(activity.window, true)
+                // 与 MainActivity enableEdgeToEdge 一致，不改回 fit
+                WindowCompat.setDecorFitsSystemWindows(activity.window, false)
                 WindowCompat.getInsetsController(activity.window, activity.window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
             }
@@ -383,7 +388,8 @@ fun ViewerScreen(
             userScrollEnabled = pagerScrollEnabled,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
-            val post = posts[page]
+            // 读下标触发 Paging 预取下一页；刷新失效瞬间可能为 null，跳过该页
+            val post = pagingItems[page] ?: return@HorizontalPager
             // 节点定为图片 fitted 矩形：形变边界即图片边界，不形变全屏容器
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val aspect = post.aspect
@@ -502,7 +508,7 @@ fun ViewerScreen(
                     ) {
                         Text(
                             (settledPost?.let { "#${it.id}" } ?: "") +
-                                "  ·  ${pagerState.currentPage + 1} / ${posts.size}",
+                                "  ·  ${pagerState.currentPage + 1} / ${pagingItems.itemCount}",
                             color = Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
@@ -629,11 +635,14 @@ fun ViewerScreen(
                             if (post != null) {
                                 (context as? android.app.Activity)
                                     ?.let { DownloadNotify.requestPermission(it) }
-                                // 下载在前台服务里跑，离开应用不中断；这里只等结果提示
-                                DownloadService.startOriginal(context, post)
+                                // 下载在前台服务里跑，离开应用不中断；按本次 runId
+                                // 等结果，旧完成态不冒充本次（重复点复用进行中任务）
+                                val runId = DownloadService.startOriginal(context, post)
                                 scope.launch {
-                                    val key = DownloadService.originalKey(post.id)
-                                    val finished = DownloadTasks.states.first { states -> states[key]?.finished == true }.getValue(key)
+                                    val finished = DownloadTasks.awaitFinished(
+                                        DownloadService.originalKey(post.id),
+                                        runId,
+                                    )
                                     showMessage(finished.message ?: "下载完成")
                                 }
                             }

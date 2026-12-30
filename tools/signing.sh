@@ -2,6 +2,10 @@
 # 从仓库 Secrets 探测签名格式：qianming=密钥（base64 的 p12/jks 或原始文本），mima=密码。
 # 不打印任何 secret 值；只把路径/密码/别名写进 GITHUB_ENV 供 Gradle 读。
 set -u
+if [ -z "${QIANMING:-}" ] || [ -z "${MIMA:-}" ]; then
+  echo "::error::签名 Secret 缺失（qianming/mima），拒绝构建未签名包"
+  exit 1
+fi
 mkdir -p "$RUNNER_TEMP/signing"
 KS="$RUNNER_TEMP/signing/keystore.bin"
 

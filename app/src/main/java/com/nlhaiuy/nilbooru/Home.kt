@@ -119,38 +119,55 @@ import androidx.paging.LoadState
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import androidx.paging.compose.LazyPagingItems
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
 
 /**
- * feed 分页持有者（官方 Paging 接法）：当前查询 + PagingData 流。
- * 切排序/筛选/搜索/页 = 换一条新流，旧流作废；同一条件重复 load 不重建。
- * 加载/错误/到底全读 LazyPagingItems.loadState，这里不维护任何状态标志，
- * 也没有手写守卫。posts 是已加载帖子的快照（界面同步），供查看器
- * 翻页/详情读同一份数据；翻到尾部由界面触碰 pagingItems 触发 APPEND。
+ * feed 分页持有者（官方 Paging 接法）：一条常驻 PagingData 流。
+ * 查询条件进 MutableStateFlow，flatMapLatest 切内层 feed 流——切排序/
+ * 筛选/搜索/页时旧内层流被取消作废，不堆积；cachedIn 只挂一次，
+ * 界面 collectAsLazyPagingItems 的实例不换，切换时旧列表保留到新
+ * PagingData 就绪，不闪空。同一条件重复 load 不重发（StateFlow 去重
+ * 加 currentKey 守卫，账号变化使 key 变化照常切换）。
+ * 加载/错误/到底全读 LazyPagingItems.loadState；网格与查看器读同一
+ * 个 LazyPagingItems（单一数据源），这里不再抄第二份帖子列表。
+ *
+ * scope 是 AppRoot 的 rememberCoroutineScope：跨查看器/搜索/切页保留，
+ * 不跨配置变更保留。全面状态层（ViewModel）是下一批的事，本批只把
+ * 流的接法改成官方单流，不顺带搬状态。
  */
 class FeedPager(
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
     private val repository: DataRepository,
 ) {
     var query by mutableStateOf(galleryQuery())
         private set
-    var pagingData by mutableStateOf<Flow<PagingData<Post>>>(emptyFlow())
-        private set
-    /** 已加载帖子快照，与网格同一份数据，查看器读它。 */
-    var posts by mutableStateOf<List<Post>>(emptyList())
 
+    private val keys = MutableStateFlow<FeedKey?>(null)
     private var currentKey: FeedKey? = null
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val pagingData: Flow<PagingData<Post>> = keys
+        .flatMapLatest { key ->
+            if (key == null) emptyFlow() else repository.feedFlow(key)
+        }
+        .cachedIn(scope)
 
     fun load(newQuery: FeedQuery) {
         query = newQuery
         val key = repository.feedKey(newQuery.tagsQuery)
         if (key == currentKey) return
         currentKey = key
-        posts = emptyList()
-        pagingData = repository.feedFlow(key).cachedIn(scope)
+        keys.value = key
     }
 }
+
+/** peek 的越界安全版：列表收缩瞬间下标可能超界，返回 null 不崩。 */
+internal fun LazyPagingItems<Post>.peekOrNull(index: Int): Post? =
+    if (index in 0 until itemCount) peek(index) else null
 
 enum class HomeTab(val label: String) {
     GALLERY("图库"),
@@ -324,7 +341,7 @@ fun HomeScreen(
                     }
                     items(
                         count = pagingItems.itemCount,
-                        key = { index -> pagingItems.peek(index)?.id ?: "ph-$index" },
+                        key = { index -> pagingItems.peekOrNull(index)?.id ?: "ph-$index" },
                     ) { index ->
                         // 读 pagingItems[index] 即触发 Paging 预取下一页
                         val post = pagingItems[index]

@@ -141,8 +141,11 @@ interface DataDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertFeedPosts(posts: List<FeedPostEntity>)
 
-    @Query("SELECT COUNT(*) FROM feed_posts WHERE cacheKey = :key")
-    suspend fun feedPostCount(key: String): Int
+    @Query("SELECT postId FROM feed_posts WHERE cacheKey = :key")
+    suspend fun feedPostIds(key: String): List<Long>
+
+    @Query("SELECT MAX(position) FROM feed_posts WHERE cacheKey = :key")
+    suspend fun feedMaxPosition(key: String): Int?
 
     @Query("DELETE FROM feed_posts WHERE cacheKey = :key")
     suspend fun deleteFeedPosts(key: String)
@@ -352,6 +355,29 @@ const val FEED_TTL_MS = 10 * 60 * 1000L
 const val FEED_PAGE_SIZE = 40
 
 /**
+ * 给一页新帖分配 position：先剔除已入库与页内重复的帖子，只给真正
+ * 新帖按顺序分配连续 position（offset 起）。
+ *
+ * 根源问题：热门排序翻页时同一帖会在相邻页重复出现。旧接法按页内
+ * 下标分配 position，重复帖被唯一索引 IGNORE 却占了位置留下空洞；
+ * 下一页 offset=行数 < 已用最大 position+1，位置重叠，新帖被主键
+ * 冲突 IGNORE 静默丢掉。只给新帖分配连续位置、offset 取现有
+ * 最大 position+1（旧数据已有空洞也不重叠），新帖永不被丢。
+ */
+internal fun assignFeedPositions(
+    existingIds: Set<Long>,
+    incomingIds: List<Long>,
+    offset: Int,
+): List<Pair<Long, Int>> {
+    val seen = existingIds.toMutableSet()
+    val result = mutableListOf<Pair<Long, Int>>()
+    for (id in incomingIds) {
+        if (seen.add(id)) result += id to (offset + result.size)
+    }
+    return result
+}
+
+/**
  * feed 远程中介：只负责拉网络写 Room，不直接给界面数据。
  * REFRESH 拉第 1 页并整表替换该条件；APPEND 按远程键拉下一页追加；
  * PREPEND 无（只向下翻）。写库在 immediateTransaction 内，
@@ -401,15 +427,26 @@ class FeedRemoteMediator(
             val now = System.currentTimeMillis()
             db.useWriterConnection { connection ->
                 connection.immediateTransaction {
-                    val offset = if (loadType == LoadType.REFRESH) {
+                    val existingIds: Set<Long>
+                    val offset: Int
+                    if (loadType == LoadType.REFRESH) {
                         dao.deleteFeedPosts(key.cacheKey)
-                        0
+                        existingIds = emptySet()
+                        offset = 0
                     } else {
-                        dao.feedPostCount(key.cacheKey)
+                        existingIds = dao.feedPostIds(key.cacheKey).toSet()
+                        offset = (dao.feedMaxPosition(key.cacheKey) ?: -1) + 1
                     }
+                    val positionById = assignFeedPositions(
+                        existingIds,
+                        posts.map { it.id },
+                        offset,
+                    ).toMap()
                     dao.insertFeedPosts(
-                        posts.mapIndexed { index, post ->
-                            post.toEntity(key.cacheKey, offset + index)
+                        posts.mapNotNull { post ->
+                            positionById[post.id]?.let { position ->
+                                post.toEntity(key.cacheKey, position)
+                            }
                         },
                     )
                     val previous = dao.feedRemoteKey(key.cacheKey)
