@@ -36,7 +36,7 @@ class RepositoryTest {
         )
         // 结构化实体往返：variant 只保留五档 URL（宽高不存，声明），
         // 其余字段一一对应
-        val restored = post.toFeedEntity("key", 0).toPost()!!
+        val restored = post.toFeedEntity("key", 0).toPost()
         assertEquals(post.copy(variants = listOf(Variant("sample", "https://example.com/s.jpg", 0, 0))), restored)
     }
 
@@ -88,9 +88,10 @@ class RepositoryTest {
             metaTags = emptyList(), variants = emptyList(),
         )
         assertEquals(post, post.toFeedEntity("key", 0).toPost())
-        assertEquals(null, post.copy(id = 0).toFeedEntity("key", 0).toPost())
-        assertEquals(null, post.copy(width = 0).toFeedEntity("key", 0).toPost())
-        assertEquals(null, post.copy(height = -1).toFeedEntity("key", 0).toPost())
+        // 损坏行判定与查询层过滤/清理删行同一条件
+        assertEquals(false, post.copy(id = 0).toFeedEntity("key", 0).isValid())
+        assertEquals(false, post.copy(width = 0).toFeedEntity("key", 0).isValid())
+        assertEquals(false, post.copy(height = -1).toFeedEntity("key", 0).isValid())
     }
 
     @Test

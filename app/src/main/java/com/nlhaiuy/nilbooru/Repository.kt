@@ -9,7 +9,6 @@ import androidx.paging.PagingData
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
 import androidx.paging.RemoteMediator
-import androidx.paging.filter
 import androidx.paging.map
 import androidx.room3.Dao
 import androidx.room3.DaoReturnTypeConverters
@@ -162,8 +161,10 @@ data class DataMetaEntity(
 @DaoReturnTypeConverters(PagingSourceDaoReturnTypeConverter::class)
 interface DataDao {
     // feed 分页（Room 生成 PagingSource；黑名单在查询层过滤）
+    // 结构损坏行（id/尺寸非法）查询层过滤不显示，清理时删行，不造假帖
     @Query(
-        "SELECT * FROM feed_posts WHERE cacheKey = :key AND NOT EXISTS (" +
+        "SELECT * FROM feed_posts WHERE cacheKey = :key " +
+            "AND postId > 0 AND width > 0 AND height > 0 AND NOT EXISTS (" +
             "SELECT 1 FROM blacklist WHERE instr(feed_posts.allTags, ' ' || blacklist.tag || ' ') > 0" +
             ") ORDER BY position",
     )
@@ -347,12 +348,16 @@ internal fun Post.toFeedEntity(cacheKey: String, position: Int) = FeedPostEntity
         .joinToString(" ") + " ",
 )
 
+/** 结构完整性判定：查询层过滤与清理删行共用同一条件。 */
+internal fun FeedPostEntity.isValid(): Boolean =
+    postId > 0 && width > 0 && height > 0
+
 /**
- * 实体 -> Post。结构损坏行（id/尺寸非法）返回 null，读侧跳过、
- * 清理时删行，绝不造假帖占位显示。
+ * 实体 -> Post。调用方（分页查询）已过滤损坏行；这里 require
+ * 兜底，损坏行绝不造假帖占位显示。
  */
-internal fun FeedPostEntity.toPost(): Post? {
-    if (postId <= 0 || width <= 0 || height <= 0) return null
+internal fun FeedPostEntity.toPost(): Post {
+    require(isValid()) { "损坏的 feed 行 postId=$postId ${width}x$height" }
     fun tags(raw: String): List<String> = raw.split(' ').filter { it.isNotBlank() }
     fun variant(type: String, url: String?): Variant? =
         url?.takeIf { it.isNotBlank() }?.let { Variant(type, it, 0, 0) }
@@ -718,10 +723,7 @@ class DataRepository(
             remoteMediator = FeedRemoteMediator(key, db, api, credentials),
             pagingSourceFactory = { dao.feedPagingSource(key.cacheKey) },
         ).flow.map { pagingData ->
-            // 结构损坏行跳过不显示（清理时删行），不造假帖
-            pagingData.map<FeedPostEntity, Post?> { entity -> entity.toPost() }
-                .filter { it != null }
-                .map<Post?, Post> { post -> post!! }
+            pagingData.map { entity -> entity.toPost() }
         }
     }
 
