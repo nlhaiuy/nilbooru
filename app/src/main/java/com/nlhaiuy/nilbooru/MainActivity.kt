@@ -63,6 +63,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.material3.Text
