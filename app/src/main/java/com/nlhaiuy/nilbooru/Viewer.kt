@@ -106,7 +106,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.common.util.UnstableApi
@@ -245,10 +245,10 @@ fun ViewerScreen(
     // 当前帖收藏状态（登录后查一次，缓存到本地 map）
     LaunchedEffect(settledPost?.id, loginName) {
         val post = settledPost ?: return@LaunchedEffect
-        val user = loginName ?: return@LaunchedEffect
+        if (loginName == null) return@LaunchedEffect
         if (favStates.containsKey(post.id)) return@LaunchedEffect
         val fav = try {
-            withContext(Dispatchers.IO) { DanbooruApi.isFavorited(post.id, user, apiKey) }
+            repository.isFavorited(post.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -309,16 +309,8 @@ fun ViewerScreen(
         favBusy = true
         scope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    if (current) {
-                        DanbooruApi.removeFavorite(post.id, loginName, apiKey)
-                    } else {
-                        DanbooruApi.addFavorite(post.id, loginName, apiKey)
-                    }
-                }
+                repository.setFavorite(post.id, favorite = !current)
                 favStates = favStates + (post.id to !current)
-                // 收藏流缓存失效，下次进收藏重拉
-                repository.invalidateFeed("fav:$loginName")
                 if (!current) haptics.confirm() else haptics.tick()
                 showMessage(if (!current) "已收藏" else "已取消收藏")
             } catch (e: CancellationException) {
@@ -913,9 +905,8 @@ private fun VideoPage(
             ExoPlayer.Builder(context)
                 .setMediaSourceFactory(
                     DefaultMediaSourceFactory(context)
-                        .setDataSourceFactory(
-                            DefaultHttpDataSource.Factory().setUserAgent(USER_AGENT),
-                        ),
+                        // 与 API/Coil/下载共用同一 OkHttpClient（连接池/UA 一致）
+                        .setDataSourceFactory(OkHttpDataSource.Factory(Http.client)),
                 )
                 .build()
                 .apply {
@@ -1257,18 +1248,18 @@ private fun DetailContent(
             }
         }
         item(key = "pools") {
-            Column { PoolSection(post, onTagSearch) }
+            Column { PoolSection(post, repository, onTagSearch) }
         }
         item(key = "comments") {
             Column {
                 GlasmioDivider()
-                CommentSection(post, loginName, apiKey, showMessage)
+                CommentSection(post, repository, loginName, apiKey, showMessage)
             }
         }
         item(key = "similar") {
             Column {
                 GlasmioDivider()
-                SimilarSection(post, loginName, apiKey, showMessage, onTagSearch)
+                SimilarSection(post, repository, loginName, apiKey, showMessage, onTagSearch)
             }
         }
         item(key = "links") {
@@ -1609,7 +1600,7 @@ private fun FavoriteGroupSection(
 }
 
 @Composable
-private fun PoolSection(post: Post, onTagSearch: (String) -> Unit) {
+private fun PoolSection(post: Post, repository: DataRepository, onTagSearch: (String) -> Unit) {
     var pools by remember(post.id) { mutableStateOf<List<Pool>>(emptyList()) }
     var loaded by remember(post.id) { mutableStateOf(false) }
     LaunchedEffect(post.id) {
@@ -1619,9 +1610,7 @@ private fun PoolSection(post: Post, onTagSearch: (String) -> Unit) {
         }
         // 等 sheet 打开动画结束再请求，不和动画抢主线程；占位已留高，返回不跳动
         delay(350)
-        pools = withContext(Dispatchers.IO) {
-            runCatching { DanbooruApi.fetchPools(post.poolIds) }.getOrDefault(emptyList())
-        }
+        pools = runCatching { repository.pools(post.poolIds) }.getOrDefault(emptyList())
         loaded = true
     }
     if (post.poolIds.isEmpty()) return
@@ -1659,6 +1648,7 @@ private fun PoolSection(post: Post, onTagSearch: (String) -> Unit) {
 @Composable
 private fun CommentSection(
     post: Post,
+    repository: DataRepository,
     loginName: String?,
     apiKey: String?,
     showMessage: (String) -> Unit,
@@ -1675,9 +1665,7 @@ private fun CommentSection(
         if (!expanded) return@LaunchedEffect
         loadFailed = false
         try {
-            comments = withContext(Dispatchers.IO) {
-                DanbooruApi.fetchComments(post.id)
-            }
+            comments = repository.comments(post.id)
             loaded = true
         } catch (e: CancellationException) {
             throw e
@@ -1745,9 +1733,7 @@ private fun CommentSection(
                         if (text.isEmpty()) return@GlasmioButton
                         scope.launch {
                             try {
-                                withContext(Dispatchers.IO) {
-                                    DanbooruApi.postComment(post.id, text, loginName, apiKey)
-                                }
+                                repository.postComment(post.id, text)
                                 draft = ""
                                 refreshKey++
                                 showMessage("评论已发送")
@@ -1767,6 +1753,7 @@ private fun CommentSection(
 @Composable
 private fun SimilarSection(
     post: Post,
+    repository: DataRepository,
     loginName: String?,
     apiKey: String?,
     showMessage: (String) -> Unit,
@@ -1788,9 +1775,7 @@ private fun SimilarSection(
             loading = true
             scope.launch {
                 try {
-                    results = withContext(Dispatchers.IO) {
-                        DanbooruApi.fetchSimilarPosts(post.id, loginName, apiKey)
-                    }
+                    results = repository.similarPosts(post.id)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

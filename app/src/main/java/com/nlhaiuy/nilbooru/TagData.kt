@@ -19,8 +19,8 @@ import androidx.room3.immediateTransaction
 import androidx.room3.useWriterConnection
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import java.util.concurrent.TimeUnit
+import okhttp3.Request
 import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -282,29 +282,36 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
         withContext(Dispatchers.IO) {
             val etag = dao.meta("etag_$name")
             val rawError = try {
-                val conn = open("$RAW_BASE/$name.csv")
+                val request = request("$RAW_BASE/$name.csv", etag)
+                val file = File(appContext.cacheDir, "tagdata-$name.csv.tmp")
                 try {
-                    if (etag != null) conn.setRequestProperty("If-None-Match", etag)
-                    when (val code = conn.responseCode) {
+                    val result = file.outputStream().use { sink ->
+                        Http.download(request, sink, tagClient) { done, total ->
+                            if (total > 0) {
+                                onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+                            }
+                        }
+                    }
+                    when (result.code) {
                         304 -> return@withContext false
                         200 -> {
-                            val file = downloadToFile(conn, name, onProgress)
-                            val newEtag = conn.getHeaderField("ETag")
+                            checkComplete(name, result)
                             try {
                                 replaceCategory(name, file)
                             } finally {
                                 file.delete()
                             }
-                            if (newEtag != null) {
-                                dao.putMeta(MetaEntity("etag_$name", newEtag))
+                            if (result.etag != null) {
+                                dao.putMeta(MetaEntity("etag_$name", result.etag))
                             }
                             refreshMeta()
                             return@withContext true
                         }
-                        else -> throw IllegalStateException("GitHub HTTP $code")
+                        else -> throw IllegalStateException("GitHub HTTP ${result.code}")
                     }
-                } finally {
-                    conn.disconnect()
+                } catch (e: Exception) {
+                    file.delete()
+                    throw e
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -313,23 +320,32 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
             }
             // raw 不可达时走官方 HF 镜像全量拉该分类；两边都失败时两个原因都报
             try {
-                val conn = open("$HF_BASE/$name.csv")
+                val file = File(appContext.cacheDir, "tagdata-$name.csv.tmp")
                 try {
-                    val code = conn.responseCode
-                    if (code != 200) throw IllegalStateException("HF HTTP $code")
-                    val file = downloadToFile(conn, name, onProgress)
+                    val result = file.outputStream().use { sink ->
+                        Http.download(request("$HF_BASE/$name.csv", null), sink, tagClient) { done, total ->
+                            if (total > 0) {
+                                onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+                            }
+                        }
+                    }
+                    if (result.code != 200) {
+                        throw IllegalStateException("HF HTTP ${result.code}")
+                    }
+                    checkComplete(name, result)
                     try {
                         replaceCategory(name, file)
                     } finally {
                         file.delete()
                     }
-                    // HF 版本与 raw ETag 不对应，清掉旧 ETag，下次 raw 全量对齐
-                    dao.deleteMeta("etag_$name")
-                    refreshMeta()
-                    true
-                } finally {
-                    conn.disconnect()
+                } catch (e: Exception) {
+                    file.delete()
+                    throw e
                 }
+                // HF 版本与 raw ETag 不对应，清掉旧 ETag，下次 raw 全量对齐
+                dao.deleteMeta("etag_$name")
+                refreshMeta()
+                true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -341,46 +357,25 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
             }
         }
 
-    private fun open(url: String): HttpURLConnection =
-        (URL(url).openConnection() as HttpURLConnection).apply {
-            setRequestProperty("User-Agent", "nilbooru-tagdata")
-            // identity 编码使 Content-Length 与实际字节数可比对（完整性校验）
-            setRequestProperty("Accept-Encoding", "identity")
-            connectTimeout = 15_000
-            readTimeout = 60_000
-            instanceFollowRedirects = true
-        }
+    /** 标签 CSV 下载客户端：共享连接池，读超时放宽到 60 秒（大文件）。 */
+    private val tagClient = Http.client.newBuilder()
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
 
-    /** 下载到临时文件并校验完整性：Content-Length 与实际字节数不一致即丢弃报错。 */
-    private fun downloadToFile(
-        conn: HttpURLConnection,
-        name: String,
-        onProgress: (Float) -> Unit,
-    ): File {
-        val total = conn.contentLengthLong
-        val file = File(appContext.cacheDir, "tagdata-$name.csv.tmp")
-        var done = 0L
-        try {
-            conn.inputStream.use { input ->
-                file.outputStream().use { out ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        out.write(buffer, 0, read)
-                        done += read
-                        if (total > 0) onProgress((done.toFloat() / total).coerceIn(0f, 1f))
-                    }
-                }
-            }
-            require(total < 0 || done == total) {
-                "标签数据下载不完整（$done/$total 字节）"
-            }
-        } catch (e: Exception) {
-            file.delete()
-            throw e
+    private fun request(url: String, etag: String?): Request =
+        Request.Builder()
+            .url(url)
+            .header("User-Agent", "nilbooru-tagdata")
+            // identity 编码使 Content-Length 与实际字节数可比对（完整性校验）
+            .header("Accept-Encoding", "identity")
+            .apply { if (etag != null) header("If-None-Match", etag) }
+            .build()
+
+    /** 完整性校验：Content-Length 与实际字节数不一致即丢弃报错。 */
+    private fun checkComplete(name: String, result: Http.DownloadResult) {
+        require(result.totalBytes < 0 || result.doneBytes == result.totalBytes) {
+            "标签数据下载不完整（${result.doneBytes}/${result.totalBytes} 字节）"
         }
-        return file
     }
 
     /**

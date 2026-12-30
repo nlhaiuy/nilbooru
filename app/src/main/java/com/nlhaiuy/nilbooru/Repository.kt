@@ -32,7 +32,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -397,6 +396,7 @@ internal fun assignFeedPositions(
 class FeedRemoteMediator(
     private val key: FeedKey,
     private val db: DataDatabase,
+    private val api: DanbooruApi,
     private val credentials: () -> Pair<String, String>?,
 ) : RemoteMediator<Int, FeedPostEntity>() {
 
@@ -424,16 +424,20 @@ class FeedRemoteMediator(
                 ?: return MediatorResult.Success(endOfPaginationReached = true)
         }
         return try {
-            val auth = credentials()
-            val posts = withContext(Dispatchers.IO) {
-                DanbooruApi.fetchPosts(
-                    key.tagsQuery,
-                    page = page,
-                    limit = FEED_PAGE_SIZE,
-                    login = auth?.first,
-                    apiKey = auth?.second,
-                )
+            // 账号隔离：只用与本 feed cacheKey 同账号的凭据拉取。
+            // 匿名 key 不带登录态（私有结果不进匿名缓存）；登录 key
+            // 若账号已切换/退出则中止，不把旧账号结果写进旧 key，
+            // 也不用新账号凭据冒充旧 key 拉取。
+            val auth = credentials()?.takeIf { it.first == key.authName }
+            if (key.authName.isNotEmpty() && auth == null) {
+                return MediatorResult.Error(DanbooruException("账号已切换"))
             }
+            val posts = api.fetchPosts(
+                key.tagsQuery,
+                page = page,
+                limit = FEED_PAGE_SIZE,
+                auth = auth,
+            )
             val now = System.currentTimeMillis()
             db.useWriterConnection { connection ->
                 connection.immediateTransaction {
@@ -543,6 +547,50 @@ class DataRepository(
     val dao: DataDao = db.dataDao()
 
     /**
+     * Danbooru API 唯一入口：Repository 持有，界面只调 Repository
+     * 方法，不直连 Api。凭据在此统一注入，界面不经手 api_key。
+     */
+    val api = DanbooruApi()
+
+    // ---- 界面用的一次性查询/操作（凭据内部注入，协程取消直达 OkHttp）----
+
+    suspend fun postCount(tagsQuery: String): Long? =
+        api.fetchPostCount(tagsQuery, credentials())
+
+    suspend fun relatedTags(seed: String): List<RelatedTag> = api.fetchRelatedTags(seed)
+
+    suspend fun autocomplete(query: String): List<TagSuggestion> = api.autocomplete(query)
+
+    suspend fun verifyLogin(name: String, key: String): String = api.verifyLogin(name, key)
+
+    /** 当前账号是否已收藏；未登录返回 null。 */
+    suspend fun isFavorited(postId: Long): Boolean? {
+        val auth = credentials() ?: return null
+        return api.isFavorited(postId, auth.first, auth)
+    }
+
+    /** 收藏/取消收藏并失效收藏流缓存。未登录抛 DanbooruException。 */
+    suspend fun setFavorite(postId: Long, favorite: Boolean) {
+        val auth = credentials() ?: throw DanbooruException("未登录")
+        if (favorite) api.addFavorite(postId, auth) else api.removeFavorite(postId, auth)
+        invalidateFeed("fav:${auth.first}")
+    }
+
+    suspend fun pools(poolIds: List<Long>): List<Pool> = api.fetchPools(poolIds)
+
+    suspend fun comments(postId: Long): List<PostComment> = api.fetchComments(postId)
+
+    suspend fun postComment(postId: Long, text: String) {
+        val auth = credentials() ?: throw DanbooruException("未登录")
+        api.postComment(postId, text, auth)
+    }
+
+    suspend fun similarPosts(postId: Long): List<Pair<Long, Double>> {
+        val auth = credentials() ?: throw DanbooruException("未登录")
+        return api.fetchSimilarPosts(postId, auth)
+    }
+
+    /**
      * 账号写操作互斥锁：分组改名/删除/加入移出/新建、保存搜索增删、
      * 黑名单推送、账号同步、分组刷新全部串行。连点/并发时后到操作
      * 等前一个完成再读本地最新状态，乐观更新的回滚不会互相覆盖。
@@ -571,7 +619,7 @@ class DataRepository(
             prefetchDistance = 12,
             enablePlaceholders = false,
         ),
-        remoteMediator = FeedRemoteMediator(key, db, credentials),
+        remoteMediator = FeedRemoteMediator(key, db, api, credentials),
         pagingSourceFactory = { dao.feedPagingSource(key.cacheKey) },
     ).flow.map { pagingData ->
         pagingData.map { entity ->

@@ -638,6 +638,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
 
         if (settingsOpen) {
             SettingsScreen(
+                repository = repository,
                 loginName = loginName,
                 autoUpdate = state.autoUpdate,
                 onAutoUpdateChange = { enabled ->

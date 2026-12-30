@@ -448,8 +448,7 @@ fun HomeScreen(
             modifier = Modifier.fillMaxSize().then(chromeModifier),
         ) {
             SearchPanel(
-                loginName = loginName,
-                apiKey = apiKey,
+                repository = repository,
                 onSaveSearch = onSaveSearch,
                 tagData = tagData,
                 input = searchInput,
@@ -559,8 +558,7 @@ private fun PostCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchPanel(
-    loginName: String? = null,
-    apiKey: String? = null,
+    repository: DataRepository,
     onSaveSearch: (String) -> Unit,
     tagData: TagDataController,
     input: String,
@@ -590,9 +588,7 @@ private fun SearchPanel(
         delay(400)
         countLoading = true
         try {
-            val count = withContext(Dispatchers.IO) {
-                DanbooruApi.fetchPostCount(query, login = loginName, apiKey = apiKey)
-            }
+            val count = repository.postCount(query)
             postCount = count
             countUnknown = count == null
         } catch (e: CancellationException) {
@@ -613,7 +609,7 @@ private fun SearchPanel(
         }
         delay(400)
         try {
-            val related = withContext(Dispatchers.IO) { DanbooruApi.fetchRelatedTags(seed) }
+            val related = repository.relatedTags(seed)
                 .filter { it.name !in tags && it.name != seed }
                 .take(12)
             val zhByTag = withContext(Dispatchers.IO) {
@@ -659,7 +655,7 @@ private fun SearchPanel(
         suggestions = local
         delay(300)
         try {
-            val remote = withContext(Dispatchers.IO) { DanbooruApi.autocomplete(query) }
+            val remote = repository.autocomplete(query)
             val localValues = local.map { it.value }.toSet()
             val zhByTag = withContext(Dispatchers.IO) {
                 tagData.lookup(remote.map { it.value })
@@ -860,6 +856,7 @@ fun formatCount(count: Long): String = when {
 
 @Composable
 fun SettingsScreen(
+    repository: DataRepository,
     loginName: String?,
     autoUpdate: Boolean,
     onAutoUpdateChange: (Boolean) -> Unit,
@@ -955,9 +952,7 @@ fun SettingsScreen(
                             loginError = null
                             scope.launch {
                                 try {
-                                    val verifiedName = withContext(Dispatchers.IO) {
-                                        DanbooruApi.verifyLogin(name, key)
-                                    }
+                                    val verifiedName = repository.verifyLogin(name, key)
                                     apiKeyInput = ""
                                     onLogin(verifiedName, key)
                                     showMessage("已登录：$verifiedName")

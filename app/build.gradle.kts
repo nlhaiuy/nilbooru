@@ -91,6 +91,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui.compose)
+    implementation(libs.media3.datasource.okhttp)
     implementation(libs.telephoto.coil3)
     implementation(libs.room3.runtime)
     implementation(libs.lifecycle.viewmodel.compose)

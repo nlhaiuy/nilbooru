@@ -15,8 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.Request
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
@@ -147,7 +146,7 @@ class UpdateController(
         busy = true
         try {
             status = "正在检查更新…"
-            val release = withContext(Dispatchers.IO) { fetchLatest() }
+            val release = fetchLatest()
             latest = release
             if (release.number <= versionCode) {
                 updateAvailable = false
@@ -194,14 +193,18 @@ class UpdateController(
      * asset 直链按固定命名构造，大小未知（-1）时下载跳过大小校验、保留 tmp+rename。
      * 两条都失败时把两个原因都带出来，不吞异常。
      */
-    private fun fetchLatest(): ReleaseInfo {
+    private suspend fun fetchLatest(): ReleaseInfo {
         val apiError = try {
             return fetchLatestViaApi()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             e
         }
         return try {
             fetchLatestViaRedirect()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             throw IllegalStateException(
                 "API: ${apiError.javaClass.simpleName} ${apiError.message}; " +
@@ -210,16 +213,30 @@ class UpdateController(
         }
     }
 
-    private fun fetchLatestViaApi(): ReleaseInfo {
-        val conn = URL("https://api.github.com/repos/nlhaiuy/nilbooru/releases/latest")
-            .openConnection() as HttpURLConnection
-        conn.setRequestProperty("Accept", "application/vnd.github+json")
-        conn.setRequestProperty("User-Agent", "nilbooru-updater")
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 15_000
-        if (conn.responseCode != 200) throw IllegalStateException("API HTTP ${conn.responseCode}")
-        val body = conn.inputStream.bufferedReader().readText()
-        val json = JSONObject(body)
+    /**
+     * GitHub API 条件请求：带上次 ETag，304 直接用缓存的 Release 信息，
+     * 不重复下载响应体。检查频率规格不变（冷启动/回前台每次都查、
+     * 不节流），只是每次多为一次 304 空响应。
+     */
+    private suspend fun fetchLatestViaApi(): ReleaseInfo {
+        val cache = appContext.getSharedPreferences("updater_cache", Context.MODE_PRIVATE)
+        val builder = Request.Builder()
+            .url("https://api.github.com/repos/nlhaiuy/nilbooru/releases/latest")
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "nilbooru-updater")
+        cache.getString(KEY_ETAG, null)?.let { builder.header("If-None-Match", it) }
+        val response = Http.executeText(builder.build())
+        if (response.code == 304) {
+            val tag = cache.getString(KEY_TAG, null)
+            val url = cache.getString(KEY_URL, null)
+            val number = tag?.let { parseReleaseNumber(it) }
+            if (tag != null && url != null && number != null) {
+                return ReleaseInfo(tag, number, url, cache.getLong(KEY_SIZE, -1))
+            }
+            throw IllegalStateException("API 304 但本地无缓存")
+        }
+        if (response.code != 200) throw IllegalStateException("API HTTP ${response.code}")
+        val json = JSONObject(response.body)
         val tag = json.getString("tag_name")
         val number = parseReleaseNumber(tag)
             ?: throw IllegalStateException("无法解析版本标签 $tag")
@@ -235,22 +252,41 @@ class UpdateController(
                 apkUrl = asset.getString("browser_download_url"),
                 apkSize = asset.optLong("size", -1),
             )
-            if (name == "nilbooru.apk") return info
+            if (name == "nilbooru.apk") {
+                cacheRelease(cache, response.etag, info)
+                return info
+            }
             if (fallback == null) fallback = info
         }
-        return fallback ?: throw IllegalStateException("最新 Release 没有 APK")
+        val info = fallback ?: throw IllegalStateException("最新 Release 没有 APK")
+        cacheRelease(cache, response.etag, info)
+        return info
     }
 
-    private fun fetchLatestViaRedirect(): ReleaseInfo {
-        val conn = URL("https://github.com/nlhaiuy/nilbooru/releases/latest")
-            .openConnection() as HttpURLConnection
-        conn.instanceFollowRedirects = false
-        conn.setRequestProperty("User-Agent", "nilbooru-updater")
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 15_000
-        val code = conn.responseCode
-        val location = conn.getHeaderField("Location")
-            ?: throw IllegalStateException("重定向 HTTP $code 无 Location")
+    private fun cacheRelease(
+        cache: android.content.SharedPreferences,
+        etag: String?,
+        info: ReleaseInfo,
+    ) {
+        cache.edit()
+            .putString(KEY_ETAG, etag)
+            .putString(KEY_TAG, info.tag)
+            .putString(KEY_URL, info.apkUrl)
+            .putLong(KEY_SIZE, info.apkSize)
+            .apply()
+    }
+
+    private suspend fun fetchLatestViaRedirect(): ReleaseInfo {
+        // 派生客户端只关重定向跟随，连接池/分发器与共享客户端同一份
+        val noRedirect = Http.client.newBuilder().followRedirects(false).build()
+        val request = Request.Builder()
+            .url("https://github.com/nlhaiuy/nilbooru/releases/latest")
+            .header("User-Agent", "nilbooru-updater")
+            .build()
+        val location = Http.execute(request, noRedirect).use { response ->
+            response.header("Location")
+                ?: throw IllegalStateException("重定向 HTTP ${response.code} 无 Location")
+        }
         val tag = location.substringAfter("/releases/tag/", "")
             .substringBefore('/').substringBefore('?')
         val number = parseReleaseNumber(tag)
@@ -406,6 +442,10 @@ class UpdateController(
 
     private companion object {
         const val REQUEST_CODE = 1001
+        const val KEY_ETAG = "etag"
+        const val KEY_TAG = "tag"
+        const val KEY_URL = "url"
+        const val KEY_SIZE = "size"
     }
 }
 

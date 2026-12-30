@@ -115,7 +115,7 @@ private suspend fun DataRepository.refreshGroupsLocked(
         return@withContext true
     }
     try {
-        val remote = DanbooruApi.fetchFavoriteGroups(owner)
+        val remote = api.fetchFavoriteGroups(owner)
         val now = System.currentTimeMillis()
         db.useWriterConnection { connection ->
             connection.immediateTransaction {
@@ -151,7 +151,7 @@ suspend fun DataRepository.renameGroup(
         }
         dao.upsertGroups(listOf(before.copy(name = name)))
         try {
-            DanbooruApi.renameFavoriteGroup(groupId, name, auth.first, auth.second)
+            api.renameFavoriteGroup(groupId, name, auth)
             Result.success(Unit)
         } catch (e: CancellationException) {
             dao.upsertGroups(listOf(before))
@@ -171,7 +171,7 @@ suspend fun DataRepository.deleteGroup(owner: String, groupId: Long): Result<Uni
                 ?: return@withContext Result.failure(Exception("分组不存在"))
             dao.deleteGroup(owner, groupId)
             try {
-                DanbooruApi.deleteFavoriteGroup(groupId, auth.first, auth.second)
+                api.deleteFavoriteGroup(groupId, auth)
                 invalidateFeed("favgroup:$groupId")
                 Result.success(Unit)
             } catch (e: CancellationException) {
@@ -200,9 +200,9 @@ suspend fun DataRepository.toggleGroupPost(
         dao.upsertGroups(listOf(before.copy(postIdsJson = updatedIds.joinToString(","))))
         try {
             if (joined) {
-                DanbooruApi.removePostFromFavoriteGroup(groupId, postId, auth.first, auth.second)
+                api.removePostFromFavoriteGroup(groupId, postId, auth)
             } else {
-                DanbooruApi.addPostToFavoriteGroup(groupId, postId, auth.first, auth.second)
+                api.addPostToFavoriteGroup(groupId, postId, auth)
             }
             invalidateFeed("favgroup:$groupId")
             Result.success(Unit)
@@ -239,7 +239,7 @@ suspend fun DataRepository.createGroupAndAdd(
             if (existing != null) {
                 val ids = existing.postIdsJson.split(',').mapNotNull { it.toLongOrNull() }
                 if (postId !in ids) {
-                    DanbooruApi.addPostToFavoriteGroup(existing.id, postId, auth.first, auth.second)
+                    api.addPostToFavoriteGroup(existing.id, postId, auth)
                     dao.upsertGroups(
                         listOf(
                             existing.copy(
@@ -252,19 +252,17 @@ suspend fun DataRepository.createGroupAndAdd(
                 return@withContext Result.success(Unit)
             }
             val created = try {
-                DanbooruApi.createFavoriteGroup(name, auth.first, auth.second, postId = postId)
+                api.createFavoriteGroup(name, auth, postId = postId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // 可能与远程同名冲突（刷新后又被别处建了）：拉远程确认后复用
                 val remoteSameName = runCatching {
-                    DanbooruApi.fetchFavoriteGroups(owner)
+                    api.fetchFavoriteGroups(owner)
                         .firstOrNull { it.name.equals(name, ignoreCase = true) }
                 }.getOrNull() ?: throw e
                 if (postId !in remoteSameName.postIds) {
-                    DanbooruApi.addPostToFavoriteGroup(
-                        remoteSameName.id, postId, auth.first, auth.second,
-                    )
+                    api.addPostToFavoriteGroup(remoteSameName.id, postId, auth)
                 }
                 dao.upsertGroups(
                     listOf(
@@ -284,15 +282,15 @@ suspend fun DataRepository.createGroupAndAdd(
             } else {
                 // 服务端没带上 post_ids：补加帖，失败删空组补偿，不留孤儿
                 try {
-                    DanbooruApi.addPostToFavoriteGroup(created.id, postId, auth.first, auth.second)
+                    api.addPostToFavoriteGroup(created.id, postId, auth)
                 } catch (e: CancellationException) {
                     runCatching {
-                        DanbooruApi.deleteFavoriteGroup(created.id, auth.first, auth.second)
+                        api.deleteFavoriteGroup(created.id, auth)
                     }
                     throw e
                 } catch (e: Exception) {
                     runCatching {
-                        DanbooruApi.deleteFavoriteGroup(created.id, auth.first, auth.second)
+                        api.deleteFavoriteGroup(created.id, auth)
                     }
                     throw e
                 }
@@ -337,7 +335,7 @@ suspend fun DataRepository.addSavedSearch(query: String): Boolean =
             dao.upsertSavedSearch(entity)
             if (auth == null) return@withContext false
             val pushed = runCatching {
-                DanbooruApi.createSavedSearch(query, auth.first, auth.second)
+                api.createSavedSearch(query, auth)
             }.isSuccess
             if (pushed) dao.upsertSavedSearch(entity.copy(pendingCreate = false))
             !pushed
@@ -357,9 +355,9 @@ suspend fun DataRepository.deleteSavedSearch(query: String): Boolean =
             }
             dao.upsertSavedSearch(entity.copy(pendingDelete = true))
             val deleted = runCatching {
-                DanbooruApi.fetchSavedSearches(auth.first, auth.second)
+                api.fetchSavedSearches(auth)
                     .filter { it.query == query }
-                    .forEach { DanbooruApi.deleteSavedSearch(it.id, auth.first, auth.second) }
+                    .forEach { api.deleteSavedSearch(it.id, auth) }
             }.isSuccess
             if (deleted) dao.deleteSavedSearch(query)
             !deleted
@@ -440,13 +438,7 @@ suspend fun DataRepository.checkSavedBadges() = withContext(Dispatchers.IO) {
         if (entity.pendingDelete) continue
         if (now - entity.badgeCheckedAt < BADGE_CHECK_INTERVAL_MS) continue
         val posts = try {
-            DanbooruApi.fetchPosts(
-                entity.query,
-                page = 1,
-                limit = BADGE_PAGE_SIZE,
-                login = auth?.first,
-                apiKey = auth?.second,
-            )
+            api.fetchPosts(entity.query, page = 1, limit = BADGE_PAGE_SIZE, auth = auth)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -464,11 +456,7 @@ suspend fun DataRepository.checkSavedBadges() = withContext(Dispatchers.IO) {
         val seen = current.seenLatestId
         val exactCount = if (seen != null && latest > seen) {
             runCatching {
-                DanbooruApi.fetchPostCount(
-                    "${entity.query} id:>$seen",
-                    login = auth?.first,
-                    apiKey = auth?.second,
-                )
+                api.fetchPostCount("${entity.query} id:>$seen", auth = auth)
             }.getOrNull()
         } else {
             null
@@ -520,12 +508,11 @@ private suspend fun DataRepository.pushBlacklistLocked(): Boolean {
     val auth = credentials() ?: return false
     return try {
         val tags = dao.blacklist().map { it.tag }.toSet()
-        val profile = DanbooruApi.fetchProfile(auth.first, auth.second)
-        DanbooruApi.updateUser(
+        val profile = api.fetchProfile(auth)
+        api.updateUser(
             profile.id,
             mapOf("blacklisted_tags" to tags.sorted().joinToString("\n")),
-            auth.first,
-            auth.second,
+            auth,
         )
         db.useWriterConnection { connection ->
             connection.immediateTransaction {
@@ -555,7 +542,7 @@ suspend fun DataRepository.syncAccount(): Boolean = accountMutex.withLock {
         val auth = credentials() ?: return@withContext false
         try {
             var allOk = true
-            val profile = DanbooruApi.fetchProfile(auth.first, auth.second)
+            val profile = api.fetchProfile(auth)
             // 黑名单
             if (dao.meta(META_BLACKLIST_DIRTY) == "1") {
                 if (!pushBlacklistLocked()) allOk = false
@@ -583,13 +570,12 @@ suspend fun DataRepository.syncAccount(): Boolean = accountMutex.withLock {
                 }
                 if (merged != remoteTags) {
                     val pushed = runCatching {
-                        DanbooruApi.updateUser(
+                        api.updateUser(
                             profile.id,
                             mapOf(
                                 "blacklisted_tags" to merged.sorted().joinToString("\n"),
                             ),
-                            auth.first,
-                            auth.second,
+                            auth,
                         )
                     }.isSuccess
                     if (pushed) {
@@ -608,7 +594,7 @@ suspend fun DataRepository.syncAccount(): Boolean = accountMutex.withLock {
                 }
             }
             // 保存的搜索（远程分页拉全）
-            val remote = DanbooruApi.fetchSavedSearches(auth.first, auth.second)
+            val remote = api.fetchSavedSearches(auth)
             val remoteByQuery = remote.associateBy { it.query }
             var nextIndex = (dao.savedSearches().maxOfOrNull { it.sortIndex } ?: -1) + 1
             for (entity in dao.savedSearches()) {
@@ -616,7 +602,7 @@ suspend fun DataRepository.syncAccount(): Boolean = accountMutex.withLock {
                     entity.pendingDelete -> {
                         val ok = runCatching {
                             remote.filter { it.query == entity.query }.forEach {
-                                DanbooruApi.deleteSavedSearch(it.id, auth.first, auth.second)
+                                api.deleteSavedSearch(it.id, auth)
                             }
                         }.isSuccess
                         if (ok) dao.deleteSavedSearch(entity.query) else allOk = false
@@ -632,7 +618,7 @@ suspend fun DataRepository.syncAccount(): Boolean = accountMutex.withLock {
                     else -> {
                         // 本地独有（pending 或旧并集语义）：推到账号
                         val ok = runCatching {
-                            DanbooruApi.createSavedSearch(entity.query, auth.first, auth.second)
+                            api.createSavedSearch(entity.query, auth)
                         }.isSuccess
                         if (ok) {
                             dao.upsertSavedSearch(entity.copy(pendingCreate = false))

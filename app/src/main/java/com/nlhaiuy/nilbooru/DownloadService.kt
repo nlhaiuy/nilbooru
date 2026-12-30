@@ -13,16 +13,14 @@ import android.provider.MediaStore
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import java.util.concurrent.TimeUnit
+import okhttp3.Request
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -301,39 +299,22 @@ class DownloadService : Service() {
             return Triple("已下载 ${formatBytes(out.length())}，即将安装", out.length(), out.absolutePath)
         }
         val tmp = File(dir, "download-$tag.tmp")
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.setRequestProperty("User-Agent", "nilbooru-updater")
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 30_000
         try {
-            // 先查状态码：404 等错误页不能当 APK 落盘（大小未知时无校验可拦）
-            if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("下载更新失败（HTTP ${conn.responseCode}）")
-            }
-            conn.inputStream.use { input ->
-                tmp.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var done = 0L
-                    var lastNotify = 0L
-                    reportProgress(key, title, runId, notifyId, 0, size)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        done += read
-                        if (done - lastNotify >= 512 * 1024) {
-                            lastNotify = done
-                            reportProgress(key, title, runId, notifyId, done, size)
-                        }
-                    }
+            val request = Request.Builder().url(url)
+                .header("User-Agent", "nilbooru-updater")
+                .build()
+            val result = tmp.outputStream().use { sink ->
+                Http.download(request, sink) { done, _ ->
+                    reportProgress(key, title, runId, notifyId, done, size)
                 }
+            }
+            // 先查状态码：404 等错误页不能当 APK 落盘（大小未知时无校验可拦）
+            if (result.code !in 200..299) {
+                throw IllegalStateException("下载更新失败（HTTP ${result.code}）")
             }
         } catch (e: Exception) {
             tmp.delete()
             throw e
-        } finally {
-            conn.disconnect()
         }
         if (size > 0 && tmp.length() != size) {
             throw IllegalStateException("下载不完整 ${tmp.length()}/$size")
@@ -398,38 +379,25 @@ class DownloadService : Service() {
             ?: throw DanbooruException("无法在相册创建文件")
         var doneBytes = 0L
         try {
-            val conn = URL(url).openConnection() as HttpURLConnection
-            try {
-                conn.setRequestProperty("User-Agent", USER_AGENT)
-                conn.connectTimeout = 15_000
-                conn.readTimeout = 60_000
-                if (conn.responseCode !in 200..299) {
-                    throw DanbooruException("下载失败（HTTP ${conn.responseCode}）")
+            val out = resolver.openOutputStream(uri)
+                ?: throw DanbooruException("无法打开相册文件写入")
+            val request = Request.Builder().url(url).build()
+            // 原图可能很大，读超时放宽到 60 秒（派生客户端共享连接池）
+            val client = Http.client.newBuilder()
+                .readTimeout(60, TimeUnit.SECONDS)
+                .build()
+            val result = out.use { sink ->
+                Http.download(request, sink, client) { done, total ->
+                    reportProgress(
+                        key, title, runId, notifyId, done,
+                        if (total > 0) total else fileSize,
+                    )
                 }
-                val out = resolver.openOutputStream(uri)
-                    ?: throw DanbooruException("无法打开相册文件写入")
-                val total = conn.contentLengthLong.takeIf { it > 0 } ?: fileSize
-                reportProgress(key, title, runId, notifyId, 0, total)
-                conn.inputStream.use { input ->
-                    out.use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var lastNotify = 0L
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            doneBytes += read
-                            if (doneBytes - lastNotify >= 512 * 1024) {
-                                lastNotify = doneBytes
-                                reportProgress(key, title, runId, notifyId, doneBytes, total)
-                            }
-                        }
-                    }
-                }
-            } finally {
-                conn.disconnect()
             }
+            if (result.code !in 200..299) {
+                throw DanbooruException("下载失败（HTTP ${result.code}）")
+            }
+            doneBytes = result.doneBytes
             if (isQ) {
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)

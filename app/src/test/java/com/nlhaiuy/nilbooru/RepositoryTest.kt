@@ -1,5 +1,6 @@
 package com.nlhaiuy.nilbooru
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -88,7 +89,7 @@ class RepositoryTest {
     }
 
     @Test
-    fun paginateAllFetchesBeyondFirstPage() {
+    fun paginateAllFetchesBeyondFirstPage() = runBlocking {
         // limit=100 是单页上限：250 条要拉 3 页全量，同步判定不被截断
         val all = (1..250).toList()
         val pages = mutableListOf<Int>()

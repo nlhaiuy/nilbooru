@@ -1,10 +1,10 @@
 package com.nlhaiuy.nilbooru
 
-import java.io.IOException
 import java.time.LocalDate
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
+import okhttp3.Credentials
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -482,7 +482,10 @@ fun searchQuery(
  * 为止，同步判定（并集/删除/同名复用）永远基于完整远程列表，
  * 不因截断把第 101 条误判为不存在而重复创建/误删。
  */
-internal fun <T> paginateAll(pageSize: Int, fetchPage: (page: Int) -> List<T>): List<T> {
+internal suspend fun <T> paginateAll(
+    pageSize: Int,
+    fetchPage: suspend (page: Int) -> List<T>,
+): List<T> {
     val all = mutableListOf<T>()
     var page = 1
     while (true) {
@@ -496,96 +499,91 @@ internal fun <T> paginateAll(pageSize: Int, fetchPage: (page: Int) -> List<T>): 
 class DanbooruException(message: String) : Exception(message)
 
 /**
- * Danbooru API（HttpURLConnection + org.json）。
- * 异常信息只带状态码与服务端 message，绝不带完整 URL（登录请求 URL 里有 API key）。
+ * Danbooru API（OkHttp + org.json），由 DataRepository 唯一持有，
+ * 界面不直连。全部 suspend：协程取消传播到 OkHttp Call.cancel()，
+ * 改输入/切页/离开组合时旧请求真取消，不等读超时。
+ *
+ * 鉴权走 HTTP Basic Authorization header（Danbooru 官方 help:api
+ * 支持：用户名 + API key 作密码），api_key 不再拼进 URL——URL 会进
+ * 代理/服务端日志与异常信息，header 不会。异常信息只带状态码与
+ * 服务端 message，绝不带完整 URL 与凭据。
  */
-object DanbooruApi {
-    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
-
-    private fun request(
+class DanbooruApi {
+    private suspend fun request(
         method: String,
         path: String,
         params: Map<String, String> = emptyMap(),
+        auth: Pair<String, String>? = null,
     ): String {
-        val query = params.entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }
-        val url = DANBOORU_BASE + path + if (query.isEmpty()) "" else "?$query"
-        val conn = URL(url).openConnection() as HttpURLConnection
-        try {
-            conn.requestMethod = method
-            conn.setRequestProperty("User-Agent", USER_AGENT)
-            conn.setRequestProperty("Accept", "application/json")
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 30_000
-            if (method == "POST" || method == "PUT" || method == "DELETE") {
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Length", "0")
-                conn.outputStream.use { }
-            }
-            val code = conn.responseCode
-            val body = try {
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                stream?.bufferedReader()?.readText() ?: ""
-            } catch (e: IOException) {
-                ""
-            }
-            if (code == 429) {
-                throw DanbooruException("请求太频繁（HTTP 429），稍后再试")
-            }
-            if (code !in 200..299) {
-                val serverMessage = runCatching {
-                    val json = JSONObject(body)
-                    json.optString("message").takeIf { it.isNotBlank() }
-                        ?: json.optJSONArray("errors")?.let { arr ->
-                            (0 until arr.length()).joinToString("；") { arr.optString(it) }
-                        }?.takeIf { it.isNotBlank() }
-                }.getOrNull()
-                throw DanbooruException(serverMessage ?: "请求失败（HTTP $code）")
-            }
-            return body
-        } finally {
-            conn.disconnect()
+        val urlBuilder = (DANBOORU_BASE + path).toHttpUrl().newBuilder()
+        for ((key, value) in params) urlBuilder.addQueryParameter(key, value)
+        val builder = Request.Builder()
+            .url(urlBuilder.build())
+            .header("Accept", "application/json")
+        if (auth != null) {
+            builder.header("Authorization", Credentials.basic(auth.first, auth.second))
         }
+        when (method) {
+            "GET" -> builder.get()
+            // 参数在 query（与旧实现一致，Rails 同样解析）；body 为空表单
+            "POST" -> builder.post(FormBody.Builder().build())
+            "PUT" -> builder.put(FormBody.Builder().build())
+            "DELETE" -> builder.delete(FormBody.Builder().build())
+            else -> error("未知方法 $method")
+        }
+        val response = Http.executeText(builder.build())
+        if (response.code == 429) {
+            throw DanbooruException("请求太频繁（HTTP 429），稍后再试")
+        }
+        if (response.code !in 200..299) {
+            val serverMessage = runCatching {
+                val json = JSONObject(response.body)
+                json.optString("message").takeIf { it.isNotBlank() }
+                    ?: json.optJSONArray("errors")?.let { arr ->
+                        (0 until arr.length()).joinToString("；") { arr.optString(it) }
+                    }?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+            throw DanbooruException(serverMessage ?: "请求失败（HTTP ${response.code}）")
+        }
+        return response.body
     }
 
-    fun fetchPosts(
+    suspend fun fetchPosts(
         tagsQuery: String,
         page: Int,
         limit: Int = 40,
-        login: String? = null,
-        apiKey: String? = null,
+        auth: Pair<String, String>? = null,
     ): List<Post> {
-        val params = mutableMapOf(
-            "limit" to limit.toString(),
-            "page" to page.toString(),
-            "tags" to tagsQuery,
-        )
         // favgroup:<名字> 按当前登录用户解析分组，私有分组/收藏也要求
         // 请求带 current user；匿名请求查不到，表现为分组里没图
-        if (login != null && apiKey != null) {
-            params["login"] = login
-            params["api_key"] = apiKey
-        }
-        val body = request("GET", "/posts.json", params)
+        val body = request(
+            "GET",
+            "/posts.json",
+            mapOf(
+                "limit" to limit.toString(),
+                "page" to page.toString(),
+                "tags" to tagsQuery,
+            ),
+            auth,
+        )
         return parsePosts(body)
     }
 
     /** 结果数预估。null = 未知（计数超时），不是 0。 */
-    fun fetchPostCount(tagsQuery: String, login: String? = null, apiKey: String? = null): Long? {
-        val params = mutableMapOf("tags" to tagsQuery)
-        if (login != null && apiKey != null) {
-            params["login"] = login
-            params["api_key"] = apiKey
-        }
-        return parsePostCount(request("GET", "/counts/posts.json", params))
-    }
+    suspend fun fetchPostCount(
+        tagsQuery: String,
+        auth: Pair<String, String>? = null,
+    ): Long? = parsePostCount(
+        request("GET", "/counts/posts.json", mapOf("tags" to tagsQuery), auth),
+    )
 
     /** 相关标签。空列表 = 未知（超时空结果被服务端缓存），不是没有。 */
-    fun fetchRelatedTags(queryTag: String): List<RelatedTag> {
+    suspend fun fetchRelatedTags(queryTag: String): List<RelatedTag> {
         val body = request("GET", "/related_tag.json", mapOf("query" to queryTag))
         return parseRelatedTags(body)
     }
 
-    fun autocomplete(query: String): List<TagSuggestion> {
+    suspend fun autocomplete(query: String): List<TagSuggestion> {
         val body = request(
             "GET",
             "/autocomplete.json",
@@ -601,12 +599,8 @@ object DanbooruApi {
      * 用 profile.json 验证登录。成功返回站点确认的用户名；
      * 匿名响应（name=Anonymous / 无 id）视为验证失败。
      */
-    fun verifyLogin(login: String, apiKey: String): String {
-        val body = request(
-            "GET",
-            "/profile.json",
-            mapOf("login" to login, "api_key" to apiKey),
-        )
+    suspend fun verifyLogin(login: String, apiKey: String): String {
+        val body = request("GET", "/profile.json", auth = login to apiKey)
         val json = JSONObject(body)
         val name = json.optStringOrNull("name")
         val hasId = json.has("id") && !json.isNull("id")
@@ -616,28 +610,16 @@ object DanbooruApi {
         return name
     }
 
-    fun addFavorite(postId: Long, login: String, apiKey: String) {
-        request(
-            "POST",
-            "/favorites.json",
-            mapOf(
-                "post_id" to postId.toString(),
-                "login" to login,
-                "api_key" to apiKey,
-            ),
-        )
+    suspend fun addFavorite(postId: Long, auth: Pair<String, String>) {
+        request("POST", "/favorites.json", mapOf("post_id" to postId.toString()), auth)
     }
 
-    fun removeFavorite(postId: Long, login: String, apiKey: String) {
-        request(
-            "DELETE",
-            "/favorites/$postId.json",
-            mapOf("login" to login, "api_key" to apiKey),
-        )
+    suspend fun removeFavorite(postId: Long, auth: Pair<String, String>) {
+        request("DELETE", "/favorites/$postId.json", auth = auth)
     }
 
-    fun fetchProfile(login: String, apiKey: String): UserProfile {
-        val body = request("GET", "/profile.json", mapOf("login" to login, "api_key" to apiKey))
+    suspend fun fetchProfile(auth: Pair<String, String>): UserProfile {
+        val body = request("GET", "/profile.json", auth = auth)
         val json = JSONObject(body)
         return UserProfile(
             id = json.optLong("id"),
@@ -650,59 +632,57 @@ object DanbooruApi {
         )
     }
 
-    fun updateUser(userId: Long, fields: Map<String, String>, login: String, apiKey: String) {
+    suspend fun updateUser(
+        userId: Long,
+        fields: Map<String, String>,
+        auth: Pair<String, String>,
+    ) {
         request(
             "PUT",
             "/users/$userId.json",
-            fields.mapKeys { "user[${it.key}]" } + mapOf("login" to login, "api_key" to apiKey),
+            fields.mapKeys { "user[${it.key}]" },
+            auth,
         )
     }
 
-
-    fun fetchSavedSearches(login: String, apiKey: String): List<SavedSearch> =
+    suspend fun fetchSavedSearches(auth: Pair<String, String>): List<SavedSearch> =
         paginateAll(pageSize = 100) { page ->
             val body = request(
                 "GET",
                 "/saved_searches.json",
-                mapOf(
-                    "login" to login,
-                    "api_key" to apiKey,
-                    "limit" to "100",
-                    "page" to page.toString(),
-                ),
+                mapOf("limit" to "100", "page" to page.toString()),
+                auth,
             )
-            val array = org.json.JSONArray(body)
+            val array = JSONArray(body)
             (0 until array.length()).map { i ->
                 val json = array.getJSONObject(i)
                 SavedSearch(json.optLong("id"), json.optString("query"))
             }
         }
 
-    fun createSavedSearch(query: String, login: String, apiKey: String) {
+    suspend fun createSavedSearch(query: String, auth: Pair<String, String>) {
         request(
             "POST",
             "/saved_searches.json",
-            mapOf("saved_search[query]" to query, "login" to login, "api_key" to apiKey),
+            mapOf("saved_search[query]" to query),
+            auth,
         )
     }
 
-    fun deleteSavedSearch(id: Long, login: String, apiKey: String) {
-        request(
-            "DELETE",
-            "/saved_searches/$id.json",
-            mapOf("login" to login, "api_key" to apiKey),
-        )
+    suspend fun deleteSavedSearch(id: Long, auth: Pair<String, String>) {
+        request("DELETE", "/saved_searches/$id.json", auth = auth)
     }
 
-    fun votePost(postId: Long, score: Int, login: String, apiKey: String) {
+    suspend fun votePost(postId: Long, score: Int, auth: Pair<String, String>) {
         request(
             "POST",
             "/posts/$postId/votes.json",
-            mapOf("score" to score.toString(), "login" to login, "api_key" to apiKey),
+            mapOf("score" to score.toString()),
+            auth,
         )
     }
 
-    fun fetchFavoriteGroups(username: String): List<FavoriteGroup> =
+    suspend fun fetchFavoriteGroups(username: String): List<FavoriteGroup> =
         paginateAll(pageSize = 100) { page ->
             val body = request(
                 "GET",
@@ -713,7 +693,7 @@ object DanbooruApi {
                     "page" to page.toString(),
                 ),
             )
-            val array = org.json.JSONArray(body)
+            val array = JSONArray(body)
             (0 until array.length()).map { i ->
                 val json = array.getJSONObject(i)
                 val ids = json.optJSONArray("post_ids")
@@ -733,19 +713,14 @@ object DanbooruApi {
      * 新建分组；带 postId 时同一请求带 favorite_group[post_ids]，
      * 建组与加帖一个请求原子完成，不留建了组没加进帖的孤儿空组。
      */
-    fun createFavoriteGroup(
+    suspend fun createFavoriteGroup(
         name: String,
-        login: String,
-        apiKey: String,
+        auth: Pair<String, String>,
         postId: Long? = null,
     ): FavoriteGroup {
-        val params = mutableMapOf(
-            "favorite_group[name]" to name,
-            "login" to login,
-            "api_key" to apiKey,
-        )
+        val params = mutableMapOf("favorite_group[name]" to name)
         if (postId != null) params["favorite_group[post_ids]"] = postId.toString()
-        val body = request("POST", "/favorite_groups.json", params)
+        val body = request("POST", "/favorite_groups.json", params, auth)
         val json = JSONObject(body)
         val ids = json.optJSONArray("post_ids")
         val postIds = if (ids == null) emptyList()
@@ -753,39 +728,50 @@ object DanbooruApi {
         return FavoriteGroup(json.optLong("id"), json.optString("name"), postIds.size, postIds)
     }
 
-    fun renameFavoriteGroup(groupId: Long, name: String, login: String, apiKey: String) {
+    suspend fun renameFavoriteGroup(
+        groupId: Long,
+        name: String,
+        auth: Pair<String, String>,
+    ) {
         request(
             "PUT",
             "/favorite_groups/$groupId.json",
-            mapOf("favorite_group[name]" to name, "login" to login, "api_key" to apiKey),
+            mapOf("favorite_group[name]" to name),
+            auth,
         )
     }
 
-    fun deleteFavoriteGroup(groupId: Long, login: String, apiKey: String) {
-        request(
-            "DELETE",
-            "/favorite_groups/$groupId.json",
-            mapOf("login" to login, "api_key" to apiKey),
-        )
+    suspend fun deleteFavoriteGroup(groupId: Long, auth: Pair<String, String>) {
+        request("DELETE", "/favorite_groups/$groupId.json", auth = auth)
     }
 
-    fun addPostToFavoriteGroup(groupId: Long, postId: Long, login: String, apiKey: String) {
+    suspend fun addPostToFavoriteGroup(
+        groupId: Long,
+        postId: Long,
+        auth: Pair<String, String>,
+    ) {
         request(
             "PUT",
             "/favorite_groups/$groupId/add_post.json",
-            mapOf("post_id" to postId.toString(), "login" to login, "api_key" to apiKey),
+            mapOf("post_id" to postId.toString()),
+            auth,
         )
     }
 
-    fun removePostFromFavoriteGroup(groupId: Long, postId: Long, login: String, apiKey: String) {
+    suspend fun removePostFromFavoriteGroup(
+        groupId: Long,
+        postId: Long,
+        auth: Pair<String, String>,
+    ) {
         request(
             "PUT",
             "/favorite_groups/$groupId/remove_post.json",
-            mapOf("post_id" to postId.toString(), "login" to login, "api_key" to apiKey),
+            mapOf("post_id" to postId.toString()),
+            auth,
         )
     }
 
-    fun fetchPools(poolIds: List<Long>): List<Pool> {
+    suspend fun fetchPools(poolIds: List<Long>): List<Pool> {
         if (poolIds.isEmpty()) return emptyList()
         // limit=20 是单页上限：id 超过 20 个时分批查，不静默截断
         val pools = poolIds.chunked(20).flatMap { chunk ->
@@ -794,7 +780,7 @@ object DanbooruApi {
                 "/pools.json",
                 mapOf("search[id]" to chunk.joinToString(","), "limit" to "20"),
             )
-            val array = org.json.JSONArray(body)
+            val array = JSONArray(body)
             (0 until array.length()).map { i ->
                 val json = array.getJSONObject(i)
                 Pool(json.optLong("id"), json.optString("name"), json.optInt("post_count"))
@@ -804,7 +790,7 @@ object DanbooruApi {
         return pools.filter { it.id in poolIds }
     }
 
-    fun fetchComments(postId: Long): List<PostComment> =
+    suspend fun fetchComments(postId: Long): List<PostComment> =
         // limit=50 是单页上限：评论超过 50 条分页拉全，不静默截断
         paginateAll(pageSize = 50) { page ->
             val body = request(
@@ -816,7 +802,7 @@ object DanbooruApi {
                     "page" to page.toString(),
                 ),
             )
-            val array = org.json.JSONArray(body)
+            val array = JSONArray(body)
             (0 until array.length()).map { i ->
                 val json = array.getJSONObject(i)
                 PostComment(
@@ -829,26 +815,29 @@ object DanbooruApi {
             }
         }
 
-    fun postComment(postId: Long, text: String, login: String, apiKey: String) {
+    suspend fun postComment(postId: Long, text: String, auth: Pair<String, String>) {
         request(
             "POST",
             "/comments.json",
             mapOf(
                 "comment[post_id]" to postId.toString(),
                 "comment[body]" to text,
-                "login" to login,
-                "api_key" to apiKey,
             ),
+            auth,
         )
     }
 
-    fun fetchSimilarPosts(postId: Long, login: String, apiKey: String): List<Pair<Long, Double>> {
+    suspend fun fetchSimilarPosts(
+        postId: Long,
+        auth: Pair<String, String>,
+    ): List<Pair<Long, Double>> {
         val body = request(
             "GET",
             "/iqdb_queries.json",
-            mapOf("post_id" to postId.toString(), "login" to login, "api_key" to apiKey),
+            mapOf("post_id" to postId.toString()),
+            auth,
         )
-        val array = org.json.JSONArray(body)
+        val array = JSONArray(body)
         return (0 until array.length()).mapNotNull { i ->
             val json = array.optJSONObject(i) ?: return@mapNotNull null
             val post = json.optJSONObject("post") ?: return@mapNotNull null
@@ -857,15 +846,13 @@ object DanbooruApi {
         }
     }
 
-    /** fav:用户 + id:帖子 能查到即已收藏（带 key，私有收藏也查得到）。 */
-    fun isFavorited(postId: Long, username: String, apiKey: String? = null): Boolean {
-        val posts = fetchPosts(
-            "fav:$username id:$postId",
-            page = 1,
-            limit = 1,
-            login = username,
-            apiKey = apiKey,
-        )
+    /** fav:用户 + id:帖子 能查到即已收藏（带鉴权，私有收藏也查得到）。 */
+    suspend fun isFavorited(
+        postId: Long,
+        username: String,
+        auth: Pair<String, String>? = null,
+    ): Boolean {
+        val posts = fetchPosts("fav:$username id:$postId", page = 1, limit = 1, auth = auth)
         return posts.any { it.id == postId }
     }
 }
