@@ -3,7 +3,6 @@ package com.nlhaiuy.nilbooru
 import android.app.Activity
 import android.app.Application
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -94,8 +93,17 @@ class AppViewModel(
     private val _uiState: MutableStateFlow<AppUiState>
     val uiState: StateFlow<AppUiState> get() = _uiState.asStateFlow()
 
-    /** 每 feed 独立网格滚动状态（key = tab + 查询串），切页恢复各自位置。 */
-    private val gridStates = mutableMapOf<String, LazyStaggeredGridState>()
+    /**
+     * 回顶请求：网格滚动状态对象按官方接法只能在组合里创建
+     * （rememberLazyStaggeredGridState + SaveableStateHolder 按 feed key
+     * 保存/恢复，见 MainActivity），ViewModel 只保存每 feed 滚动位置
+     * （SavedState，进程回收恢复）并发出回顶请求由界面执行。
+     */
+    data class ScrollTopRequest(val key: String, val animate: Boolean, val nonce: Long)
+
+    private val _scrollTopRequest = MutableStateFlow<ScrollTopRequest?>(null)
+    val scrollTopRequest: StateFlow<ScrollTopRequest?> = _scrollTopRequest.asStateFlow()
+    private var scrollTopNonce = 0L
 
     /** 设置页滚动状态（重按设置 tab 回顶用），配置变更保留。 */
     val settingsScrollState = ScrollState(0)
@@ -227,12 +235,10 @@ class AppViewModel(
     fun feedScrollKey(state: AppUiState = _uiState.value): String =
         "${state.tab.name}\n${state.feedTagsQuery}"
 
-    fun gridStateFor(key: String): LazyStaggeredGridState = gridStates.getOrPut(key) {
+    /** 该 feed 上次滚动位置（index to offset），界面创建滚动状态时作初始值。 */
+    fun savedGridScroll(key: String): Pair<Int, Int> {
         val saved = savedStateHandle.get<IntArray>("scroll:$key")
-        LazyStaggeredGridState(
-            firstVisibleItemIndex = saved?.getOrNull(0) ?: 0,
-            firstVisibleItemScrollOffset = saved?.getOrNull(1) ?: 0,
-        )
+        return (saved?.getOrNull(0) ?: 0) to (saved?.getOrNull(1) ?: 0)
     }
 
     /** 网格滚动位置写 SavedState：进程回收后恢复到原位置。 */
@@ -240,13 +246,13 @@ class AppViewModel(
         savedStateHandle["scroll:$key"] = intArrayOf(index, offset)
     }
 
-    fun scrollFeedToTop(key: String = feedScrollKey()) {
+    fun scrollFeedToTop(key: String = feedScrollKey(), animate: Boolean = false) {
         saveGridScroll(key, 0, 0)
-        viewModelScope.launch { gridStateFor(key).scrollToItem(0) }
+        _scrollTopRequest.value = ScrollTopRequest(key, animate, ++scrollTopNonce)
     }
 
-    fun animateFeedToTop(key: String = feedScrollKey()) {
-        viewModelScope.launch { gridStateFor(key).animateScrollToItem(0) }
+    fun consumeScrollTopRequest(request: ScrollTopRequest) {
+        if (_scrollTopRequest.value == request) _scrollTopRequest.value = null
     }
 
     fun showToast(message: String) {

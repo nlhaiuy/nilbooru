@@ -7,6 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -270,14 +272,12 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     // 分页流挂 viewModelScope（FeedPager），配置变更不取消。
     val pagingItems = feed.pagingData.collectAsLazyPagingItems()
 
-    // 当前 feed 的独立滚动状态；滚动位置持续写 SavedState（进程回收恢复）
+    // 每 feed 独立滚动状态：SaveableStateHolder 按 feed key 保存/恢复
+    // rememberLazyStaggeredGridState（官方状态保存接法），切页恢复各自位置；
+    // 位置同时写 ViewModel 的 SavedState，进程回收后作初始值恢复。
     val feedScrollKey = vm.feedScrollKey(state)
-    val gridState = vm.gridStateFor(feedScrollKey)
-    LaunchedEffect(gridState, feedScrollKey) {
-        snapshotFlow {
-            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
-        }.collect { (index, offset) -> vm.saveGridScroll(feedScrollKey, index, offset) }
-    }
+    val gridStateHolder = rememberSaveableStateHolder()
+    val scrollTopRequest by vm.scrollTopRequest.collectAsStateWithLifecycle()
 
     // 非冷启动回到前台也检查更新/标签数据，每次都查
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -425,25 +425,6 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         vm.loadFeed(queryForTab(tab, loginName, filter, sort))
     }
 
-    // 首页可见后消费待滚动位置（查看器远距离关闭落点）
-    LaunchedEffect(state.pendingGridScroll, viewerOpen, pagingItems.itemCount) {
-        val target = state.pendingGridScroll
-        if (target != null && !viewerOpen && pagingItems.itemCount > 0) {
-            // 收藏页分组/保存的搜索表头占网格前几位，帖子下标整体后移
-            val headerOffset = if (tab == HomeTab.FAV && !feed.query.isSearch) {
-                (if (loginName != null && apiKey != null) 1 else 0) +
-                    (if (savedSearches.isNotEmpty()) 1 else 0)
-            } else {
-                0
-            }
-            val gridIndex = if (target == 0) 0 else target + headerOffset
-            gridState.scrollToItem(
-                gridIndex.coerceIn(0, pagingItems.itemCount - 1 + headerOffset),
-            )
-            vm.update { it.copy(pendingGridScroll = null) }
-        }
-    }
-
     BackHandler(enabled = settingsOpen) { vm.update { it.copy(settingsOpen = false) } }
     BackHandler(enabled = !viewerOpen && !settingsOpen && feed.query.isSearch) { exitSearch() }
     // 搜索面板打开时返回先关面板（后注册优先于退出搜索）；面板与设置互斥打开
@@ -495,6 +476,52 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
             ) { isOpen ->
                 val animatedScope = this
                 if (!isOpen) {
+                    gridStateHolder.SaveableStateProvider(feedScrollKey) {
+                    val savedScroll = vm.savedGridScroll(feedScrollKey)
+                    val gridState = rememberLazyStaggeredGridState(
+                        initialFirstVisibleItemIndex = savedScroll.first,
+                        initialFirstVisibleItemScrollOffset = savedScroll.second,
+                    )
+                    LaunchedEffect(gridState, feedScrollKey) {
+                        snapshotFlow {
+                            gridState.firstVisibleItemIndex to
+                                gridState.firstVisibleItemScrollOffset
+                        }.collect { (index, offset) ->
+                            vm.saveGridScroll(feedScrollKey, index, offset)
+                        }
+                    }
+                    // 回顶请求（新搜索/改排序筛选/重按 tab）：只执行当前 feed 的
+                    LaunchedEffect(scrollTopRequest) {
+                        val request = scrollTopRequest ?: return@LaunchedEffect
+                        if (request.key == feedScrollKey) {
+                            if (request.animate) {
+                                gridState.animateScrollToItem(0)
+                            } else {
+                                gridState.scrollToItem(0)
+                            }
+                            vm.consumeScrollTopRequest(request)
+                        }
+                    }
+                    // 查看器远距离关闭落点：首页可见后滚动到该帖
+                    LaunchedEffect(state.pendingGridScroll, pagingItems.itemCount) {
+                        val target = state.pendingGridScroll
+                        if (target != null && pagingItems.itemCount > 0) {
+                            val headerOffset = if (tab == HomeTab.FAV && !feed.query.isSearch) {
+                                (if (loginName != null && apiKey != null) 1 else 0) +
+                                    (if (savedSearches.isNotEmpty()) 1 else 0)
+                            } else {
+                                0
+                            }
+                            val gridIndex = if (target == 0) 0 else target + headerOffset
+                            gridState.scrollToItem(
+                                gridIndex.coerceIn(
+                                    0,
+                                    pagingItems.itemCount - 1 + headerOffset,
+                                ),
+                            )
+                            vm.update { it.copy(pendingGridScroll = null) }
+                        }
+                    }
                     HomeScreen(
                         feed = feed,
                         pagingItems = pagingItems,
@@ -569,6 +596,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         },
                         showMessage = showMessage,
                     )
+                    }
                 } else {
                     ViewerScreen(
                         pagingItems = pagingItems,
@@ -750,7 +778,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                                 }
                                 wasSettings -> Unit // 从设置返回图库，不回顶
                                 feed.query.isSearch -> exitSearch()
-                                else -> vm.animateFeedToTop()
+                                else -> vm.scrollFeedToTop(animate = true)
                             }
                         }
                         "favorites" -> {
@@ -760,7 +788,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                                 if (feed.query.isSearch) {
                                     exitSearch()
                                 } else {
-                                    vm.animateFeedToTop()
+                                    vm.scrollFeedToTop(animate = true)
                                 }
                             } else {
                                 openFavorites()
@@ -835,7 +863,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 GlasmioUpdateBanner(text = tagData.status, progress = tagData.progress)
                 // 同步失败/待补推可见：横幅常驻直到同步成功，点按立即重试，
                 // 后台另有 WorkManager 联网自动补推
-                if (state.syncFailed || state.syncPendingCount > 0) {
+                if (loginName != null && (state.syncFailed || state.syncPendingCount > 0)) {
                     GlassSurface(
                         modifier = Modifier.fillMaxWidth()
                             .padding(top = 8.dp)
