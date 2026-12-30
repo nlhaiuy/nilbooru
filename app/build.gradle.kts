@@ -27,6 +27,8 @@ android {
         targetSdk = 37
         versionCode = buildNumber
         versionName = "0.2.$buildNumber"
+        // 只保留 arm64：其余架构的原生库（Glasmio/SQLite/Media3）占了大半体积
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     signingConfigs {
@@ -42,9 +44,12 @@ android {
 
     buildTypes {
         release {
-            // 不混淆：与对比原型期一致，排除 R8 变量（Shizuku UserService 按类名绑定）
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
