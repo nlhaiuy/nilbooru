@@ -790,7 +790,8 @@ private fun StaticPage(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(thumb)
-                        .memoryCacheKey("post-${post.id}-viewer-placeholder")
+                        .memoryCacheKey("post-${post.id}-grid")
+                        .diskCacheKey("post-${post.id}-grid")
                         .placeholderMemoryCacheKey("post-${post.id}-grid")
                         .crossfade(false)
                         .build(),
@@ -804,6 +805,13 @@ private fun StaticPage(
             ZoomableAsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(url)
+                    // 查看器主图键按档位分：sample/original 不串缓存
+                    .memoryCacheKey(
+                        "post-${post.id}-${if (originalRequested) "original" else "sample"}",
+                    )
+                    .diskCacheKey(
+                        "post-${post.id}-${if (originalRequested) "original" else "sample"}",
+                    )
                     .placeholderMemoryCacheKey("post-${post.id}-grid")
                     .crossfade(false)
                     .build(),
@@ -840,10 +848,17 @@ private fun GifPage(
     LaunchedEffect(isCurrent) {
         if (isCurrent) onZoomedOutChange(true)
     }
+    val context = LocalContext.current
+    var loadFailed by remember(post.id) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().clickable { onTap() }) {
         post.gridUrl?.let { placeholder ->
             AsyncImage(
-                model = placeholder,
+                model = ImageRequest.Builder(context)
+                    .data(placeholder)
+                    .memoryCacheKey("post-${post.id}-grid")
+                    .diskCacheKey("post-${post.id}-grid")
+                    .crossfade(false)
+                    .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -851,11 +866,22 @@ private fun GifPage(
         }
         post.originalUrl?.let { gif ->
             AsyncImage(
-                model = gif,
+                model = ImageRequest.Builder(context)
+                    .data(gif)
+                    .memoryCacheKey("post-${post.id}-original")
+                    .diskCacheKey("post-${post.id}-original")
+                    .crossfade(false)
+                    .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
+                onError = { loadFailed = true },
             )
+        }
+        if (loadFailed) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("GIF 加载失败", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
+            }
         }
     }
 }
@@ -874,7 +900,12 @@ private fun UgoiraPage(
         val image = post.gridUrl
         if (image != null) {
             AsyncImage(
-                model = image,
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(image)
+                    .memoryCacheKey("post-${post.id}-grid")
+                    .diskCacheKey("post-${post.id}-grid")
+                    .crossfade(false)
+                    .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -974,6 +1005,35 @@ private fun VideoPage(
 
     LaunchedEffect(player, muted) {
         player?.volume = if (muted) 0f else 1f
+        // 音频焦点：非静音时由 ExoPlayer 按官方接法请求/释放焦点
+        // （来电/其他应用播放时自动 duck/暂停）；静音不抢焦点
+        player?.setAudioAttributes(
+            androidx.media3.common.AudioAttributes.Builder()
+                .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            !muted,
+        )
+    }
+    // 生命周期暂停：退后台暂停、回前台恢复（仅恢复退后台前在播的）
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(player, lifecycleOwner) {
+        var wasPlaying = false
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                    wasPlaying = player?.isPlaying == true
+                    if (wasPlaying) player?.pause()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    if (wasPlaying) player?.play()
+                    wasPlaying = false
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     // 缓冲指示：等满 200ms 还没好才显示（与原图加载同一阈值）
     LaunchedEffect(buffering) {
@@ -1036,7 +1096,8 @@ private fun VideoPage(
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(poster)
-                        .memoryCacheKey("post-${post.id}-viewer-placeholder")
+                        .memoryCacheKey("post-${post.id}-grid")
+                        .diskCacheKey("post-${post.id}-grid")
                         .placeholderMemoryCacheKey("post-${post.id}-grid")
                         .crossfade(false)
                         .build(),

@@ -116,6 +116,7 @@ import io.github.neoruaa.glasmio.preference.GlasmioSwitchPreference
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -532,15 +533,33 @@ private fun PostCard(
         Box(sharedModifier) {
         val gridUrl = post.gridUrl
         if (gridUrl != null) {
+            // 缓存键统一：网格/查看器占位/视频海报同键 post-<id>-grid
+            // （内存+磁盘），同一张 sample 只解码/存一份；列表关
+            // crossfade（全局已关，这里显式）；加载失败显示文字，
+            // 不永久转圈/空白
+            var loadFailed by remember(post.id) { mutableStateOf(false) }
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(gridUrl)
                     .memoryCacheKey("post-${post.id}-grid")
+                    .diskCacheKey("post-${post.id}-grid")
+                    .crossfade(false)
                     .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
+                onError = { loadFailed = true },
+                onSuccess = { loadFailed = false },
             )
+            if (loadFailed) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        "加载失败",
+                        color = GlasmioTheme.colors.secondaryContent,
+                        style = GlasmioTheme.typography.bodySmall,
+                    )
+                }
+            }
         } else {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
