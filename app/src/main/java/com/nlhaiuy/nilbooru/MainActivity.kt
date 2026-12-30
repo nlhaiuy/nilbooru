@@ -40,6 +40,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -59,6 +62,7 @@ import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalBackdrop
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.progressiveBlurBackdrop
 import io.github.neoruaa.glasmio.glass.rememberDetachedSharedGlassBackdrop
 import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
@@ -618,6 +622,32 @@ private fun AppRoot(activity: MainActivity) {
             exit = fadeOut(tween(100)),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
+            // 滚动边缘材质（demo: GlasmioPageBody topBarBlurProgress + scrollEdge state）：
+            // 顶栏下渐进模糊带采样页面录制，标题/分段/筛选钮在任何图片上可读。
+            // 差异：未换 demo 整套 NavigationScaffold/HeaderSpec（与共享转场冲突），
+            // 模糊带常开（网格图始终滚到顶栏下），高度随顶栏实测 + 渐隐延伸。
+            var chromeHeightPx by remember { mutableIntStateOf(0) }
+            val density = LocalDensity.current
+            Box(Modifier.fillMaxWidth()) {
+                if (chromeHeightPx > 0) {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .height(with(density) { chromeHeightPx.toDp() } + 28.dp)
+                            .progressiveBlurBackdrop(chromeBackdrop, progress = 1f)
+                            // demo 靠 scrollEdgeContentFade 把顶栏下内容淡向背景色；
+                            // 这里等价用背景色渐变罩，保证文字对比度
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        GlasmioTheme.colors.groupedBackground.copy(alpha = 0.72f),
+                                        GlasmioTheme.colors.groupedBackground.copy(alpha = 0.45f),
+                                        GlasmioTheme.colors.groupedBackground.copy(alpha = 0f),
+                                    ),
+                                ),
+                            ),
+                    )
+                }
+                Box(Modifier.onSizeChanged { chromeHeightPx = it.height }) {
             HomeTopChrome(
                 isSearch = feed.query.isSearch,
                 searchTitle = feed.query.title,
@@ -631,6 +661,8 @@ private fun AppRoot(activity: MainActivity) {
                 filterActiveCount = filter.activeCount,
                 onOpenFilter = { filterSheetOpen = true },
             )
+                }
+            }
         }
         // Glasmio 一体底栏：图库/收藏/设置 + 尾部搜索项（分离融合）
         val navCompact = remember { mutableFloatStateOf(0f) }

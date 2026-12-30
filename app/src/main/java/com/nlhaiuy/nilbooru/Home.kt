@@ -88,6 +88,7 @@ import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.scaffold.GlasmioProgressIndicator
 import io.github.neoruaa.glasmio.scaffold.GlasmioPullToRefreshBox
+import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalBackdrop
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
@@ -1544,6 +1545,8 @@ private fun SortSegmented(sort: GallerySort, onSortChange: (GallerySort) -> Unit
         items = GallerySort.entries.map { it to it.label },
         selected = sort,
         onSelected = onSortChange,
+        // 顶栏浮在网格图上：采样 chrome 层页面录制（默认 emptyBackdrop 轨道透明压花图）
+        backdrop = GlasmioLocalBackdrop.current,
         modifier = Modifier.fillMaxWidth(),
         height = 38.dp,
     )
