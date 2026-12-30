@@ -116,7 +116,7 @@ import androidx.compose.material3.Text
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
-import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
 import io.github.neoruaa.glasmio.ui.GlasmioSheetToolbarButton
 import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
@@ -643,8 +643,8 @@ fun ViewerScreen(
     GlasmioBottomSheet(
         visible = detailOpen && settledPost != null,
         onDismissRequest = { detailOpen = false },
-        // 三处 sheet 统一 demo 玻璃模糊材质（同一 modalBackdrop 源）
-        backdrop = LocalBlurBackdrop.current,
+        // 三处 sheet 统一实色材质：采样纯色源，任何档位都不透出下方图片
+        backdrop = rememberCanvasBackdrop(GlasmioTheme.colors.groupedBackground),
         skipPartiallyExpanded = true,
         title = "详情",
         topBar = {
@@ -1135,8 +1135,9 @@ private fun DetailContent(
     onCopyLink: () -> Unit,
 ) {
     val context = LocalContext.current
-    // 标签 sheet 嵌在详情里，显式用同一 modalBackdrop，三处 sheet 材质统一
-    val sheetBackdrop = LocalBlurBackdrop.current
+    // 标签 sheet 嵌在详情里：medium 档位库默认玻璃采样页面会透图，
+    // 与详情/筛选统一采样纯色源
+    val sheetBackdrop = rememberCanvasBackdrop(GlasmioTheme.colors.groupedBackground)
     var selectedTag by remember(post.id) { mutableStateOf<String?>(null) }
     var selectedInfo by remember(post.id) { mutableStateOf<TagInfo?>(null) }
     LaunchedEffect(selectedTag, tagData.readyVersion) {
@@ -1392,7 +1393,7 @@ private fun TagInfoContent(
         Spacer(Modifier.size(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             GlasmioButton(onClick = onSearch) { Text("搜索此标签") }
-            GlasmioButton(onClick = onCopy, size = GlasmioButtonSize.Small) { Text("复制原名") }
+            GlasmioButton(onClick = onCopy) { Text("复制原名") }
         }
     }
 }

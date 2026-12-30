@@ -93,7 +93,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioSheetToolbarButton
 import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
-import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
@@ -1498,8 +1498,9 @@ fun FilterSheet(
     GlasmioBottomSheet(
         visible = visible,
         onDismissRequest = onDismiss,
-        // 三处 sheet 统一 demo 玻璃模糊材质（同一 modalBackdrop 源）
-        backdrop = LocalBlurBackdrop.current,
+        // 三处 sheet 统一实色材质：库按档位变材质（large 实色、medium/fit 玻璃采样页面），
+        // 统一采样纯色 groupedBackground，任何档位都不透出下方内容
+        backdrop = rememberCanvasBackdrop(GlasmioTheme.colors.groupedBackground),
         skipPartiallyExpanded = true,
         fitContent = true,
         title = "筛选",
