@@ -244,29 +244,37 @@ data class RelatedTag(val name: String, val category: Int, val postCount: Int)
 
 /**
  * /related_tag.json 响应。超时时 related_tags 为空数组且被服务端缓存，
- * 空 = 「未知」，不是「没有相关标签」。条目形态兼容数组 [name, score]
- * 与对象 {name, category, post_count/frequency}。
+ * 空 = 「未知」，不是「没有相关标签」。实际条目形态是
+ * [{id, name, post_count, category, ...}, score] 对（真机截图证实）；
+ * 兼容 [name, score] 与裸对象 {name, category, post_count}。
  */
 fun parseRelatedTags(body: String): List<RelatedTag> {
     val root = runCatching { JSONObject(body) }.getOrNull()
     val array = root?.optJSONArray("related_tags")
         ?: runCatching { JSONArray(body) }.getOrNull()
         ?: return emptyList()
-    return (0 until array.length()).mapNotNull { i ->
-        val pair = array.optJSONArray(i)
-        if (pair != null) {
-            val name = pair.optString(0).takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            return@mapNotNull RelatedTag(name, 0, 0)
-        }
-        val item = array.optJSONObject(i) ?: return@mapNotNull null
+
+    fun fromObject(item: JSONObject): RelatedTag? {
         val name = item.optStringOrNull("name") ?: item.optStringOrNull("tag")
-            ?: return@mapNotNull null
-        RelatedTag(
+            ?: return null
+        return RelatedTag(
             name = name,
             category = item.optInt("category"),
             postCount = item.optInt("post_count"),
         )
     }
+
+    return (0 until array.length()).mapNotNull { i ->
+        val pair = array.optJSONArray(i)
+        if (pair != null) {
+            // [标签对象, 分数]：首元素是对象，不能 optString 当名字
+            pair.optJSONObject(0)?.let { return@mapNotNull fromObject(it) }
+            val name = pair.optString(0).takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            return@mapNotNull RelatedTag(name, 0, 0)
+        }
+        array.optJSONObject(i)?.let { fromObject(it) }
+    }.distinctBy { it.name }
 }
 
 data class UserProfile(

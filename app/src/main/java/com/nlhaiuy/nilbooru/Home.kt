@@ -851,6 +851,15 @@ private fun SearchPanel(
                                 style = GlasmioTheme.typography.bodyMedium,
                                 maxLines = 1,
                             )
+                            if (related.postCount > 0) {
+                                Spacer(Modifier.size(5.dp))
+                                Text(
+                                    formatCount(related.postCount),
+                                    color = GlasmioTheme.colors.secondaryContent,
+                                    style = GlasmioTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
