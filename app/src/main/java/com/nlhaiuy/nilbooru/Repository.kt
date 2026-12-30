@@ -9,7 +9,6 @@ import androidx.paging.PagingData
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
 import androidx.paging.RemoteMediator
-import androidx.paging.filter
 import androidx.paging.map
 import androidx.room3.Dao
 import androidx.room3.DaoReturnTypeConverters
@@ -503,9 +502,19 @@ class DataRepository(
         remoteMediator = FeedRemoteMediator(key, db, credentials),
         pagingSourceFactory = { dao.feedPagingSource(key.cacheKey) },
     ).flow.map { pagingData ->
-        pagingData.map { entity -> decodePost(entity.postJson) }
-            .filter { it != null }
-            .map { it!! }
+        pagingData.map { entity ->
+            // PagingData.map 不接受可空结果；解码失败（极少）用占位帖显示无预览
+            decodePost(entity.postJson) ?: Post(
+                id = entity.postId, rating = "", score = 0, favCount = 0,
+                width = 1, height = 1, fileExt = "", fileSize = 0,
+                previewUrl = null, largeUrl = null, fileUrl = null, source = null,
+                createdAt = "", parentId = null, hasChildren = false,
+                isDeleted = false, isBanned = false, artistTags = emptyList(),
+                copyrightTags = emptyList(), characterTags = emptyList(),
+                generalTags = emptyList(), metaTags = emptyList(),
+                variants = emptyList(),
+            )
+        }
     }
 
     /**
