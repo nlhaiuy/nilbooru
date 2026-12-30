@@ -210,4 +210,39 @@ class DanbooruTest {
         assertNull(parseReleaseNumber("nightly"))
         assertNull(parseReleaseNumber("compare-"))
     }
+
+    @Test
+    fun relatedTagsParsing() {
+        // 样本按 danbooru/danbooru 源码结构构造（RelatedTagQuery#serializable_hash
+        // + RelatedTagCalculator::RelatedTag#attributes）：related_tags 条目是
+        // {tag:{id,name,post_count,category}, cosine_similarity, frequency}
+        val body = """
+            {"query":"yuri","post_count":353827,
+             "tag":{"id":261,"name":"yuri","post_count":353827,"category":0},
+             "related_tags":[
+               {"tag":{"id":261,"name":"yuri","post_count":353827,"category":0},
+                "cosine_similarity":1.0,"jaccard_similarity":1.0,
+                "overlap_coefficient":1.0,"frequency":1.0},
+               {"tag":{"id":566835,"name":"multiple_girls","post_count":900000,"category":0},
+                "cosine_similarity":0.5,"frequency":0.8}
+             ],
+             "wiki_page_tags":[]}
+        """.trimIndent()
+        val related = parseRelatedTags(body)
+        assertEquals(listOf("yuri", "multiple_girls"), related.map { it.name })
+        assertEquals(353827, related[0].postCount)
+        assertEquals(0, related[0].category)
+
+        // 变体：[标签对象, 分数] 对与字符串化的 JSON 对象
+        val variant = """
+            {"related_tags":[
+              [{"id":1821,"name":"2girls","post_count":1521629,"category":0},0.9],
+              ["{\"id\":13197,\"name\":\"long_hair\",\"post_count\":650000,\"category\":0}",0.7]
+            ]}
+        """.trimIndent()
+        assertEquals(
+            listOf("2girls", "long_hair"),
+            parseRelatedTags(variant).map { it.name },
+        )
+    }
 }

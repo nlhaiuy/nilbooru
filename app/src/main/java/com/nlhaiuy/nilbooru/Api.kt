@@ -69,8 +69,8 @@ data class Post(
 }
 
 private fun JSONObject.optStringOrNull(key: String): String? {
-    if (!has(key) || isNull(key)) return null
-    return optString(key).takeIf { it.isNotBlank() }
+    // 只接受真正的字符串：嵌套对象/数组用 optString 会被转成 JSON 文本冒充名字
+    return (opt(key) as? String)?.takeIf { it.isNotBlank() }
 }
 
 private fun splitTags(value: String?): List<String> =
@@ -249,14 +249,18 @@ data class RelatedTag(val name: String, val category: Int, val postCount: Int)
  * 兼容 [name, score] 与裸对象 {name, category, post_count}。
  */
 fun parseRelatedTags(body: String): List<RelatedTag> {
+    // 真实结构（danbooru/danbooru 源码 RelatedTagQuery#serializable_hash +
+    // RelatedTagCalculator::RelatedTag#attributes）：
+    // {"query":..., "related_tags":[{"tag":{"id":261,"name":"yuri",
+    //   "post_count":353827,"category":0,...},"cosine_similarity":...,
+    //   "frequency":...}, ...], "wiki_page_tags":[...]}
     val root = runCatching { JSONObject(body) }.getOrNull()
     val array = root?.optJSONArray("related_tags")
         ?: runCatching { JSONArray(body) }.getOrNull()
         ?: return emptyList()
 
-    fun fromObject(item: JSONObject): RelatedTag? {
-        val name = item.optStringOrNull("name") ?: item.optStringOrNull("tag")
-            ?: return null
+    fun fromTagObject(item: JSONObject): RelatedTag? {
+        val name = item.optStringOrNull("name") ?: return null
         return RelatedTag(
             name = name,
             category = item.optInt("category"),
@@ -264,17 +268,28 @@ fun parseRelatedTags(body: String): List<RelatedTag> {
         )
     }
 
-    return (0 until array.length()).mapNotNull { i ->
-        val pair = array.optJSONArray(i)
-        if (pair != null) {
-            // [标签对象, 分数]：首元素是对象，不能 optString 当名字
-            pair.optJSONObject(0)?.let { return@mapNotNull fromObject(it) }
-            val name = pair.optString(0).takeIf { it.isNotBlank() }
-                ?: return@mapNotNull null
-            return@mapNotNull RelatedTag(name, 0, 0)
+    // 对结构变体鲁棒：嵌套 tag 对象、[对象,分数] 对、字符串化的 JSON 对象、裸名字
+    fun fromAny(value: Any?): RelatedTag? = when (value) {
+        is JSONObject -> value.optJSONObject("tag")?.let { fromTagObject(it) }
+            ?: fromTagObject(value)
+            ?: fromAny(value.opt("tag"))
+        is JSONArray -> (0 until value.length())
+            .firstNotNullOfOrNull { fromAny(value.opt(it)) }
+        is String -> {
+            val trimmed = value.trim()
+            when {
+                trimmed.isBlank() -> null
+                trimmed.startsWith("{") ->
+                    runCatching { JSONObject(trimmed) }.getOrNull()?.let { fromAny(it) }
+                else -> RelatedTag(trimmed, 0, 0)
+            }
         }
-        array.optJSONObject(i)?.let { fromObject(it) }
-    }.distinctBy { it.name }
+        else -> null
+    }
+
+    return (0 until array.length())
+        .mapNotNull { fromAny(array.opt(it)) }
+        .distinctBy { it.name }
 }
 
 data class UserProfile(
