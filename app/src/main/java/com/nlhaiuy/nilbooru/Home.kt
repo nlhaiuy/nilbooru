@@ -87,6 +87,7 @@ import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.scaffold.GlasmioProgressIndicator
 import io.github.neoruaa.glasmio.scaffold.GlasmioPullToRefreshBox
+import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
@@ -346,7 +347,7 @@ fun HomeScreen(
                                             style = GlasmioTheme.typography.bodyMedium,
                                         )
                                         Spacer(Modifier.size(16.dp))
-                                        IosFilledButton(onClick = { feed.retry() }) { Text("重试") }
+                                        GlasmioButton(onClick = { feed.retry() }) { Text("重试") }
                                     }
                                     else -> Text("没有结果", color = GlasmioTheme.colors.secondaryContent)
                                 }
@@ -382,7 +383,7 @@ fun HomeScreen(
                                             color = GlasmioTheme.colors.destructive,
                                             style = GlasmioTheme.typography.bodySmall,
                                         )
-                                        IosFilledButton(
+                                        GlasmioButton(
                                             onClick = { feed.retry() },
                                             size = GlasmioButtonSize.Small,
                                         ) { Text("重试") }
@@ -892,7 +893,7 @@ private fun SearchPanel(
                         )
                         Spacer(Modifier.size(6.dp))
                     }
-                    IosFilledButton(onClick = { onDeleteSavedSearch(saved) }, size = GlasmioButtonSize.Small, destructive = true) { Text("删除") }
+                    GlasmioButton(onClick = { onDeleteSavedSearch(saved) }, size = GlasmioButtonSize.Small, destructive = true) { Text("删除") }
                 }
             }
         }
@@ -904,7 +905,7 @@ private fun SearchPanel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (tags.isNotEmpty() || rating != RatingFilter.ALL) {
-                IosFilledButton(
+                GlasmioButton(
                     onClick = {
                         onTagsChange(emptyList())
                         onRatingChange(RatingFilter.ALL)
@@ -914,7 +915,7 @@ private fun SearchPanel(
                 Spacer(Modifier.size(8.dp))
             }
             if (tags.isNotEmpty()) {
-                IosFilledButton(onClick = { onSaveSearch(tags.joinToString(" ")) }, size = GlasmioButtonSize.Small) { Text("保存此搜索") }
+                GlasmioButton(onClick = { onSaveSearch(tags.joinToString(" ")) }, size = GlasmioButtonSize.Small) { Text("保存此搜索") }
                 Spacer(Modifier.size(8.dp))
             }
         }
@@ -1070,7 +1071,7 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.size(8.dp))
-                    IosFilledButton(
+                    GlasmioButton(
                         onClick = {
                             val tag = normalizeTagInput(blacklistInput)
                             if (tag.isNotBlank()) {
@@ -1093,7 +1094,7 @@ fun SettingsScreen(
                             title = saved,
                             showTopSeparator = index > 0,
                             trailing = {
-                                IosFilledButton(
+                                GlasmioButton(
                                     onClick = { onDeleteSavedSearch(saved) },
                                     size = GlasmioButtonSize.Small,
                                     destructive = true,
@@ -1309,10 +1310,10 @@ private fun FavoriteGroupManageSection(
                                 placeholder = "分组名",
                                 modifier = Modifier.weight(1f),
                             )
-                            IosFilledButton(
+                            GlasmioButton(
                                 onClick = {
                                     val name = renameInput.trim()
-                                    if (name.isEmpty()) return@IosFilledButton
+                                    if (name.isEmpty()) return@GlasmioButton
                                     scope.launch {
                                         try {
                                             withContext(Dispatchers.IO) {
@@ -1333,7 +1334,7 @@ private fun FavoriteGroupManageSection(
                                 size = GlasmioButtonSize.Small,
                             ) { Text("保存") }
                             Spacer(Modifier.size(6.dp))
-                            IosFilledButton(
+                            GlasmioButton(
                                 onClick = { renamingId = null },
                                 size = GlasmioButtonSize.Small,
                             ) { Text("取消") }
@@ -1346,7 +1347,7 @@ private fun FavoriteGroupManageSection(
                             onClick = { onBrowseGroup(group.id, group.name) },
                             trailing = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IosFilledButton(
+                                    GlasmioButton(
                                         onClick = {
                                             renamingId = group.id
                                             renameInput = group.name
@@ -1354,7 +1355,7 @@ private fun FavoriteGroupManageSection(
                                         size = GlasmioButtonSize.Small,
                                     ) { Text("改名") }
                                     Spacer(Modifier.size(6.dp))
-                                    IosFilledButton(
+                                    GlasmioButton(
                                         onClick = {
                                             scope.launch {
                                                 try {
@@ -1441,53 +1442,6 @@ fun HomeTopChrome(
                     height = 38.dp,
                 )
             }
-        }
-    }
-}
-
-/**
- * 内容区按钮（采样层内 / sheet 内）：iOS 填充按钮样式（强调色浅底 + 强调色字），
- * 不用玻璃——层内玻璃采样被关（防递归闪退），只会退成深灰假玻璃。
- */
-@Composable
-fun IosFilledButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    size: GlasmioButtonSize? = null,
-    destructive: Boolean = false,
-    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
-) {
-    val accent = if (destructive) {
-        GlasmioTheme.colors.destructive
-    } else {
-        GlasmioTheme.colors.accent
-    }
-    val height = when (size) {
-        GlasmioButtonSize.Small -> 28.dp
-        GlasmioButtonSize.Medium -> 34.dp
-        GlasmioButtonSize.Large -> 50.dp
-        null -> 36.dp
-    }
-    val interaction = remember { MutableInteractionSource() }
-    Row(
-        modifier
-            .height(height)
-            .clip(RoundedCornerShape(50))
-            .background(accent.copy(alpha = 0.14f))
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(horizontal = if (size == GlasmioButtonSize.Small) 12.dp else 16.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        androidx.compose.runtime.CompositionLocalProvider(
-            androidx.compose.material3.LocalContentColor provides accent,
-        ) {
-            androidx.compose.material3.ProvideTextStyle(
-                GlasmioTheme.typography.bodyMedium.copy(
-                    color = accent,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-            ) { content() }
         }
     }
 }

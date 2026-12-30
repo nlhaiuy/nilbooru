@@ -57,9 +57,13 @@ import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalBackdrop
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
-import io.github.neoruaa.glasmio.glass.LocalControlLensHostBackdrop
-import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
+import io.github.neoruaa.glasmio.glass.rememberDetachedSharedGlassBackdrop
+import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationBarWithTrailingItem
 import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
 import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
@@ -337,20 +341,30 @@ private fun AppRoot(activity: MainActivity) {
     BackHandler(enabled = !viewerOpen && !settingsOpen && feed.query.isSearch) { exitSearch() }
 
     // 键盘高度只在根容器消费一次：页面与底栏一起让位，任何输入法都走同一机制
+    // 按 Glasmio demo 的两层接法（sample MainActivity）：
+    // 页面层：BackdropHost sampledColor=groupedBackground，页面内容在 overlay，
+    //   页内玻璃控件（按钮/分段/开关）采样纯色源，与 demo 的 Controls 页一致，
+    //   不再 emptyBackdrop 退假灰。
+    // Chrome 层：页面整体录制进 pageBackdrop（demo 的 navigationBackdrop，
+    //   layerBackdrop reuseContent），顶栏/底栏/搜索栏/横幅/提示在录制层外，
+    //   经 GlasmioBackdropProvider(chromeBackdrop) 采样页面真折射；
+    //   sheet 等跨窗口表面经 LocalBlurBackdrop 采样 detached 扁平源（demo modalBackdrop）。
+    // 不变量：玻璃控件绝不采样包含自身的录制层（递归采样→原生栈溢出，
+    // compare-108/110 SIGSEGV）。页内控件采样纯色源、chrome 采样页面录制，
+    // 两者都不包含自身。
+    val pageBackdrop = rememberLayerBackdrop()
+    val chromeBackdrop = rememberSharedGlassBackdrop(pageBackdrop, pageBackdrop)
+    val modalBackdrop = rememberDetachedSharedGlassBackdrop(chromeBackdrop) { true }
     Box(Modifier.fillMaxSize().imePadding().background(GlasmioTheme.colors.groupedBackground)) {
       GlasmioBackdropHost(
+        sampledColor = GlasmioTheme.colors.groupedBackground,
         modifier = Modifier.fillMaxSize(),
-        sampledContent = {
-        // 采样层内的玻璃控件绝不能采样本层（库不变量：递归采样→原生栈溢出，
-        // compare-108/110 SIGSEGV，RenderNode prepareTree 递归）。Host 提供
-        // 三个 backdrop local，三个都要覆盖：漏掉 LocalControlLensHostBackdrop
-        // 时层内分段/开关/滑杆透镜仍采样本层（compare-110 残留崩溃）。
-        // 透镜 host 为 emptyBackdrop 时库自动退回纯色背景（rememberControlLensFallback）。
-        // 覆盖层底栏/搜索栏/横幅/提示在采样层外，保留真折射。
-        CompositionLocalProvider(
-            GlasmioLocalBackdrop provides emptyBackdrop(),
-            LocalBlurBackdrop provides emptyBackdrop(),
-            LocalControlLensHostBackdrop provides emptyBackdrop(),
+      ) {
+        CompositionLocalProvider(LocalBlurBackdrop provides modalBackdrop) {
+        Box(
+            Modifier.fillMaxSize()
+                .layerBackdrop(pageBackdrop, reuseContent = true)
+                .trackBackdropPosition(pageBackdrop),
         ) {
         SharedTransitionLayout(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
             val sharedScope = this
@@ -520,10 +534,10 @@ private fun AppRoot(activity: MainActivity) {
             )
         }
         }
-        },
-        overlayContent = {
-        // 首页顶栏在覆盖层：标题纯文字（iOS 26），分段/返回钮真玻璃折射；
-        // 采样层内同款控件会退假灰。查看器/设置/搜索页打开时隐藏。
+        }
+        GlasmioBackdropProvider(chromeBackdrop) {
+        // 首页顶栏在 chrome 层：标题纯文字（iOS 26），分段/返回钮采样页面录制真折射。
+        // 查看器/设置/搜索页打开时隐藏。
         AnimatedVisibility(
             visible = !viewerOpen && !settingsOpen && !searchPanelOpen,
             enter = fadeIn(tween(150)),
@@ -643,9 +657,8 @@ private fun AppRoot(activity: MainActivity) {
                     .padding(bottom = 95.dp),
             )
         }
-
-        },
-      )
+        }
+      }
     }
 }
 

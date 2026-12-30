@@ -113,6 +113,9 @@ import androidx.compose.material3.Text
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
+import io.github.neoruaa.glasmio.ui.GlasmioSheetToolbarButton
+import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
+import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioSlider
 import io.github.neoruaa.glasmio.ui.GlasmioTextField
@@ -625,6 +628,13 @@ fun ViewerScreen(
         onDismissRequest = { detailOpen = false },
         skipPartiallyExpanded = true,
         title = "详情",
+        topBar = {
+            GlasmioSheetTopToolbar("详情", actions = {
+                GlasmioSheetToolbarButton(onClick = { detailOpen = false }) {
+                    SfIcon("xmark", "关闭")
+                }
+            })
+        },
     ) {
         settledPost?.let { post ->
             DetailContent(
@@ -1231,12 +1241,12 @@ private fun DetailContent(
 
         Spacer(Modifier.size(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IosFilledButton(onClick = { openUrl(context, post.pageUrl) }, size = GlasmioButtonSize.Small) { Text("原帖链接") }
+            GlasmioButton(onClick = { openUrl(context, post.pageUrl) }, size = GlasmioButtonSize.Small) { Text("原帖链接") }
             val source = post.source
             if (source != null && source.startsWith("http")) {
-                IosFilledButton(onClick = { openUrl(context, source) }, size = GlasmioButtonSize.Small) { Text("来源链接") }
+                GlasmioButton(onClick = { openUrl(context, source) }, size = GlasmioButtonSize.Small) { Text("来源链接") }
             }
-            IosFilledButton(onClick = onCopyLink, size = GlasmioButtonSize.Small) { Text("复制链接") }
+            GlasmioButton(onClick = onCopyLink, size = GlasmioButtonSize.Small) { Text("复制链接") }
         }
         if (post.source != null && !post.source.startsWith("http")) {
             InfoRow("来源", post.source)
@@ -1247,6 +1257,13 @@ private fun DetailContent(
         onDismissRequest = { selectedTag = null },
         skipPartiallyExpanded = false,
         title = "标签",
+        topBar = {
+            GlasmioSheetTopToolbar("标签", actions = {
+                GlasmioSheetToolbarButton(onClick = { selectedTag = null }) {
+                    SfIcon("xmark", "关闭")
+                }
+            })
+        },
     ) {
         val tag = selectedTag
         if (tag != null) {
@@ -1311,8 +1328,8 @@ private fun TagInfoContent(
         }
         Spacer(Modifier.size(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            IosFilledButton(onClick = onSearch) { Text("搜索此标签") }
-            IosFilledButton(onClick = onCopy, size = GlasmioButtonSize.Small) { Text("复制原名") }
+            GlasmioButton(onClick = onSearch) { Text("搜索此标签") }
+            GlasmioButton(onClick = onCopy, size = GlasmioButtonSize.Small) { Text("复制原名") }
         }
     }
 }
@@ -1462,7 +1479,7 @@ private fun FavoriteGroupSection(
                         Text(group.name, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
                         Text("${group.postCount} 张", color = GlasmioTheme.colors.secondaryContent, fontSize = 13.sp)
                         Spacer(Modifier.size(8.dp))
-                        IosFilledButton(onClick = {
+                        GlasmioButton(onClick = {
                             scope.launch {
                                 try {
                                     withContext(Dispatchers.IO) {
@@ -1504,9 +1521,9 @@ private fun FavoriteGroupSection(
                         placeholder = "新建分组名",
                     )
                 }
-                IosFilledButton(onClick = {
+                GlasmioButton(onClick = {
                     val name = newName.trim()
-                    if (name.isEmpty()) return@IosFilledButton
+                    if (name.isEmpty()) return@GlasmioButton
                     scope.launch {
                         try {
                             val existing = groups.firstOrNull { it.name.equals(name, ignoreCase = true) }
@@ -1660,9 +1677,9 @@ private fun CommentSection(
                             placeholder = "写评论…",
                         )
                     }
-                    IosFilledButton(onClick = {
+                    GlasmioButton(onClick = {
                         val text = draft.trim()
-                        if (text.isEmpty()) return@IosFilledButton
+                        if (text.isEmpty()) return@GlasmioButton
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
@@ -1700,10 +1717,10 @@ private fun SimilarSection(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("相似图", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        IosFilledButton(onClick = {
+        GlasmioButton(onClick = {
             if (loginName == null || apiKey == null) {
                 showMessage("登录后可使用以图搜图")
-                return@IosFilledButton
+                return@GlasmioButton
             }
             loading = true
             scope.launch {
