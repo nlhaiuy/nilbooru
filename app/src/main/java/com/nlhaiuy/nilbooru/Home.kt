@@ -115,15 +115,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.mobilenativefoundation.store.store5.StoreReadResponse
 
 /**
- * 列表数据控制器：分页追加、id 去重、generation 守卫
- * （旧查询的迟到结果不得污染新搜索）。
+ * 列表数据控制器：读 Store5/Room 本地缓存，网络写库后读回。
+ * 切页/切回旧条件在 TTL 内直接读缓存不请求；条件变了是新 key；
+ * 下拉刷新强制重拉；黑名单在读时过滤，改黑名单只重过滤不请求。
  */
 class FeedController(
     private val scope: CoroutineScope,
+    private val repository: DataRepository,
     private val blacklist: () -> Set<String> = { emptySet() },
-    private val credentials: () -> Pair<String, String>? = { null },
 ) {
     var query by mutableStateOf(galleryQuery())
         private set
@@ -138,80 +140,104 @@ class FeedController(
     var endReached by mutableStateOf(false)
         private set
 
-    private var page = 0
+    private var rawPosts: List<Post> = emptyList()
+    private var currentKey: FeedKey? = null
+    private var cached: CachedFeed? = null
+    private var collectJob: kotlinx.coroutines.Job? = null
     private var generation = 0
 
-    fun load(newQuery: FeedQuery) {
+    private fun applyFilter() {
+        val blocked = blacklist()
+        posts = if (blocked.isEmpty()) {
+            rawPosts
+        } else {
+            rawPosts.filter { post ->
+                (post.artistTags + post.copyrightTags + post.characterTags +
+                    post.generalTags + post.metaTags).none { it in blocked }
+            }
+        }
+    }
+
+    /** 黑名单变更：只重过滤当前列表，不发请求。 */
+    fun refilter() = applyFilter()
+
+    fun load(newQuery: FeedQuery, refresh: Boolean = false) {
+        val key = repository.feedKey(newQuery.tagsQuery)
+        if (key == currentKey && !refresh && cached != null) {
+            // 同一条件切回：缓存还在，直接显示，不请求
+            query = newQuery
+            return
+        }
         generation++
+        val gen = generation
         query = newQuery
-        posts = emptyList()
+        currentKey = key
         error = null
         endReached = false
-        page = 0
-        fetchPage(refresh = true)
+        collectJob?.cancel()
+        loading = true
+        collectJob = scope.launch {
+            repository.streamFeed(key, refresh).collect { response ->
+                if (gen != generation) return@collect
+                when (response) {
+                    is StoreReadResponse.Data -> {
+                        val feed = response.value
+                        // 分页写库后旧内存值可能迟到：只接受不旧于当前的数据
+                        if (cached == null || feed.fetchedAt >= cached!!.fetchedAt) {
+                            cached = feed
+                            rawPosts = feed.posts
+                            endReached = feed.endReached
+                            applyFilter()
+                            error = null
+                        }
+                        loading = false
+                    }
+                    is StoreReadResponse.Loading -> {
+                        if (posts.isEmpty()) loading = true
+                    }
+                    is StoreReadResponse.Error -> {
+                        // 有缓存时保留缓存只记错误（断网可看），无缓存才整页报错
+                        error = response.errorMessageOrNull()
+                        loading = false
+                    }
+                    else -> Unit
+                }
+            }
+        }
     }
 
     fun refresh() {
-        if (loading) return
-        generation++
-        error = null
-        endReached = false
-        page = 0
-        fetchPage(refresh = true)
+        if (loading && posts.isEmpty()) return
+        load(query, refresh = true)
     }
 
     fun loadMore() {
-        if (loading || loadingMore || endReached || posts.isEmpty()) return
-        fetchPage(refresh = false)
-    }
-
-    fun retry() {
-        if (posts.isEmpty()) refresh() else loadMore()
-    }
-
-    private fun fetchPage(refresh: Boolean) {
+        val key = currentKey ?: return
+        val current = cached ?: return
+        if (loading || loadingMore || endReached || rawPosts.isEmpty()) return
         val gen = generation
-        val currentQuery = query
-        val nextPage = page + 1
-        if (refresh) loading = true else loadingMore = true
+        loadingMore = true
         scope.launch {
             try {
-                val auth = credentials()
-                val result = withContext(Dispatchers.IO) {
-                    DanbooruApi.fetchPosts(
-                        currentQuery.tagsQuery,
-                        nextPage,
-                        login = auth?.first,
-                        apiKey = auth?.second,
-                    )
-                }
+                val merged = repository.loadMoreFeed(key, current)
                 if (gen != generation) return@launch
-                page = nextPage
-                if (result.isEmpty()) endReached = true
-                val blocked = blacklist()
-                val visible = if (blocked.isEmpty()) result else result.filter { post ->
-                    (post.artistTags + post.copyrightTags + post.characterTags +
-                        post.generalTags + post.metaTags).none { it in blocked }
-                }
-                posts = if (refresh) {
-                    visible
-                } else {
-                    val knownIds = posts.map { it.id }.toHashSet()
-                    posts + visible.filter { it.id !in knownIds }
-                }
+                cached = merged
+                rawPosts = merged.posts
+                endReached = merged.endReached
+                applyFilter()
                 error = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (gen != generation) return@launch
-                error = e.message ?: e.javaClass.simpleName
+                if (gen == generation) error = e.message ?: e.javaClass.simpleName
             } finally {
-                if (gen == generation) {
-                    loading = false
-                    loadingMore = false
-                }
+                if (gen == generation) loadingMore = false
             }
         }
+    }
+
+    fun retry() {
+        if (posts.isEmpty()) refresh() else loadMore()
     }
 }
 

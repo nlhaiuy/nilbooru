@@ -84,6 +84,7 @@ dependencies {
     implementation(libs.media3.ui.compose)
     implementation(libs.telephoto.coil3)
     implementation(libs.room3.runtime)
+    implementation(libs.store5)
     implementation(libs.sqlite.framework)
     implementation(libs.sqlite.async)
     ksp(libs.room3.compiler)

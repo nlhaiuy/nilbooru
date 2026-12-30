@@ -17,6 +17,7 @@ shizuku = "13.1.5"
 glasmio = "0.1.7"
 junit = "4.13.2"
 org-json = "20240303"
+store5 = "5.1.0-beta01"
 
 [libraries]
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
@@ -46,6 +47,7 @@ shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
 shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
 junit = { module = "junit:junit", version.ref = "junit" }
 org-json = { module = "org.json:json", version.ref = "org-json" }
+store5 = { module = "org.mobilenativefoundation.store:store5", version.ref = "store5" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -236,15 +236,18 @@ private fun AppRoot(activity: MainActivity) {
     var savedSearchSeen by remember { mutableStateOf(prefs.savedSearchSeen) }
     var loginName by remember { mutableStateOf(prefs.loginName) }
     var apiKey by remember { mutableStateOf(prefs.apiKey) }
+    val repository = remember {
+        DataRepository(activity, scope) {
+            val name = loginName
+            val key = apiKey
+            if (name != null && key != null) name to key else null
+        }
+    }
     val feed = remember {
         FeedController(
             scope,
+            repository,
             blacklist = { blacklistTags },
-            credentials = {
-                val name = loginName
-                val key = apiKey
-                if (name != null && key != null) name to key else null
-            },
         )
     }
     val gridState = rememberLazyStaggeredGridState()
@@ -287,7 +290,8 @@ private fun AppRoot(activity: MainActivity) {
     val tagData = remember { TagDataController(activity, scope) }
 
     LaunchedEffect(Unit) {
-        feed.load(galleryQuery(sort, filter))
+        // 冷启动：先显示 Room 缓存，后台刷新写库
+        feed.load(galleryQuery(sort, filter), refresh = true)
         if (prefs.autoUpdate) updater.autoCheck()
         tagData.checkAndUpdate()
     }
@@ -677,7 +681,7 @@ private fun AppRoot(activity: MainActivity) {
                 onBlacklistChange = { updated ->
                     blacklistTags = updated
                     prefs.blacklistTags = updated
-                    feed.refresh()
+                    feed.refilter()
                     val name = loginName
                     val key = apiKey
                     if (name != null && key != null) {
