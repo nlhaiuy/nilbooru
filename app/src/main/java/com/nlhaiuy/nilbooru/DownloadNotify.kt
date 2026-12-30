@@ -2,6 +2,7 @@ package com.nlhaiuy.nilbooru
 
 import android.Manifest
 import android.app.Activity
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -11,13 +12,13 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 /**
- * 下载系统通知（更新 APK 与原图下载共用）：进度条 + 已下载/总大小，
- * 完成/失败更新同一条。Android 13+ 无 POST_NOTIFICATIONS 权限时静默跳过，
- * 应用内横幅/提示照常；权限在开始下载时请求，不在启动时打扰。
+ * 下载通知的构造（更新 APK 与原图下载共用）：进度条 + 已下载/总大小，
+ * 完成/失败更新同一条。通知由 [DownloadService] 前台服务持有/发出。
+ * Android 13+ 无 POST_NOTIFICATIONS 权限时系统不显示通知，但前台服务照常运行，
+ * 应用内横幅照常；权限在开始下载时请求，不在启动时打扰。
  */
 object DownloadNotify {
     const val UPDATE_ID = 4101
@@ -36,18 +37,13 @@ object DownloadNotify {
         )
     }
 
-    private fun manager(context: Context): NotificationManagerCompat? {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) return null
+    private fun ensureChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "下载", NotificationManager.IMPORTANCE_LOW),
             )
         }
-        return NotificationManagerCompat.from(context)
     }
 
     private fun builder(context: Context, title: String): NotificationCompat.Builder {
@@ -64,14 +60,14 @@ object DownloadNotify {
             .setOnlyAlertOnce(true)
     }
 
-    fun progress(context: Context, id: Int, title: String, done: Long, total: Long) {
-        val nm = manager(context) ?: return
+    fun buildProgress(context: Context, title: String, done: Long, total: Long): Notification {
+        ensureChannel(context)
         val text = if (total > 0) {
             "${formatBytes(done)} / ${formatBytes(total)}"
         } else {
             formatBytes(done)
         }
-        val notification = builder(context, title)
+        return builder(context, title)
             .setContentText(text)
             .setOngoing(true)
             .setProgress(
@@ -80,27 +76,23 @@ object DownloadNotify {
                 total <= 0,
             )
             .build()
-        runCatching { nm.notify(id, notification) }
     }
 
-    fun done(context: Context, id: Int, title: String, text: String) {
-        finish(context, id, title, text, android.R.drawable.stat_sys_download_done)
-    }
+    fun buildDone(context: Context, title: String, text: String): Notification =
+        buildFinish(context, title, text, android.R.drawable.stat_sys_download_done)
 
-    fun failed(context: Context, id: Int, title: String, text: String) {
-        finish(context, id, title, text, android.R.drawable.stat_notify_error)
-    }
+    fun buildFailed(context: Context, title: String, text: String): Notification =
+        buildFinish(context, title, text, android.R.drawable.stat_notify_error)
 
-    private fun finish(context: Context, id: Int, title: String, text: String, icon: Int) {
-        val nm = manager(context) ?: return
-        val notification = builder(context, title)
+    private fun buildFinish(context: Context, title: String, text: String, icon: Int): Notification {
+        ensureChannel(context)
+        return builder(context, title)
             .setSmallIcon(icon)
             .setContentText(text)
             .setOngoing(false)
             .setAutoCancel(true)
             .setProgress(0, 0, false)
             .build()
-        runCatching { nm.notify(id, notification) }
     }
 
     private const val CHANNEL_ID = "downloads"

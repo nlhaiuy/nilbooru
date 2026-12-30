@@ -4,12 +4,9 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
-import android.provider.MediaStore
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.core.view.WindowCompat
@@ -125,11 +122,10 @@ import io.github.neoruaa.glasmio.scaffold.GlasmioProgressIndicator
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
-import java.net.HttpURLConnection
-import java.net.URL
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
@@ -607,17 +603,12 @@ fun ViewerScreen(
                             if (post != null) {
                                 (context as? android.app.Activity)
                                     ?.let { DownloadNotify.requestPermission(it) }
+                                // 下载在前台服务里跑，离开应用不中断；这里只等结果提示
+                                DownloadService.startOriginal(context, post)
                                 scope.launch {
-                                    try {
-                                        val message = withContext(Dispatchers.IO) {
-                                            downloadOriginal(context, post)
-                                        }
-                                        showMessage(message)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        showMessage("下载失败：${e.message ?: e.javaClass.simpleName}")
-                                    }
+                                    val key = DownloadService.originalKey(post.id)
+                                    val finished = DownloadTasks.states.first { states -> states[key]?.finished == true }.getValue(key)
+                                    showMessage(finished.message ?: "下载完成")
                                 }
                             }
                         },
@@ -1355,122 +1346,6 @@ fun openUrl(context: Context, url: String) {
 fun copyToClipboard(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText("danbooru post", text))
-}
-
-private fun mimeType(ext: String): String = when (ext) {
-    "jpg", "jpeg" -> "image/jpeg"
-    "png" -> "image/png"
-    "gif" -> "image/gif"
-    "webp" -> "image/webp"
-    "avif" -> "image/avif"
-    "mp4" -> "video/mp4"
-    "webm" -> "video/webm"
-    "zip" -> "application/zip"
-    else -> "application/octet-stream"
-}
-
-/**
- * 下载原文件到相册（图片 Pictures/nilbooru、视频 Movies/nilbooru、
- * ugoira zip 到 Download/nilbooru）。Android 10+ 走 MediaStore 无需权限；
- * 失败抛异常由调用方显示，不吞。
- */
-fun downloadOriginal(context: Context, post: Post): String {
-    val url = post.originalUrl ?: throw DanbooruException("原图不可用，无法下载")
-    val fileName = "danbooru_${post.id}.${post.fileExt.ifBlank { "jpg" }}"
-    val resolver = context.contentResolver
-    val isQ = Build.VERSION.SDK_INT >= 29
-    val collection: Uri
-    val relativePath: String
-    when {
-        post.isVideo -> {
-            collection = if (isQ) {
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else {
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            }
-            relativePath = "Movies/nilbooru"
-        }
-        post.isUgoira -> {
-            collection = if (isQ) {
-                MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else {
-                MediaStore.Files.getContentUri("external")
-            }
-            relativePath = "Download/nilbooru"
-        }
-        else -> {
-            collection = if (isQ) {
-                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            } else {
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            }
-            relativePath = "Pictures/nilbooru"
-        }
-    }
-    val values = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-        put(MediaStore.MediaColumns.MIME_TYPE, mimeType(post.fileExt))
-        if (isQ) {
-            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-    }
-    val uri = resolver.insert(collection, values)
-        ?: throw DanbooruException("无法在相册创建文件")
-    try {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        try {
-            conn.setRequestProperty("User-Agent", USER_AGENT)
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 60_000
-            if (conn.responseCode !in 200..299) {
-                throw DanbooruException("下载失败（HTTP ${conn.responseCode}）")
-            }
-            val out = resolver.openOutputStream(uri)
-                ?: throw DanbooruException("无法打开相册文件写入")
-            val total = conn.contentLengthLong.takeIf { it > 0 } ?: post.fileSize
-            val notifyId = DownloadNotify.originalId(post.id)
-            DownloadNotify.progress(context, notifyId, "下载原图 #${post.id}", 0, total)
-            conn.inputStream.use { input ->
-                out.use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var doneBytes = 0L
-                    var lastNotify = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        doneBytes += read
-                        if (doneBytes - lastNotify >= 512 * 1024) {
-                            lastNotify = doneBytes
-                            DownloadNotify.progress(
-                                context, notifyId, "下载原图 #${post.id}", doneBytes, total,
-                            )
-                        }
-                    }
-                }
-            }
-        } finally {
-            conn.disconnect()
-        }
-        if (isQ) {
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        }
-    } catch (e: Exception) {
-        runCatching { resolver.delete(uri, null, null) }
-        DownloadNotify.failed(
-            context, DownloadNotify.originalId(post.id),
-            "下载原图 #${post.id}", "下载失败：${e.message ?: e.javaClass.simpleName}",
-        )
-        throw e
-    }
-    DownloadNotify.done(
-        context, DownloadNotify.originalId(post.id),
-        "下载原图 #${post.id}", "已保存到 $relativePath/$fileName",
-    )
-    return "已保存到 $relativePath/$fileName"
 }
 
 /**

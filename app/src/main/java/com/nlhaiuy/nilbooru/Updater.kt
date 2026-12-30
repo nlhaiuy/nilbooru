@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -151,19 +152,7 @@ class UpdateController(
             status = "发现新版 ${release.tag}，正在下载…"
             if (!manual) downloadProgress = if (release.apkSize > 0) 0f else -1f
             DownloadNotify.requestPermission(activity)
-            val apk = try {
-                withContext(Dispatchers.IO) { download(release, showProgress = !manual) }
-            } catch (e: Exception) {
-                DownloadNotify.failed(
-                    activity, DownloadNotify.UPDATE_ID,
-                    "下载更新 ${release.tag}", "下载失败：${e.message ?: e.javaClass.simpleName}",
-                )
-                throw e
-            }
-            DownloadNotify.done(
-                activity, DownloadNotify.UPDATE_ID,
-                "下载更新 ${release.tag}", "已下载 ${formatBytes(apk.length())}，即将安装",
-            )
+            val apk = downloadViaService(release, showProgress = !manual)
             downloaded = apk
             if (!manual) downloadProgress = 1f
             // 自动更新只在不在查看器时执行，避免打断看图；在查看器就等退出查看器
@@ -263,65 +252,37 @@ class UpdateController(
         )
     }
 
-    private suspend fun download(release: ReleaseInfo, showProgress: Boolean): File {
-        val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
-        val out = File(dir, "nilbooru-${release.tag}.apk")
-        if (out.exists() && release.apkSize > 0 && out.length() == release.apkSize) return out
-        val tmp = File(dir, "download.tmp")
-        val conn = URL(release.apkUrl).openConnection() as HttpURLConnection
-        conn.setRequestProperty("User-Agent", "nilbooru-updater")
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 30_000
-        conn.inputStream.use { input ->
-            tmp.outputStream().use { output ->
-                val buffer = ByteArray(64 * 1024)
-                var done = 0L
-                var lastPct = -1
-                var lastNotify = 0L
-                DownloadNotify.progress(
-                    activity, DownloadNotify.UPDATE_ID,
-                    "下载更新 ${release.tag}", 0, release.apkSize,
-                )
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    output.write(buffer, 0, read)
-                    done += read
-                    if (done - lastNotify >= 512 * 1024) {
-                        lastNotify = done
-                        DownloadNotify.progress(
-                            activity, DownloadNotify.UPDATE_ID,
-                            "下载更新 ${release.tag}", done, release.apkSize,
-                        )
-                    }
-                    if (release.apkSize > 0) {
-                        val pct = (done * 100 / release.apkSize).toInt()
-                        if (pct != lastPct) {
-                            lastPct = pct
-                            withContext(Dispatchers.Main) {
-                                status = "正在下载 ${release.tag}… $pct%" +
-                                    "（${formatBytes(done)} / ${formatBytes(release.apkSize)}）"
-                                if (showProgress) downloadProgress = pct / 100f
-                            }
-                        }
-                    } else if (showProgress) {
-                        val tenthMb = done / (1024 * 1024 / 10)
-                        if (tenthMb != lastPct.toLong()) {
-                            lastPct = tenthMb.toInt()
-                            withContext(Dispatchers.Main) {
-                                status = "正在下载 ${release.tag}… ${formatBytes(done)}"
-                            }
-                        }
-                    }
+    /**
+     * 下载交给前台服务（离开应用/划掉任务不中断），这里只观察状态更新横幅，
+     * 等完成拿文件。同一版本重复触发由服务去重；已下载完整则服务直接返回。
+     */
+    private suspend fun downloadViaService(release: ReleaseInfo, showProgress: Boolean): File {
+        val key = DownloadService.updateKey(release.tag)
+        DownloadService.startUpdate(activity, release.tag, release.apkUrl, release.apkSize)
+        val progressJob = scope.launch {
+            DownloadTasks.states.collect { states ->
+                val state = states[key] ?: return@collect
+                if (state.finished) return@collect
+                if (release.apkSize > 0) {
+                    val pct = (state.doneBytes * 100 / release.apkSize).toInt().coerceIn(0, 100)
+                    status = "正在下载 ${release.tag}… $pct%" +
+                        "（${formatBytes(state.doneBytes)} / ${formatBytes(release.apkSize)}）"
+                    if (showProgress) downloadProgress = pct / 100f
+                } else if (showProgress) {
+                    status = "正在下载 ${release.tag}… ${formatBytes(state.doneBytes)}"
                 }
             }
         }
-        if (release.apkSize > 0 && tmp.length() != release.apkSize) {
-            throw IllegalStateException("下载不完整 ${tmp.length()}/${release.apkSize}")
+        try {
+            val finished = DownloadTasks.states.first { states -> states[key]?.finished == true }.getValue(key)
+            if (!finished.success) {
+                throw IllegalStateException(finished.message ?: "下载失败")
+            }
+            val path = finished.filePath ?: throw IllegalStateException("下载完成但文件路径缺失")
+            return File(path)
+        } finally {
+            progressJob.cancel()
         }
-        out.delete()
-        if (!tmp.renameTo(out)) throw IllegalStateException("下载文件落盘失败")
-        return out
     }
 
     private suspend fun install(apk: File) {
