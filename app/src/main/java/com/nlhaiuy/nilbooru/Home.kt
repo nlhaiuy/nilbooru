@@ -93,6 +93,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioSheetToolbarButton
 import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
 import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
@@ -119,7 +120,7 @@ class FeedController(
     private val blacklist: () -> Set<String> = { emptySet() },
     private val credentials: () -> Pair<String, String>? = { null },
 ) {
-    var query by mutableStateOf(latestQuery())
+    var query by mutableStateOf(galleryQuery())
         private set
     var posts by mutableStateOf<List<Post>>(emptyList())
         private set
@@ -211,8 +212,7 @@ class FeedController(
 
 
 enum class HomeTab(val label: String) {
-    LATEST("最新"),
-    HOT("热门"),
+    GALLERY("图库"),
     FAV("我的收藏"),
 }
 
@@ -222,7 +222,8 @@ fun HomeScreen(
     feed: FeedController,
     gridState: LazyStaggeredGridState,
     tab: HomeTab,
-    onTabChange: (HomeTab) -> Unit,
+    sort: GallerySort,
+    showSort: Boolean,
     sharedScope: SharedTransitionScope,
     animatedScope: AnimatedVisibilityScope,
     sharedTargetPostId: Long?,
@@ -286,7 +287,8 @@ fun HomeScreen(
     Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val gridTopPadding = statusTop + if (isSearch || tab == HomeTab.FAV) 68.dp else 120.dp
+        // 顶栏带排序分段时更高（图库/标签搜索），收藏页只有标题行
+        val gridTopPadding = statusTop + if (showSort) 120.dp else 68.dp
         // iOS 26 标签栏实测：胶囊高 62、距屏底 21（苹果不公布尺寸，真机实测值）；
         // 三键导航时避开导航键。网格底部留白 = 底距 + 胶囊高 + 12
         val bottomBarGap = maxOf(21.dp, navBottom + 4.dp)
@@ -460,6 +462,7 @@ fun HomeScreen(
                 tags = searchTags,
                 onTagsChange = onSearchTagsChange,
                 filter = filter,
+                sort = sort,
                 onExecute = { finalTags ->
                     onSearchPanelOpenChange(false)
                     onSearch(finalTags)
@@ -570,6 +573,7 @@ private fun SearchPanel(
     tags: List<String>,
     onTagsChange: (List<String>) -> Unit,
     filter: FeedFilter,
+    sort: GallerySort,
     onExecute: (List<String>) -> Unit,
 ) {
     var suggestions by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
@@ -582,8 +586,8 @@ private fun SearchPanel(
     var relatedTags by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
     var relatedUnknown by remember { mutableStateOf(false) }
 
-    LaunchedEffect(tags, filter) {
-        val query = buildSearchTags(tags, filter)
+    LaunchedEffect(tags, filter, sort) {
+        val query = buildSearchTags(tags, filter, sort)
         if (query.isBlank()) {
             postCount = null; countUnknown = false; countLoading = false
             return@LaunchedEffect
@@ -1368,7 +1372,7 @@ private fun FavoriteGroupManageSection(
 
 /**
  * 首页顶栏（覆盖层，采样层外）：标题按 iOS 26 纯文字（无胶囊），
- * 最新/热门分段与搜索返回钮在覆盖层采样网格，真玻璃折射。
+ * 排序分段与搜索返回钮在覆盖层采样网格，真玻璃折射。
  * 采样层内同款控件会因 emptyBackdrop 退成假灰，故顶栏整体放覆盖层。
  */
 @Composable
@@ -1376,7 +1380,9 @@ fun HomeTopChrome(
     isSearch: Boolean,
     searchTitle: String,
     tab: HomeTab,
-    onTabChange: (HomeTab) -> Unit,
+    sort: GallerySort,
+    onSortChange: (GallerySort) -> Unit,
+    showSort: Boolean,
     onExitSearch: () -> Unit,
     showFilter: Boolean,
     filterActiveCount: Int,
@@ -1407,6 +1413,10 @@ fun HomeTopChrome(
                     FilterButton(filterActiveCount, onOpenFilter)
                 }
             }
+            if (showSort) {
+                Spacer(Modifier.size(6.dp))
+                SortSegmented(sort, onSortChange)
+            }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -1422,16 +1432,22 @@ fun HomeTopChrome(
             }
             if (tab != HomeTab.FAV) {
                 Spacer(Modifier.size(6.dp))
-                GlasmioSegmentedControl(
-                    items = listOf(HomeTab.LATEST to "最新", HomeTab.HOT to "热门"),
-                    selected = tab,
-                    onSelected = onTabChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    height = 38.dp,
-                )
+                SortSegmented(sort, onSortChange)
             }
         }
     }
+}
+
+/** 顶栏排序分段：最新/热门/高分/收藏，图库与标签搜索共用，收藏页不显示。 */
+@Composable
+private fun SortSegmented(sort: GallerySort, onSortChange: (GallerySort) -> Unit) {
+    GlasmioSegmentedControl(
+        items = GallerySort.entries.map { it to it.label },
+        selected = sort,
+        onSelected = onSortChange,
+        modifier = Modifier.fillMaxWidth(),
+        height = 38.dp,
+    )
 }
 
 /** 顶栏筛选按钮：玻璃圆钮，非默认筛选时图标变强调色并带项数角标。 */
@@ -1468,7 +1484,7 @@ private fun FilterButton(activeCount: Int, onClick: () -> Unit) {
 }
 
 /**
- * 筛选面板：分级/排序/类型/分数下限/收藏数下限/
+ * 筛选面板：分级/类型/分数下限/收藏数下限/
  * 时间范围/分辨率下限，全部用分段。状态与搜索页共用一份，
  * 改动即时生效（调用方刷新 feed），「重置」回全部默认。
  */
@@ -1482,6 +1498,8 @@ fun FilterSheet(
     GlasmioBottomSheet(
         visible = visible,
         onDismissRequest = onDismiss,
+        // 三处 sheet 统一 demo 玻璃模糊材质（同一 modalBackdrop 源）
+        backdrop = LocalBlurBackdrop.current,
         skipPartiallyExpanded = true,
         fitContent = true,
         title = "筛选",
@@ -1511,12 +1529,6 @@ fun FilterSheet(
                 onSelected = { onFilterChange(filter.copy(rating = it)) },
             )
 
-            FilterSegmentSection(
-                title = "排序",
-                items = SortFilter.entries.map { it to it.label },
-                selected = filter.sort,
-                onSelected = { onFilterChange(filter.copy(sort = it)) },
-            )
             FilterSegmentSection(
                 title = "类型",
                 items = TypeFilter.entries.map { it to it.label },

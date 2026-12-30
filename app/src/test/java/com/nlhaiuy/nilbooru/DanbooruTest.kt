@@ -179,49 +179,56 @@ class DanbooruTest {
             "rating:e",
             buildSearchTags(emptyList(), FeedFilter(rating = RatingFilter.E)),
         )
-        assertEquals("order:rank", hotQuery().tagsQuery)
-        assertEquals("", latestQuery().tagsQuery)
+        assertEquals("order:rank", galleryQuery(GallerySort.HOT).tagsQuery)
+        assertEquals("", galleryQuery().tagsQuery)
+        assertEquals("order:score", galleryQuery(GallerySort.SCORE).tagsQuery)
+        assertEquals("order:favcount", galleryQuery(GallerySort.FAVCOUNT).tagsQuery)
         assertEquals("fav:some_user", favQuery("some_user").tagsQuery)
         assertTrue(searchQuery(listOf("a"), FeedFilter(rating = RatingFilter.G)).isSearch)
-        assertFalse(hotQuery().isSearch)
+        assertFalse(galleryQuery(GallerySort.HOT).isSearch)
+        // 搜索同样受顶栏排序影响，手写 order: 以顶栏为准剔除
+        assertEquals(
+            "1girl order:score",
+            searchQuery(listOf("1girl", "order:rank"), FeedFilter(), GallerySort.SCORE).tagsQuery,
+        )
+        assertEquals(
+            "1girl",
+            searchQuery(listOf("1girl", "order:rank"), FeedFilter(), GallerySort.LATEST).tagsQuery,
+        )
     }
 
     @Test
     fun feedFilterMetatags() {
         val filter = FeedFilter(
             rating = RatingFilter.G,
-            sort = SortFilter.SCORE,
             type = TypeFilter.VIDEO,
             minScore = 50,
             minFav = 100,
             date = DateFilter.WEEK,
             resolution = ResolutionFilter.P1080,
         )
-        assertEquals(7, filter.activeCount)
+        assertEquals(6, filter.activeCount)
         assertEquals(
             listOf(
-                "rating:g", "order:score", "filetype:mp4,webm",
+                "rating:g", "filetype:mp4,webm",
                 "score:>=50", "favcount:>=100",
                 "date:2026-12-24..2026-12-30",
                 "mpixels:>=2.1",
             ),
             filter.metatags(java.time.LocalDate.of(2026, 12, 30)),
         )
-        // 热门 order:rank 与筛选排序冲突时以筛选为准，只拼一个 order:
+        // 顶栏排序与筛选拼一起，只拼一个 order:
         assertEquals(
-            "order:favcount",
-            hotQuery(FeedFilter(sort = SortFilter.FAVCOUNT)).tagsQuery,
+            "rating:g order:rank",
+            galleryQuery(GallerySort.HOT, FeedFilter(rating = RatingFilter.G)).tagsQuery,
         )
-        assertEquals(
-            "order:rank rating:g",
-            hotQuery(FeedFilter(rating = RatingFilter.G)).tagsQuery,
-        )
-        // 手写 metatag 与筛选冲突时剔除手写的
+        // 手写 metatag 与筛选/顶栏排序冲突时剔除手写的
         assertEquals(
             "1girl rating:g order:score",
             buildSearchTags(
                 listOf("1girl", "rating:e", "order:rank"),
-                FeedFilter(rating = RatingFilter.G, sort = SortFilter.SCORE),
+                FeedFilter(rating = RatingFilter.G),
+                GallerySort.SCORE,
             ),
         )
         // 分辨率按总像素，手写 mpixels:/width:/height: 与筛选冲突时剔除
@@ -239,6 +246,14 @@ class DanbooruTest {
         )
         // 持久化往返与坏数据回默认
         assertEquals(filter, FeedFilter.decode(filter.encode()))
+        // 旧版 7 段串（含 sort）：筛选照常读，排序段迁移到顶栏
+        assertEquals(
+            FeedFilter(rating = RatingFilter.G, type = TypeFilter.VIDEO),
+            FeedFilter.decode("G,SCORE,VIDEO,0,0,ALL,ALL"),
+        )
+        assertEquals(GallerySort.SCORE, FeedFilter.legacySort("G,SCORE,VIDEO,0,0,ALL,ALL"))
+        assertEquals(GallerySort.FAVCOUNT, FeedFilter.legacySort("ALL,FAVCOUNT,ALL,0,0,ALL,ALL"))
+        assertEquals(null, FeedFilter.legacySort(filter.encode()))
         assertEquals(FeedFilter(), FeedFilter.decode("garbage"))
         assertEquals(FeedFilter(), FeedFilter.decode(null))
         // 搜索标题不带筛选 metatag

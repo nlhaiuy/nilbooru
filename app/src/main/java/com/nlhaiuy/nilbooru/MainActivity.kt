@@ -115,13 +115,16 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun queryForTab(tab: HomeTab, loginName: String?, filter: FeedFilter): FeedQuery =
-    when (tab) {
-        HomeTab.LATEST -> latestQuery(filter)
-        HomeTab.HOT -> hotQuery(filter)
-        // 筛选不对收藏页生效
-        HomeTab.FAV -> favQuery(loginName ?: "")
-    }
+private fun queryForTab(
+    tab: HomeTab,
+    loginName: String?,
+    filter: FeedFilter,
+    sort: GallerySort,
+): FeedQuery = when (tab) {
+    HomeTab.GALLERY -> galleryQuery(sort, filter)
+    // 筛选与排序都不对收藏页生效
+    HomeTab.FAV -> favQuery(loginName ?: "")
+}
 
 /**
  * 根组织：网格与查看器同一转场面（compare-8 接法）。
@@ -154,7 +157,7 @@ private fun AppRoot(activity: MainActivity) {
     val gridState = rememberLazyStaggeredGridState()
     var toastMessage by remember { mutableStateOf<String?>(null) }
 
-    var tab by remember { mutableStateOf(HomeTab.LATEST) }
+    var tab by remember { mutableStateOf(HomeTab.GALLERY) }
     var autoUpdate by remember { mutableStateOf(prefs.autoUpdate) }
     var settingsOpen by remember { mutableStateOf(false) }
     var searchPanelOpen by remember { mutableStateOf(false) }
@@ -163,6 +166,14 @@ private fun AppRoot(activity: MainActivity) {
     var searchTags by remember { mutableStateOf<List<String>>(emptyList()) }
     // 图库/搜索共用一份筛选，持久化；收藏页不生效
     var filter by remember { mutableStateOf(FeedFilter.decode(prefs.feedFilter)) }
+    // 顶栏排序：图库与标签搜索共用，持久化；旧版筛选里的排序迁移过来
+    var sort by remember {
+        mutableStateOf(
+            prefs.gallerySort?.let { GallerySort.fromName(it) }
+                ?: FeedFilter.legacySort(prefs.feedFilter)
+                ?: GallerySort.LATEST,
+        )
+    }
     var filterSheetOpen by remember { mutableStateOf(false) }
     // 当前 feed 若是标签搜索，记住标签串，改筛选时按新筛选重查；
     // 分组/保存的搜索/收藏流为 null，改筛选不刷新它们
@@ -183,7 +194,7 @@ private fun AppRoot(activity: MainActivity) {
     val tagData = remember { TagDataController(activity, scope) }
 
     LaunchedEffect(Unit) {
-        feed.load(latestQuery(filter))
+        feed.load(galleryQuery(sort, filter))
         if (prefs.autoUpdate) updater.autoCheck()
         tagData.checkAndUpdate()
     }
@@ -290,7 +301,7 @@ private fun AppRoot(activity: MainActivity) {
         viewerOpen = false
         settingsOpen = false
         gallerySearchTags = tags
-        feed.load(searchQuery(tags, filter))
+        feed.load(searchQuery(tags, filter, sort))
         pendingGridScroll = 0
     }
 
@@ -302,14 +313,32 @@ private fun AppRoot(activity: MainActivity) {
         val searchTagsNow = gallerySearchTags
         when {
             searchTagsNow != null -> {
-                feed.load(searchQuery(searchTagsNow, updated))
+                feed.load(searchQuery(searchTagsNow, updated, sort))
                 pendingGridScroll = 0
             }
             tab != HomeTab.FAV && !feed.query.isSearch -> {
-                feed.load(queryForTab(tab, loginName, updated))
+                feed.load(queryForTab(tab, loginName, updated, sort))
                 pendingGridScroll = 0
             }
             // 收藏页（分组/保存的搜索/我的收藏）不生效，不刷新
+        }
+    }
+
+    /** 切顶栏排序：存 Prefs，刷新当前图库/标签搜索 feed 回顶；收藏页不显示分段。 */
+    fun applySort(updated: GallerySort) {
+        if (updated == sort) return
+        sort = updated
+        prefs.gallerySort = updated.name
+        val searchTagsNow = gallerySearchTags
+        when {
+            searchTagsNow != null -> {
+                feed.load(searchQuery(searchTagsNow, filter, updated))
+                pendingGridScroll = 0
+            }
+            tab != HomeTab.FAV && !feed.query.isSearch -> {
+                feed.load(queryForTab(tab, loginName, filter, updated))
+                pendingGridScroll = 0
+            }
         }
     }
 
@@ -320,7 +349,7 @@ private fun AppRoot(activity: MainActivity) {
         } else {
             searchTags
         }
-        if (finalTags.isEmpty() && filter.isDefault) return
+        if (finalTags.isEmpty() && filter.isDefault && sort == GallerySort.LATEST) return
         searchInput = ""
         searchField = TextFieldValue()
         searchPanelOpen = false
@@ -335,7 +364,7 @@ private fun AppRoot(activity: MainActivity) {
             if (tab != HomeTab.FAV) {
                 tab = HomeTab.FAV
                 gallerySearchTags = null
-                feed.load(queryForTab(HomeTab.FAV, loginName, filter))
+                feed.load(queryForTab(HomeTab.FAV, loginName, filter, sort))
                 pendingGridScroll = 0
             }
             true
@@ -348,7 +377,7 @@ private fun AppRoot(activity: MainActivity) {
 
     fun exitSearch() {
         gallerySearchTags = null
-        feed.load(queryForTab(tab, loginName, filter))
+        feed.load(queryForTab(tab, loginName, filter, sort))
         pendingGridScroll = 0
     }
 
@@ -416,15 +445,9 @@ private fun AppRoot(activity: MainActivity) {
                         feed = feed,
                         gridState = gridState,
                         tab = tab,
-                        onTabChange = { newTab ->
-                            // 整条胶囊手势与条目点按都会触发选择，同值不重复加载
-                            if (newTab != tab) {
-                                tab = newTab
-                                gallerySearchTags = null
-                                feed.load(queryForTab(newTab, loginName, filter))
-                                pendingGridScroll = 0
-                            }
-                        },
+                        sort = sort,
+                        // 排序分段只在图库/标签搜索显示，收藏页（含分组/保存的搜索）不显示
+                        showSort = tab != HomeTab.FAV || gallerySearchTags != null,
                         sharedScope = sharedScope,
                         animatedScope = animatedScope,
                         sharedTargetPostId = sharedTargetPostId,
@@ -482,7 +505,7 @@ private fun AppRoot(activity: MainActivity) {
                             searchPanelOpen = false
                             gallerySearchTags = null
                             // 保存的搜索在收藏页内，筛选不生效
-                            feed.load(searchQuery(splitSearchQuery(saved), FeedFilter()))
+                            feed.load(searchQuery(splitSearchQuery(saved), FeedFilter(), GallerySort.LATEST))
                             pendingGridScroll = 0
                         },
                         showMessage = showMessage,
@@ -535,9 +558,9 @@ private fun AppRoot(activity: MainActivity) {
                     apiKey = null
                     prefs.clearLogin()
                     if (tab == HomeTab.FAV) {
-                        tab = HomeTab.LATEST
+                        tab = HomeTab.GALLERY
                         gallerySearchTags = null
-                        feed.load(latestQuery(filter))
+                        feed.load(galleryQuery(sort, filter))
                         pendingGridScroll = 0
                     }
                     showMessage("已退出登录")
@@ -599,14 +622,9 @@ private fun AppRoot(activity: MainActivity) {
                 isSearch = feed.query.isSearch,
                 searchTitle = feed.query.title,
                 tab = tab,
-                onTabChange = { newTab ->
-                    if (newTab != tab) {
-                        tab = newTab
-                        gallerySearchTags = null
-                        feed.load(queryForTab(newTab, loginName, filter))
-                        pendingGridScroll = 0
-                    }
-                },
+                sort = sort,
+                onSortChange = { applySort(it) },
+                showSort = tab != HomeTab.FAV || gallerySearchTags != null,
                 onExitSearch = { exitSearch() },
                 // 筛选只对图库/标签搜索生效，收藏页（含分组/保存的搜索）不显示按钮
                 showFilter = tab != HomeTab.FAV || gallerySearchTags != null,
@@ -640,9 +658,9 @@ private fun AppRoot(activity: MainActivity) {
                             settingsOpen = false
                             searchPanelOpen = false
                             if (tab == HomeTab.FAV) {
-                                tab = HomeTab.LATEST
+                                tab = HomeTab.GALLERY
                                 gallerySearchTags = null
-                                feed.load(queryForTab(HomeTab.LATEST, loginName, filter))
+                                feed.load(queryForTab(HomeTab.GALLERY, loginName, filter, sort))
                                 pendingGridScroll = 0
                             }
                         }

@@ -44,6 +44,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -79,6 +81,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,6 +116,7 @@ import androidx.compose.material3.Text
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
+import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
 import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
 import io.github.neoruaa.glasmio.ui.GlasmioSheetToolbarButton
 import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
@@ -200,6 +204,8 @@ fun ViewerScreen(
     var detailOpen by remember { mutableStateOf(false) }
     var pagerScrollEnabled by remember { mutableStateOf(true) }
     var favStates by remember { mutableStateOf<Map<Long, Boolean>>(emptyMap()) }
+    // 详情译名预查缓存：翻页停稳就查好，打开详情已有中文，动画中途不整表重排
+    var tagInfoCache by remember { mutableStateOf<Map<Long, Map<String, TagInfo>>>(emptyMap()) }
     var favBusy by remember { mutableStateOf(false) }
     // 「查看原图」只对当前 settled 页生效；翻页后回到 sample 档
     var originalPostId by remember { mutableStateOf<Long?>(null) }
@@ -218,6 +224,16 @@ fun ViewerScreen(
     // 翻页后先恢复 pager 横滑，再由新当前页的缩放状态决定是否禁用
     LaunchedEffect(pagerState.currentPage) {
         pagerScrollEnabled = true
+    }
+    LaunchedEffect(settledPost?.id, tagData.readyVersion) {
+        val post = settledPost ?: return@LaunchedEffect
+        val infos = withContext(Dispatchers.IO) {
+            tagData.lookup(
+                post.artistTags + post.copyrightTags + post.characterTags +
+                    post.generalTags + post.metaTags,
+            )
+        }
+        tagInfoCache = tagInfoCache + (post.id to infos)
     }
     // 当前帖收藏状态（登录后查一次，缓存到本地 map）
     LaunchedEffect(settledPost?.id, loginName) {
@@ -627,6 +643,8 @@ fun ViewerScreen(
     GlasmioBottomSheet(
         visible = detailOpen && settledPost != null,
         onDismissRequest = { detailOpen = false },
+        // 三处 sheet 统一 demo 玻璃模糊材质（同一 modalBackdrop 源）
+        backdrop = LocalBlurBackdrop.current,
         skipPartiallyExpanded = true,
         title = "详情",
         topBar = {
@@ -641,6 +659,8 @@ fun ViewerScreen(
             DetailContent(
                 post = post,
                 tagData = tagData,
+                // lambda 延迟读缓存：只有标签区读这个状态，重组范围不扩散到整表
+                tagInfos = { tagInfoCache[post.id] ?: emptyMap() },
                 loginName = loginName,
                 apiKey = apiKey,
                 showMessage = showMessage,
@@ -1103,11 +1123,11 @@ private fun formatVideoTime(ms: Long): String {
     return "%d:%02d".format(minutes, seconds)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DetailContent(
     post: Post,
     tagData: TagDataController,
+    tagInfos: () -> Map<String, TagInfo>,
     loginName: String?,
     apiKey: String?,
     showMessage: (String) -> Unit,
@@ -1115,17 +1135,10 @@ private fun DetailContent(
     onCopyLink: () -> Unit,
 ) {
     val context = LocalContext.current
-    var tagInfos by remember(post.id) { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
+    // 标签 sheet 嵌在详情里，显式用同一 modalBackdrop，三处 sheet 材质统一
+    val sheetBackdrop = LocalBlurBackdrop.current
     var selectedTag by remember(post.id) { mutableStateOf<String?>(null) }
     var selectedInfo by remember(post.id) { mutableStateOf<TagInfo?>(null) }
-    LaunchedEffect(post.id, tagData.readyVersion) {
-        tagInfos = withContext(Dispatchers.IO) {
-            tagData.lookup(
-                post.artistTags + post.copyrightTags + post.characterTags +
-                    post.generalTags + post.metaTags,
-            )
-        }
-    }
     LaunchedEffect(selectedTag, tagData.readyVersion) {
         val tag = selectedTag
         selectedInfo = if (tag == null) {
@@ -1137,69 +1150,73 @@ private fun DetailContent(
     Box {
     // topBar 浮在内容上（demo 标准接法）：内容消费 sheet 内边距给顶栏让位
     val sheetPadding = LocalGlasmioSheetContentPadding.current
-    Column(
-        Modifier.fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(
-                top = sheetPadding.calculateTopPadding() + 8.dp,
-                bottom = sheetPadding.calculateBottomPadding() + 20.dp,
-            ),
+    // LazyColumn 只组合可见区块（Jetpack 规范），打开瞬间不全量测上百个 chip
+    LazyColumn(
+        Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(
+            start = 20.dp,
+            end = 20.dp,
+            top = sheetPadding.calculateTopPadding() + 8.dp,
+            bottom = sheetPadding.calculateBottomPadding() + 20.dp,
+        ),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("#${post.id}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            if (post.isDeleted || post.isBanned) {
-                Spacer(Modifier.size(10.dp))
+        item(key = "summary") {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("#${post.id}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    if (post.isDeleted || post.isBanned) {
+                        Spacer(Modifier.size(10.dp))
+                        Text(
+                            if (post.isBanned) "已封禁" else "已删除",
+                            color = GlasmioTheme.colors.destructive,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Spacer(Modifier.size(6.dp))
+                val ratingName = when (post.rating) {
+                    "g" -> "一般"
+                    "s" -> "敏感"
+                    "q" -> "可疑"
+                    "e" -> "露骨"
+                    else -> post.rating
+                }
                 Text(
-                    if (post.isBanned) "已封禁" else "已删除",
-                    color = GlasmioTheme.colors.destructive,
+                    "分数 ${post.score} · 收藏 ${post.favCount} · " +
+                        "${post.width} × ${post.height} · $ratingName · ${formatBytes(post.fileSize)}",
+                    color = GlasmioTheme.colors.secondaryContent,
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
                 )
+                Spacer(Modifier.size(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        formatCreatedAt(post.createdAt),
+                        color = GlasmioTheme.colors.tertiaryContent,
+                        fontSize = 13.sp,
+                    )
+                    val parentId = post.parentId
+                    if (parentId != null) {
+                        Spacer(Modifier.size(12.dp))
+                        Text(
+                            "父帖 #$parentId",
+                            color = GlasmioTheme.colors.accent,
+                            fontSize = 13.sp,
+                            modifier = Modifier.clickable { onTagSearch("id:$parentId") },
+                        )
+                    }
+                    if (post.hasChildren) {
+                        Spacer(Modifier.size(12.dp))
+                        Text(
+                            "子帖",
+                            color = GlasmioTheme.colors.accent,
+                            fontSize = 13.sp,
+                            modifier = Modifier.clickable { onTagSearch("parent:${post.id}") },
+                        )
+                    }
+                }
             }
         }
-        Spacer(Modifier.size(6.dp))
-        val ratingName = when (post.rating) {
-            "g" -> "一般"
-            "s" -> "敏感"
-            "q" -> "可疑"
-            "e" -> "露骨"
-            else -> post.rating
-        }
-        Text(
-            "分数 ${post.score} · 收藏 ${post.favCount} · " +
-                "${post.width} × ${post.height} · $ratingName · ${formatBytes(post.fileSize)}",
-            color = GlasmioTheme.colors.secondaryContent,
-            fontSize = 14.sp,
-        )
-        Spacer(Modifier.size(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                formatCreatedAt(post.createdAt),
-                color = GlasmioTheme.colors.tertiaryContent,
-                fontSize = 13.sp,
-            )
-            val parentId = post.parentId
-            if (parentId != null) {
-                Spacer(Modifier.size(12.dp))
-                Text(
-                    "父帖 #$parentId",
-                    color = GlasmioTheme.colors.accent,
-                    fontSize = 13.sp,
-                    modifier = Modifier.clickable { onTagSearch("id:$parentId") },
-                )
-            }
-            if (post.hasChildren) {
-                Spacer(Modifier.size(12.dp))
-                Text(
-                    "子帖",
-                    color = GlasmioTheme.colors.accent,
-                    fontSize = 13.sp,
-                    modifier = Modifier.clickable { onTagSearch("parent:${post.id}") },
-                )
-            }
-        }
-
         val groups = listOf(
             Triple("画师", post.artistTags, TagColorArtist),
             Triple("作品", post.copyrightTags, TagColorCopyright),
@@ -1209,58 +1226,54 @@ private fun DetailContent(
         )
         for ((label, tags, color) in groups) {
             if (tags.isEmpty()) continue
-            Text(
-                label,
-                color = color,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (tag in tags) {
-                    val zh = tagInfos[tag]?.zh?.takeIf { it.isNotBlank() && it != tag }
-                    Box(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(color.copy(alpha = 0.12f))
-                            .clickable { selectedTag = tag }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    ) {
-                        // 单行 chip：中文优先，原名在标签信息里看
-                        Text(zh ?: tag, color = color, fontSize = 13.sp)
+            item(key = "tags-$label") {
+                DetailTagGroup(label, tags, color, tagInfos) { selectedTag = it }
+            }
+        }
+        item(key = "favgroups") {
+            Column {
+                Spacer(Modifier.size(20.dp))
+                GlasmioDivider()
+                FavoriteGroupSection(post, loginName, apiKey, showMessage)
+            }
+        }
+        item(key = "pools") {
+            Column { PoolSection(post, onTagSearch) }
+        }
+        item(key = "comments") {
+            Column {
+                GlasmioDivider()
+                CommentSection(post, loginName, apiKey, showMessage)
+            }
+        }
+        item(key = "similar") {
+            Column {
+                GlasmioDivider()
+                SimilarSection(post, loginName, apiKey, showMessage, onTagSearch)
+            }
+        }
+        item(key = "links") {
+            Column {
+                GlasmioDivider()
+                Spacer(Modifier.size(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlasmioButton(onClick = { openUrl(context, post.pageUrl) }, size = GlasmioButtonSize.Small) { Text("原帖链接") }
+                    val source = post.source
+                    if (source != null && source.startsWith("http")) {
+                        GlasmioButton(onClick = { openUrl(context, source) }, size = GlasmioButtonSize.Small) { Text("来源链接") }
                     }
+                    GlasmioButton(onClick = onCopyLink, size = GlasmioButtonSize.Small) { Text("复制链接") }
+                }
+                if (post.source != null && !post.source.startsWith("http")) {
+                    InfoRow("来源", post.source)
                 }
             }
-        }
-
-        Spacer(Modifier.size(20.dp))
-        GlasmioDivider()
-        FavoriteGroupSection(post, loginName, apiKey, showMessage)
-        PoolSection(post, onTagSearch)
-        GlasmioDivider()
-        CommentSection(post, loginName, apiKey, showMessage)
-        GlasmioDivider()
-        SimilarSection(post, loginName, apiKey, showMessage, onTagSearch)
-        GlasmioDivider()
-
-        Spacer(Modifier.size(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlasmioButton(onClick = { openUrl(context, post.pageUrl) }, size = GlasmioButtonSize.Small) { Text("原帖链接") }
-            val source = post.source
-            if (source != null && source.startsWith("http")) {
-                GlasmioButton(onClick = { openUrl(context, source) }, size = GlasmioButtonSize.Small) { Text("来源链接") }
-            }
-            GlasmioButton(onClick = onCopyLink, size = GlasmioButtonSize.Small) { Text("复制链接") }
-        }
-        if (post.source != null && !post.source.startsWith("http")) {
-            InfoRow("来源", post.source)
         }
     }
     GlasmioBottomSheet(
         visible = selectedTag != null,
         onDismissRequest = { selectedTag = null },
+        backdrop = sheetBackdrop,
         skipPartiallyExpanded = false,
         title = "标签",
         topBar = {
@@ -1287,6 +1300,45 @@ private fun DetailContent(
             )
         }
     }
+    }
+}
+
+/** 一组标签 chips：译名状态只在这里读，预查返回时只重组标签区。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailTagGroup(
+    label: String,
+    tags: List<String>,
+    color: Color,
+    tagInfos: () -> Map<String, TagInfo>,
+    onTagClick: (String) -> Unit,
+) {
+    val infos = tagInfos()
+    Column {
+        Text(
+            label,
+            color = color,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (tag in tags) {
+                val zh = infos[tag]?.zh?.takeIf { it.isNotBlank() && it != tag }
+                Box(
+                    Modifier.clip(RoundedCornerShape(50))
+                        .background(color.copy(alpha = 0.12f))
+                        .clickable { onTagClick(tag) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    // 单行 chip：中文优先，原名在标签信息里看
+                    Text(zh ?: tag, color = color, fontSize = 13.sp)
+                }
+            }
+        }
     }
 }
 
@@ -1425,7 +1477,7 @@ private fun FavoriteGroupSection(
     showMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var expanded by remember(post.id) { mutableStateOf(false) }
+    var expanded by rememberSaveable(post.id) { mutableStateOf(false) }
     var groups by remember(post.id) { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
     var loaded by remember(post.id) { mutableStateOf(false) }
     var loadFailed by remember(post.id) { mutableStateOf(false) }
@@ -1573,12 +1625,24 @@ private fun PoolSection(post: Post, onTagSearch: (String) -> Unit) {
     var pools by remember(post.id) { mutableStateOf<List<Pool>>(emptyList()) }
     var loaded by remember(post.id) { mutableStateOf(false) }
     LaunchedEffect(post.id) {
+        if (post.poolIds.isEmpty()) {
+            loaded = true
+            return@LaunchedEffect
+        }
+        // 等 sheet 打开动画结束再请求，不和动画抢主线程；占位已留高，返回不跳动
+        delay(350)
         pools = withContext(Dispatchers.IO) {
             runCatching { DanbooruApi.fetchPools(post.poolIds) }.getOrDefault(emptyList())
         }
         loaded = true
     }
-    if (!loaded || pools.isEmpty()) return
+    if (post.poolIds.isEmpty()) return
+    if (!loaded) {
+        // 占位留高（标题+每行图集），请求返回插入时不顶动下方内容
+        Spacer(Modifier.size(height = (62 + 36 * post.poolIds.size).dp, width = 1.dp))
+        return
+    }
+    if (pools.isEmpty()) return
     GlasmioDivider()
     Text(
         "所属图集",
@@ -1612,7 +1676,7 @@ private fun CommentSection(
     showMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var expanded by remember(post.id) { mutableStateOf(false) }
+    var expanded by rememberSaveable(post.id) { mutableStateOf(false) }
     var comments by remember(post.id) { mutableStateOf<List<PostComment>>(emptyList()) }
     var loaded by remember(post.id) { mutableStateOf(false) }
     var loadFailed by remember(post.id) { mutableStateOf(false) }
