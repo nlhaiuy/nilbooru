@@ -55,6 +55,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateBottomPadding
+import androidx.compose.foundation.layout.calculateTopPadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -113,6 +115,7 @@ import androidx.compose.material3.Text
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
+import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
 import io.github.neoruaa.glasmio.ui.GlasmioSheetToolbarButton
 import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
 import io.github.neoruaa.glasmio.ui.GlasmioButton
@@ -1134,11 +1137,16 @@ private fun DetailContent(
         }
     }
     Box {
+    // topBar 浮在内容上（demo 标准接法）：内容消费 sheet 内边距给顶栏让位
+    val sheetPadding = LocalGlasmioSheetContentPadding.current
     Column(
         Modifier.fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
-            .padding(bottom = 36.dp),
+            .padding(
+                top = sheetPadding.calculateTopPadding() + 8.dp,
+                bottom = sheetPadding.calculateBottomPadding() + 20.dp,
+            ),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("#${post.id}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -1154,9 +1162,9 @@ private fun DetailContent(
         }
         Spacer(Modifier.size(6.dp))
         val ratingName = when (post.rating) {
-            "g" -> "全年龄"
+            "g" -> "一般"
             "s" -> "敏感"
-            "q" -> "暧昧"
+            "q" -> "可疑"
             "e" -> "露骨"
             else -> post.rating
         }
@@ -1292,11 +1300,16 @@ private fun TagInfoContent(
     onSearch: () -> Unit,
     onCopy: () -> Unit,
 ) {
+    // topBar 浮在内容上（demo 标准接法）：内容消费 sheet 内边距给顶栏让位
+    val sheetPadding = LocalGlasmioSheetContentPadding.current
     Column(
         Modifier.fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
-            .padding(bottom = 36.dp),
+            .padding(
+                top = sheetPadding.calculateTopPadding() + 8.dp,
+                bottom = sheetPadding.calculateBottomPadding() + 20.dp,
+            ),
     ) {
         Text(info?.zh?.takeIf { it.isNotBlank() } ?: tag, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         if (info != null && info.zh != tag) {

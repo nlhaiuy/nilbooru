@@ -203,7 +203,7 @@ class DanbooruTest {
                 "rating:g", "order:score", "filetype:mp4,webm",
                 "score:>=50", "favcount:>=100",
                 "date:2026-12-24..2026-12-30",
-                "width:>=1920", "height:>=1080",
+                "mpixels:>=2.1",
             ),
             filter.metatags(java.time.LocalDate.of(2026, 12, 30)),
         )
@@ -222,6 +222,14 @@ class DanbooruTest {
             buildSearchTags(
                 listOf("1girl", "rating:e", "order:rank"),
                 FeedFilter(rating = RatingFilter.G, sort = SortFilter.SCORE),
+            ),
+        )
+        // 分辨率按总像素，手写 mpixels:/width:/height: 与筛选冲突时剔除
+        assertEquals(
+            "1girl mpixels:>=2.1",
+            buildSearchTags(
+                listOf("1girl", "mpixels:>=1", "width:>=1000", "height:>=1000"),
+                FeedFilter(resolution = ResolutionFilter.P1080),
             ),
         )
         // 图片类型排除视频/GIF/ugoira

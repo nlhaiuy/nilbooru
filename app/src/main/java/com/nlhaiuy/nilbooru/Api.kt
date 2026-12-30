@@ -217,10 +217,10 @@ fun tagCategoryName(category: Int): String = when (category) {
 
 enum class RatingFilter(val label: String, val tag: String?) {
     ALL("全部", null),
-    G("General", "rating:g"),
-    S("Sensitive", "rating:s"),
-    Q("Questionable", "rating:q"),
-    E("Explicit", "rating:e"),
+    G("一般", "rating:g"),
+    S("敏感", "rating:s"),
+    Q("可疑", "rating:q"),
+    E("露骨", "rating:e"),
 }
 
 enum class SortFilter(val label: String, val tag: String?) {
@@ -243,12 +243,13 @@ enum class DateFilter(val label: String, val days: Int?) {
     MONTH("本月", 30),
 }
 
-enum class ResolutionFilter(val label: String, val width: Int, val height: Int) {
-    ALL("不限", 0, 0),
-    P720("720p", 1280, 720),
-    P1080("1080p", 1920, 1080),
-    P1440("2K", 2560, 1440),
-    P2160("4K", 3840, 2160),
+/** 分辨率下限按总像素（mpixels）算，横竖图一视同仁，不滤掉竖图。 */
+enum class ResolutionFilter(val label: String, val mpixels: String?) {
+    ALL("不限", null),
+    P720("720p", "0.9"),
+    P1080("1080p", "2.1"),
+    P1440("2K", "3.7"),
+    P2160("4K", "8.3"),
 }
 
 /** 分数/收藏数下限档位（0 = 不限）。 */
@@ -291,10 +292,7 @@ data class FeedFilter(
         date.days?.let { days ->
             add("date:${today.minusDays(days - 1L)}..$today")
         }
-        if (resolution != ResolutionFilter.ALL) {
-            add("width:>=${resolution.width}")
-            add("height:>=${resolution.height}")
-        }
+        resolution.mpixels?.let { add("mpixels:>=$it") }
     }
 
     /** 本筛选覆盖哪些手写 metatag 前缀（冲突时剔除手写的）。 */
@@ -306,6 +304,7 @@ data class FeedFilter(
         if (minFav > 0) add("favcount:")
         if (date != DateFilter.ALL) add("date:")
         if (resolution != ResolutionFilter.ALL) {
+            add("mpixels:")
             add("width:")
             add("height:")
         }

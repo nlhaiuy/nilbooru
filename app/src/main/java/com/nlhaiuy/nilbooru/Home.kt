@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateBottomPadding
+import androidx.compose.foundation.layout.calculateTopPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -93,6 +95,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioSheetToolbarButton
 import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
+import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
@@ -1467,8 +1470,8 @@ private fun FilterButton(activeCount: Int, onClick: () -> Unit) {
 }
 
 /**
- * 筛选面板：分级（全称，列表行打勾）/排序/类型/分数下限/收藏数下限/
- * 时间范围/分辨率下限，短标签项用分段。状态与搜索页共用一份，
+ * 筛选面板：分级/排序/类型/分数下限/收藏数下限/
+ * 时间范围/分辨率下限，全部用分段。状态与搜索页共用一份，
  * 改动即时生效（调用方刷新 feed），「重置」回全部默认。
  */
 @Composable
@@ -1491,34 +1494,23 @@ fun FilterSheet(
             })
         },
     ) {
+        // topBar 浮在内容上（demo 标准接法）：内容消费 sheet 内边距给顶栏让位
+        val sheetPadding = LocalGlasmioSheetContentPadding.current
         Column(
             Modifier.fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 36.dp),
+                .padding(
+                    top = sheetPadding.calculateTopPadding() + 8.dp,
+                    bottom = sheetPadding.calculateBottomPadding() + 20.dp,
+                ),
         ) {
-            GlasmioPreferenceGroupTitle("分级")
-            GlasmioGroupedList {
-                for ((index, rating) in RatingFilter.entries.withIndex()) {
-                    GlasmioListRow(
-                        rating.label,
-                        showTopSeparator = index > 0,
-                        showDisclosure = false,
-                        trailing = if (filter.rating == rating) {
-                            {
-                                SfIcon(
-                                    "checkmark",
-                                    contentDescription = "已选",
-                                    tint = GlasmioTheme.colors.accent,
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        onClick = { onFilterChange(filter.copy(rating = rating)) },
-                    )
-                }
-            }
+            FilterSegmentSection(
+                title = "分级",
+                items = RatingFilter.entries.map { it to it.label },
+                selected = filter.rating,
+                onSelected = { onFilterChange(filter.copy(rating = it)) },
+            )
 
             FilterSegmentSection(
                 title = "排序",
