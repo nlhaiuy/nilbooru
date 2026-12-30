@@ -59,6 +59,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -480,10 +482,8 @@ fun ViewerScreen(
         ) {
             Column(
                 Modifier.fillMaxSize()
-                    .androidx.compose.foundation.layout.windowInsetsPadding(
-                        WindowInsets.displayCutout.only(
-                            androidx.compose.foundation.layout.WindowInsetsSides.Horizontal,
-                        ),
+                    .windowInsetsPadding(
+                        WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
                     ),
             ) {
                 // 顶部悬浮：玻璃返回圆钮 + 玻璃胶囊（#id 与页码）
@@ -1168,6 +1168,11 @@ private fun DetailContent(
     onCopyLink: () -> Unit,
 ) {
     val context = LocalContext.current
+    val artistColor = tagCategoryColor(1)
+    val copyrightColor = tagCategoryColor(3)
+    val characterColor = tagCategoryColor(4)
+    val generalColor = tagCategoryColor(0)
+    val metaColor = tagCategoryColor(5)
     // 标签 sheet 嵌在详情里：medium 档位库默认玻璃采样页面会透图，
     // 与详情/筛选统一采样纯色源
     val sheetBackdrop = rememberCanvasBackdrop(GlasmioTheme.colors.groupedBackground)
@@ -1252,11 +1257,11 @@ private fun DetailContent(
             }
         }
         val groups = listOf(
-            Triple("画师", post.artistTags, tagCategoryColor(1)),
-            Triple("作品", post.copyrightTags, tagCategoryColor(3)),
-            Triple("角色", post.characterTags, tagCategoryColor(4)),
-            Triple("普通", post.generalTags, tagCategoryColor(0)),
-            Triple("元标签", post.metaTags, tagCategoryColor(5)),
+            Triple("画师", post.artistTags, artistColor),
+            Triple("作品", post.copyrightTags, copyrightColor),
+            Triple("角色", post.characterTags, characterColor),
+            Triple("普通", post.generalTags, generalColor),
+            Triple("元标签", post.metaTags, metaColor),
         )
         for ((label, tags, color) in groups) {
             if (tags.isEmpty()) continue

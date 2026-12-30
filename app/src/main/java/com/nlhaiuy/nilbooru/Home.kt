@@ -84,6 +84,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -1156,7 +1157,7 @@ fun SettingsScreen(
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
-                .androidx.compose.ui.layout.onSizeChanged { titleHeightPx = it.height },
+                .onSizeChanged { titleHeightPx = it.height },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // iOS 26 标题是纯文字，不套胶囊（层内玻璃只会退成假灰）
