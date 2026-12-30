@@ -296,6 +296,13 @@ data class CachedFeed(
     val fetchedAt: Long,
 )
 
+/**
+ * 是否接受一份 feed 数据：分页写库后旧内存值可能迟到，同 key 内只接受不旧于
+ * 当前的数据；跨 key（切排序/筛选/页）fetchedAt 不可比，新条件缓存更早也要接受。
+ */
+fun shouldAcceptFeed(cachedKey: FeedKey?, cached: CachedFeed?, key: FeedKey, feed: CachedFeed): Boolean =
+    cached == null || cachedKey != key || feed.fetchedAt >= cached.fetchedAt
+
 const val FEED_TTL_MS = 10 * 60 * 1000L
 const val FEED_PAGE_SIZE = 40
 

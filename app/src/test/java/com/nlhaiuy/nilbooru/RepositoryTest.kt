@@ -1,6 +1,8 @@
 package com.nlhaiuy.nilbooru
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RepositoryTest {
@@ -42,5 +44,19 @@ class RepositoryTest {
         val anon = FeedKey("", "fav:someone")
         val user = FeedKey("someone", "fav:someone")
         assertEquals(false, anon.cacheKey == user.cacheKey)
+    }
+
+    @Test
+    fun acceptFeedAcrossKeysEvenWhenOlder() {
+        val latest = FeedKey("", "order:id")
+        val hot = FeedKey("", "order:rank")
+        val current = CachedFeed(emptyList(), 1, false, fetchedAt = 2000L)
+        val olderOtherKey = CachedFeed(emptyList(), 1, false, fetchedAt = 1000L)
+        // 切排序：新条件缓存更早也必须接受（compare-139 bug）
+        assertTrue(shouldAcceptFeed(latest, current, hot, olderOtherKey))
+        // 同 key 迟到旧值仍丢弃
+        assertFalse(shouldAcceptFeed(latest, current, latest, olderOtherKey))
+        assertTrue(shouldAcceptFeed(latest, current, latest, current))
+        assertTrue(shouldAcceptFeed(null, null, hot, olderOtherKey))
     }
 }

@@ -143,6 +143,7 @@ class FeedController(
     private var rawPosts: List<Post> = emptyList()
     private var currentKey: FeedKey? = null
     private var cached: CachedFeed? = null
+    private var cachedKey: FeedKey? = null
     private var collectJob: kotlinx.coroutines.Job? = null
     private var generation = 0
 
@@ -171,6 +172,14 @@ class FeedController(
         generation++
         val gen = generation
         query = newQuery
+        if (key != currentKey) {
+            // 切条件（排序/筛选/页/搜索）：旧条件的缓存与列表一并清掉，
+            // 不拿旧列表冒充新条件，也不让旧 fetchedAt 挡住新条件数据
+            cached = null
+            cachedKey = null
+            rawPosts = emptyList()
+            posts = emptyList()
+        }
         currentKey = key
         error = null
         endReached = false
@@ -182,9 +191,9 @@ class FeedController(
                 when (response) {
                     is StoreReadResponse.Data -> {
                         val feed = response.value
-                        // 分页写库后旧内存值可能迟到：只接受不旧于当前的数据
-                        if (cached == null || feed.fetchedAt >= cached!!.fetchedAt) {
+                        if (shouldAcceptFeed(cachedKey, cached, key, feed)) {
                             cached = feed
+                            cachedKey = key
                             rawPosts = feed.posts
                             endReached = feed.endReached
                             applyFilter()
@@ -222,6 +231,7 @@ class FeedController(
                 val merged = repository.loadMoreFeed(key, current)
                 if (gen != generation) return@launch
                 cached = merged
+                cachedKey = key
                 rawPosts = merged.posts
                 endReached = merged.endReached
                 applyFilter()
