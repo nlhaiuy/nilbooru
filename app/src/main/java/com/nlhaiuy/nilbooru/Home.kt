@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -50,6 +51,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -61,10 +68,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -73,8 +81,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
 import io.github.neoruaa.glasmio.core.GlasmioTheme
+import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.glass.createAnimatedBlurComposeRenderEffect
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.scaffold.GlasmioProgressIndicator
+import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderCollapseDefaults
+import io.github.neoruaa.glasmio.scaffold.GlasmioPageBody
+import io.github.neoruaa.glasmio.scaffold.GlasmioPageTitle
 import io.github.neoruaa.glasmio.scaffold.GlasmioPullToRefreshBox
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalBackdrop
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
@@ -152,6 +165,140 @@ class FeedPager(
     }
 }
 
+
+/**
+ * 页面 chrome 注册表（demo SampleHeaderEntry 的对应物）：每页把自己的
+ * 大标题收缩进度与滚动容器登记进来，HeaderSpec 按 entryKey 读收缩
+ * 进度，底栏收缩读当前页滚动容器。页面不登记，顶栏就不知道滚到哪。
+ */
+class PageChromeRegistry {
+    val collapseStates = mutableStateMapOf<String, State<Float>>()
+    var currentScrollable by mutableStateOf<androidx.compose.foundation.gestures.ScrollableState?>(null)
+        private set
+
+    fun register(
+        key: String,
+        collapse: State<Float>,
+        scrollable: androidx.compose.foundation.gestures.ScrollableState,
+        active: Boolean,
+    ) {
+        collapseStates[key] = collapse
+        if (active) currentScrollable = scrollable
+    }
+
+    fun unregister(scrollable: androidx.compose.foundation.gestures.ScrollableState) {
+        if (currentScrollable === scrollable) currentScrollable = null
+    }
+}
+
+/**
+ * 大标题收缩（断点状态机）：库只提供 LazyList/LazyGrid 版
+ * rememberGlasmioHeaderCollapseState，瀑布流 LazyStaggeredGridState
+ * 没有重载，这里按库同一公式适配（进入 56dp/退出 24dp 断点、
+ * GlasmioHeaderCollapseDefaults.Spring、首项索引>0 即收缩），
+ * 数值全部取库默认值，不自估。声明为适配，非库原样。
+ */
+@Composable
+private fun rememberBreakpointCollapseState(
+    stateKey: Any,
+    firstVisibleItemIndex: () -> Int,
+    firstVisibleItemScrollOffset: () -> Int,
+): State<Float> {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val enterPx = with(density) { GlasmioHeaderCollapseDefaults.EnterBreakpoint.toPx() }
+    val exitPx = with(density) { GlasmioHeaderCollapseDefaults.ExitBreakpoint.toPx() }
+    var collapsed by remember(stateKey, enterPx, exitPx) {
+        mutableStateOf(
+            firstVisibleItemIndex() > 0 ||
+                firstVisibleItemScrollOffset() >= enterPx,
+        )
+    }
+    LaunchedEffect(stateKey, enterPx, exitPx) {
+        snapshotFlow { firstVisibleItemIndex() to firstVisibleItemScrollOffset() }
+            .collect { (index, offset) ->
+                collapsed = when {
+                    index > 0 -> true
+                    collapsed -> offset > exitPx
+                    else -> offset >= enterPx
+                }
+            }
+    }
+    return animateFloatAsState(
+        targetValue = if (collapsed) 1f else 0f,
+        animationSpec = GlasmioHeaderCollapseDefaults.Spring,
+        label = "headerCollapse",
+    )
+}
+
+@Composable
+private fun rememberStaggeredCollapseState(state: LazyStaggeredGridState): State<Float> =
+    rememberBreakpointCollapseState(
+        stateKey = state,
+        firstVisibleItemIndex = { state.firstVisibleItemIndex },
+        firstVisibleItemScrollOffset = { state.firstVisibleItemScrollOffset },
+    )
+
+@Composable
+private fun rememberScrollCollapseState(state: ScrollState): State<Float> =
+    rememberBreakpointCollapseState(
+        stateKey = state,
+        firstVisibleItemIndex = { 0 },
+        firstVisibleItemScrollOffset = { state.value },
+    )
+
+/** 滚动边缘进度：库公式首项索引>0 为 1，否则 offset/56dp 钳制（适配瀑布流/普通滚动）。 */
+@Composable
+private fun rememberScrollEdgeState(
+    stateKey: Any,
+    firstVisibleItemIndex: () -> Int,
+    firstVisibleItemScrollOffset: () -> Int,
+): State<Float> {
+    val distancePx = with(androidx.compose.ui.platform.LocalDensity.current) {
+        GlasmioHeaderCollapseDefaults.EnterBreakpoint.toPx().coerceAtLeast(1f)
+    }
+    return remember(stateKey, distancePx) {
+        derivedStateOf {
+            if (firstVisibleItemIndex() > 0) {
+                1f
+            } else {
+                (firstVisibleItemScrollOffset() / distancePx).coerceIn(0f, 1f)
+            }
+        }
+    }
+}
+
+/** 大标题（demo SampleLargeTitle 原样）：随收缩淡出、微缩、模糊，列表首项随滚走。 */
+@Composable
+internal fun LargeTitle(title: String, collapse: State<Float>) {
+    Text(
+        title,
+        style = IosTypography.largeTitle,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth()
+            .graphicsLayer {
+                val progress = collapse.value.coerceIn(0f, 1f)
+                alpha = 1f - progress
+                scaleX = 1f - 0.04f * progress
+                scaleY = scaleX
+                transformOrigin = TransformOrigin(0f, 0.5f)
+                val blurPx = 6.dp.toPx() * progress
+                clip = blurPx >= 0.5f
+                renderEffect = if (blurPx >= 0.5f) {
+                    createAnimatedBlurComposeRenderEffect(
+                        blurPx,
+                        android.graphics.Shader.TileMode.CLAMP,
+                        size,
+                    )
+                } else {
+                    null
+                }
+            }
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+    )
+}
+
 /** peek 的越界安全版：列表收缩瞬间下标可能超界，返回 null 不崩。 */
 internal fun LazyPagingItems<Post>.peekOrNull(index: Int): Post? =
     if (index in 0 until itemCount) peek(index) else null
@@ -202,8 +349,13 @@ fun HomeScreen(
     onBrowseGroup: (Long, String) -> Unit = { _, _ -> },
     onOpenSavedSearch: (String) -> Unit = {},
     showMessage: (String) -> Unit = {},
-    /** 顶栏实测高度；0 = 尚未测到，用估算兜底一帧。 */
-    topChromeHeight: androidx.compose.ui.unit.Dp = 0.dp,
+    /** NavigationScaffold 给的 header 内边距（顶栏占位），页面内容据此让位。 */
+    headerPadding: PaddingValues,
+    /** 本页在 NavigationScaffold 里的 entryKey（gallery/fav/search:<标题>）。 */
+    entryKey: String,
+    /** 本页是否为当前页（设置/搜索面板盖住时不登记滚动容器）。 */
+    active: Boolean,
+    registry: PageChromeRegistry,
 ) {
     val isSearch = feed.query.isSearch
 
@@ -230,20 +382,40 @@ fun HomeScreen(
         }
     }
 
-    // iOS 26 布局：瀑布流全屏铺到悬浮玻璃 chrome 下面，
-    // 内容层登记为玻璃采样源，顶/底 chrome 与搜索面板在层外采样折射。
+    // 页面框架按 Glasmio demo：GlasmioPageBody 管滚动边缘模糊
+    // （topBarBlurProgress 由滚动进度驱动，不再常开），大标题是网格
+    // 首项随滚收缩，折叠标题由 GlasmioPageTitle 在 header 位显示。
+    // 排序分段 HeaderSpec 没有对应槽位，仍是 chrome 层悬浮行
+    // （MainActivity），这里只给它留 50dp（38 高 + 12 间隔）。
+    val collapseState = rememberStaggeredCollapseState(gridState)
+    val scrollEdgeState = rememberScrollEdgeState(
+        stateKey = gridState,
+        firstVisibleItemIndex = { gridState.firstVisibleItemIndex },
+        firstVisibleItemScrollOffset = { gridState.firstVisibleItemScrollOffset },
+    )
+    // 搜索结果页无大标题项，header 标题恒显（demo alwaysCompact 同法）
+    val headerCollapse = if (isSearch) {
+        remember { mutableFloatStateOf(1f) }
+    } else {
+        collapseState
+    }
+    SideEffect { registry.register(entryKey, headerCollapse, gridState, active) }
+    DisposableEffect(gridState) {
+        onDispose { registry.unregister(gridState) }
+    }
+    val gridBottomPadding = bottomContentPadding()
     Box {
+    GlasmioPageBody(
+        contentPadding = PaddingValues(
+            top = headerPadding.calculateTopPadding() + if (showSort) 50.dp else 0.dp,
+            bottom = gridBottomPadding,
+        ),
+        scrollBarState = gridState,
+        topBarBlurProgress = { scrollEdgeState.value },
+        modifier = Modifier.fillMaxSize(),
+    ) { padding ->
     Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
-        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        // 网格顶部留白 = 顶栏实测高度 + 间隔；未测到时估算兜底
-        // （估算值自估：带排序分段约 status+120、只有标题约 status+68）
-        val gridTopPadding = if (topChromeHeight > 0.dp) {
-            topChromeHeight + 12.dp
-        } else {
-            statusTop + if (showSort) 120.dp else 68.dp
-        }
-        // 网格底部留白按 demo：底栏 insets + surfaceHeight + bottomMargin
-        val gridBottomPadding = bottomContentPadding()
+        val gridTopPadding = padding.calculateTopPadding()
 
         Box(Modifier.fillMaxSize()) {
           // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退），如重试按钮走实色
@@ -279,6 +451,14 @@ fun HomeScreen(
                             WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
                         ),
                 ) {
+                    if (!isSearch) {
+                        item(span = StaggeredGridItemSpan.FullLine, key = "large-title") {
+                            LargeTitle(
+                                if (tab == HomeTab.FAV) "我的收藏" else "nilbooru",
+                                collapseState,
+                            )
+                        }
+                    }
                     if (showGroups) {
                         item(span = StaggeredGridItemSpan.FullLine, key = "favgroups") {
                             FavoriteGroupManageSection(
@@ -411,9 +591,11 @@ fun HomeScreen(
           }
         }
 
-        ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
-        ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
-
+    }
+    }
+    // 折叠标题（demo 每页 overlay 末尾 GlasmioPageTitle）：随收缩进度
+    // 在 header 位淡入，与大标题首项交接
+    GlasmioPageTitle(entryKey)
         // 专用搜索页（iOS 26）：整屏实色页，底栏搜索框形变在页底
         AnimatedVisibility(
             visible = searchPanelOpen,
@@ -439,34 +621,6 @@ fun HomeScreen(
         }
 
     }
-    }
-}
-
-/**
- * 滚动边缘渐隐（iOS 26 scroll edge effect 近似：背景色渐变，
- * 不拦触摸）。首页/设置/搜索页/黑名单子页统一用这一份，
- * 高度 120/110 为自估（声明），与顶栏渐进模糊带叠加使用。
- */
-@Composable
-internal fun ScrollEdgeFade(modifier: Modifier = Modifier, top: Boolean = true) {
-    Box(
-        modifier.fillMaxWidth().height(if (top) 120.dp else 110.dp)
-            .background(
-                androidx.compose.ui.graphics.Brush.verticalGradient(
-                    if (top) {
-                        listOf(
-                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.88f),
-                            Color.Transparent,
-                        )
-                    } else {
-                        listOf(
-                            Color.Transparent,
-                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.88f),
-                        )
-                    },
-                ),
-            ),
-    )
 }
 
 @Composable
@@ -857,9 +1011,6 @@ private fun SearchPanel(
             }
         }
     }
-    // 与首页一致的滚动边缘渐隐（建议列表滚动时边缘淡出）
-    ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
-    ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
     }
 }
 
@@ -889,6 +1040,10 @@ fun SettingsScreen(
     onBlacklistChange: (Set<String>) -> Unit = {},
     // 设置页滚动状态由 ViewModel 持有：配置变更保留、重按设置 tab 回顶
     scrollState: ScrollState = ScrollState(0),
+    headerPadding: PaddingValues,
+    entryKey: String,
+    active: Boolean,
+    registry: PageChromeRegistry,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -925,28 +1080,43 @@ fun SettingsScreen(
         )
     }
 
-    // 标题行实测高度：内容顶部留白按它算，不再硬编码 status+68
-    var titleHeightPx by remember { mutableIntStateOf(0) }
-    val density = androidx.compose.ui.platform.LocalDensity.current
+    // 设置页同框架：PageBody 滚动边缘模糊（进度驱动）+ 大标题首项收缩
+    val collapseState = rememberScrollCollapseState(scrollState)
+    val scrollEdgeState = rememberScrollEdgeState(
+        stateKey = scrollState,
+        firstVisibleItemIndex = { 0 },
+        firstVisibleItemScrollOffset = { scrollState.value },
+    )
+    SideEffect { registry.register(entryKey, collapseState, scrollState, active) }
+    DisposableEffect(scrollState) {
+        onDispose { registry.unregister(scrollState) }
+    }
     Box(
         Modifier.fillMaxSize().background(colors.groupedBackground)
             .windowInsetsPadding(
                 WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
             ),
     ) {
+      GlasmioPageBody(
+        contentPadding = PaddingValues(
+            top = headerPadding.calculateTopPadding(),
+            bottom = bottomContentPadding(),
+        ),
+        scrollBarState = scrollState,
+        topBarBlurProgress = { scrollEdgeState.value },
+        modifier = Modifier.fillMaxSize(),
+      ) { padding ->
         Column(
             Modifier.fillMaxSize()
                 .verticalScroll(scrollState)
                 .padding(
-                    top = if (titleHeightPx > 0) {
-                        with(density) { titleHeightPx.toDp() } + 16.dp
-                    } else {
-                        WindowInsets.statusBars.asPaddingValues()
-                            .calculateTopPadding() + 68.dp
-                    },
-                    bottom = bottomContentPadding(),
+                    top = padding.calculateTopPadding(),
+                    bottom = padding.calculateBottomPadding(),
                 ),
         ) {
+            Box(Modifier.padding(horizontal = 16.dp)) {
+                LargeTitle("设置", collapseState)
+            }
             Section("Danbooru 账号") {
                 if (loginName != null) {
                     GlasmioListRow("已登录", detail = loginName, showTopSeparator = false, showDisclosure = false)
@@ -1139,25 +1309,8 @@ fun SettingsScreen(
             }
         }
 
-        // 与首页一致的滚动边缘渐隐（标题行之下、内容之上）
-        ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
-        ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
-        Row(
-            Modifier.align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .onSizeChanged { titleHeightPx = it.height },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // iOS 26 标题是纯文字，不套胶囊（层内玻璃只会退成假灰）
-            Text(
-                "设置",
-                style = GlasmioTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
-            )
-        }
+      }
+        if (!blacklistOpen) GlasmioPageTitle(entryKey)
 
         // 黑名单子页：设置内覆盖层，返回落设置（BackHandler 后注册优先于设置页的）
         BackHandler(enabled = blacklistOpen) { blacklistOpen = false }
@@ -1237,8 +1390,6 @@ fun SettingsScreen(
                     Footer("含黑名单标签的帖子不在列表显示，长按标签可移除。登录后与账号同步。")
                 }
             }
-            ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
-            ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
             }
         }
     }
@@ -1491,75 +1642,9 @@ private fun FavoriteGroupManageSection(
  * 排序分段与搜索返回钮在覆盖层采样网格，真玻璃折射。
  * 采样层内同款控件会因 emptyBackdrop 退成假灰，故顶栏整体放覆盖层。
  */
+/** 排序分段：最新/热门/高分/收藏。HeaderSpec 无分段槽位，作 chrome 悬浮行在 header 下（MainActivity），收藏页不显示。 */
 @Composable
-fun HomeTopChrome(
-    isSearch: Boolean,
-    searchTitle: String,
-    tab: HomeTab,
-    sort: GallerySort,
-    onSortChange: (GallerySort) -> Unit,
-    showSort: Boolean,
-    onExitSearch: () -> Unit,
-    showFilter: Boolean,
-    filterActiveCount: Int,
-    onOpenFilter: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .windowInsetsPadding(
-                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
-            )
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    ) {
-        if (isSearch) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                GlasmioIconButton(onClick = onExitSearch) {
-                    SfIcon("chevron.left", contentDescription = "退出搜索")
-                }
-                Spacer(Modifier.size(12.dp))
-                Text(
-                    searchTitle,
-                    style = GlasmioTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (showFilter) {
-                    FilterButton(filterActiveCount, onOpenFilter)
-                }
-            }
-            if (showSort) {
-                Spacer(Modifier.size(6.dp))
-                SortSegmented(sort, onSortChange)
-            }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (tab == HomeTab.FAV) "我的收藏" else "nilbooru",
-                    style = GlasmioTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                        .padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
-                )
-                if (showFilter) {
-                    FilterButton(filterActiveCount, onOpenFilter)
-                }
-            }
-            if (tab != HomeTab.FAV) {
-                Spacer(Modifier.size(6.dp))
-                SortSegmented(sort, onSortChange)
-            }
-        }
-    }
-}
-
-/** 顶栏排序分段：最新/热门/高分/收藏，图库与标签搜索共用，收藏页不显示。 */
-@Composable
-private fun SortSegmented(sort: GallerySort, onSortChange: (GallerySort) -> Unit) {
+internal fun SortSegmented(sort: GallerySort, onSortChange: (GallerySort) -> Unit) {
     GlasmioSegmentedControl(
         items = GallerySort.entries.map { it to it.label },
         selected = sort,
@@ -1569,39 +1654,6 @@ private fun SortSegmented(sort: GallerySort, onSortChange: (GallerySort) -> Unit
         modifier = Modifier.fillMaxWidth(),
         height = 38.dp,
     )
-}
-
-/** 顶栏筛选按钮：玻璃圆钮，非默认筛选时图标变强调色并带项数角标。 */
-@Composable
-private fun FilterButton(activeCount: Int, onClick: () -> Unit) {
-    Box {
-        GlasmioIconButton(onClick = onClick) {
-            SfIcon(
-                "line.3.horizontal.decrease",
-                contentDescription = "筛选",
-                tint = if (activeCount > 0) {
-                    GlasmioTheme.colors.accent
-                } else {
-                    GlasmioTheme.colors.content
-                },
-            )
-        }
-        if (activeCount > 0) {
-            Box(
-                Modifier.align(Alignment.TopEnd)
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .background(GlasmioTheme.colors.accent),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    activeCount.toString(),
-                    color = Color.White,
-                    style = GlasmioTheme.typography.labelSmall,
-                )
-            }
-        }
-    }
 }
 
 /**
