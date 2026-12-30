@@ -61,13 +61,14 @@ class RepositoryTest {
         assertEquals(listOf(7L to 6, 8L to 7), page3)
 
         // 页内重复同样只分配一次；全重复页不分配、不留空洞
+        val existing3 = existing2 + page3.map { it.first }
         assertEquals(
             listOf(9L to 8),
-            assignFeedPositions(existing2, listOf(9L, 9L, 7L), offset = 8),
+            assignFeedPositions(existing3, listOf(9L, 9L, 7L), offset = 8),
         )
         assertEquals(
             emptyList<Pair<Long, Int>>(),
-            assignFeedPositions(existing2, listOf(1L, 2L), offset = existing2.size),
+            assignFeedPositions(existing3, listOf(1L, 2L), offset = existing3.size),
         )
     }
 
