@@ -29,16 +29,10 @@ class AppHaptics(private val view: View) {
     )
 
     /** 成功确认：收藏成功 */
-    fun confirm() = perform(
-        if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM
-        else HapticFeedbackConstants.VIRTUAL_KEY,
-    )
+    fun confirm() = perform(HapticFeedbackConstants.CONFIRM)
 
     /** 失败：收藏操作失败 */
-    fun reject() = perform(
-        if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.REJECT
-        else HapticFeedbackConstants.VIRTUAL_KEY,
-    )
+    fun reject() = perform(HapticFeedbackConstants.REJECT)
 
     /** 手势越过阈值：下拉刷新拉到位 */
     fun threshold() = perform(

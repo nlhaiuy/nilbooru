@@ -84,46 +84,104 @@ object CrashLog {
     }
 
     /**
-     * 原生崩溃兜底：启动时查上次进程异常退出（ApplicationExitInfo），
-     * 有新的崩溃退出且 Java 日志没覆盖到，补写一份到下载目录。
+     * 异常退出兜底补写：启动时查 ApplicationExitInfo 里上次处理
+     * 之后全部的崩溃/原生崩溃/ANR 退出（多条逐条补，不只第一条），
+     * Java handler 已覆盖的（同时间窗有日志）跳过。首次启用以
+     * 安装时间为基线，不把安装前的历史退出算进来。
      */
     fun checkPreviousExit(context: Context) {
         runCatching {
             val manager = context.getSystemService(ActivityManager::class.java) ?: return
-            val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 5)
+            val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 20)
+            val lastFile = File(dir(context), LAST_EXIT_FILE)
             val lastHandled = runCatching {
-                File(dir(context), LAST_EXIT_FILE).readText().trim().toLong()
-            }.getOrDefault(0L)
-            val crash = exits.firstOrNull {
-                (it.reason == ApplicationExitInfo.REASON_CRASH ||
-                    it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) &&
-                    it.timestamp > lastHandled
-            } ?: return
-            File(dir(context), LAST_EXIT_FILE).writeText(crash.timestamp.toString())
-            // Java handler 已在同一时刻写过日志就不重复
-            val covered = dir(context).listFiles()
-                ?.filter { it.name.startsWith("crash-") }
-                ?.any { kotlin.math.abs(it.lastModified() - crash.timestamp) < 120_000 } == true
-            if (covered) return
-            val date = Date(crash.timestamp)
-            val trace = runCatching {
-                crash.traceInputStream?.bufferedReader()?.readText()
-            }.getOrNull()
-            val text = header(context, date) + buildString {
-                appendLine("exit-reason: ${crash.reason}")
-                appendLine("description: ${crash.description ?: ""}")
-                appendLine()
-                append(trace ?: "(no trace)")
+                lastFile.readText().trim().toLong()
+            }.getOrNull() ?: run {
+                val installedAt = runCatching {
+                    context.packageManager
+                        .getPackageInfo(context.packageName, 0).firstInstallTime
+                }.getOrDefault(System.currentTimeMillis())
+                lastFile.writeText(installedAt.toString())
+                installedAt
             }
-            save(context, date, text)
+            val pending = exits.filter {
+                (it.reason == ApplicationExitInfo.REASON_CRASH ||
+                    it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                    it.reason == ApplicationExitInfo.REASON_ANR) &&
+                    it.timestamp > lastHandled
+            }.sortedBy { it.timestamp }
+            if (pending.isEmpty()) return
+            // 先推进水位再写：写盘失败也不在每次启动重复补同一批
+            lastFile.writeText(pending.maxOf { it.timestamp }.toString())
+            val javaLogTimes = dir(context).listFiles()
+                ?.filter { it.name.startsWith("crash-") }
+                ?.map { it.lastModified() } ?: emptyList()
+            for (exit in pending) {
+                val covered = javaLogTimes.any {
+                    kotlin.math.abs(it - exit.timestamp) < 120_000
+                }
+                if (covered) continue
+                val date = Date(exit.timestamp)
+                val trace = runCatching {
+                    exit.traceInputStream?.bufferedReader()?.readText()
+                }.getOrNull()
+                val reasonName = when (exit.reason) {
+                    ApplicationExitInfo.REASON_ANR -> "ANR"
+                    ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+                    else -> "CRASH"
+                }
+                val text = header(context, date) + buildString {
+                    appendLine("exit-reason: $reasonName (${exit.reason})")
+                    appendLine("description: ${exit.description ?: ""}")
+                    appendLine()
+                    append(trace ?: "(no trace)")
+                }
+                save(context, date, text)
+            }
         }
     }
 
+    /** 私有目录与下载目录都只留最近 MAX_FILES 份。 */
     private fun prune(context: Context) {
         val files = dir(context).listFiles()
             ?.filter { it.name.startsWith("crash-") }
             ?.sortedByDescending { it.name } ?: return
         files.drop(MAX_FILES).forEach { it.delete() }
+        pruneDownloads(context)
+    }
+
+    private fun downloadsEntries(context: Context): List<Pair<android.net.Uri, String>> {
+        val resolver = context.contentResolver
+        val entries = mutableListOf<Pair<android.net.Uri, String>>()
+        resolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
+            "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?",
+            arrayOf("nilbooru-crash-%"),
+            "${MediaStore.Downloads.DISPLAY_NAME} DESC",
+        )?.use { cursor ->
+            val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+            val nameIndex = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
+            while (cursor.moveToNext()) {
+                val uri = android.content.ContentUris.withAppendedId(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    cursor.getLong(idIndex),
+                )
+                entries += uri to cursor.getString(nameIndex)
+            }
+        }
+        return entries
+    }
+
+    private fun pruneDownloads(context: Context) {
+        runCatching {
+            downloadsEntries(context)
+                .sortedByDescending { it.second }
+                .drop(MAX_FILES)
+                .forEach { (uri, _) ->
+                    runCatching { context.contentResolver.delete(uri, null, null) }
+                }
+        }
     }
 
     /** 最近崩溃全文（新到旧拼接），无则 null。 */
@@ -139,10 +197,16 @@ object CrashLog {
     fun count(context: Context): Int =
         dir(context).listFiles()?.count { it.name.startsWith("crash-") } ?: 0
 
+    /** 清空：私有目录与下载目录两份都删，不留下载目录残份。 */
     fun clear(context: Context) {
         dir(context).listFiles()
             ?.filter { it.name.startsWith("crash-") }
             ?.forEach { it.delete() }
+        runCatching {
+            downloadsEntries(context).forEach { (uri, _) ->
+                runCatching { context.contentResolver.delete(uri, null, null) }
+            }
+        }
     }
 
     /**

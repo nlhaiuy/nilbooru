@@ -1,7 +1,6 @@
 package com.nlhaiuy.nilbooru
 
 import android.Manifest
-import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,7 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.core.app.ActivityCompat
+import androidx.activity.result.ActivityResultLauncher
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
@@ -25,16 +24,21 @@ object DownloadNotify {
 
     fun originalId(postId: Long): Int = 4200 + (postId % 10_000).toInt()
 
-    fun requestPermission(activity: Activity) {
+    /**
+     * 通知权限走官方 ActivityResult API：MainActivity 在 onCreate
+     * 注册 launcher 并交给这里，调用方只调 requestPermission(context)。
+     * 未注册（异常路径）时静默跳过，下载照常、只是通知不显示。
+     */
+    var permissionLauncher: ActivityResultLauncher<String>? = null
+
+    fun requestPermission(context: Context) {
         if (Build.VERSION.SDK_INT < 33) return
-        if (ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
         ) return
-        ActivityCompat.requestPermissions(
-            activity,
-            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-            4100,
-        )
+        permissionLauncher?.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun ensureChannel(context: Context) {

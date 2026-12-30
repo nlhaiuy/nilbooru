@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.getValue
@@ -94,7 +93,7 @@ class UpdateController(
     init {
         val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
         versionName = info.versionName ?: "?"
-        versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+        versionCode = info.longVersionCode
     }
 
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
@@ -161,7 +160,7 @@ class UpdateController(
             }
             status = "发现新版 ${release.tag}，正在下载…"
             if (!manual) downloadProgress = if (release.apkSize > 0) 0f else -1f
-            activityRef.get()?.let { DownloadNotify.requestPermission(it) }
+            DownloadNotify.requestPermission(appContext)
             val apk = downloadViaService(release, showProgress = !manual)
             downloaded = apk
             if (!manual) downloadProgress = 1f

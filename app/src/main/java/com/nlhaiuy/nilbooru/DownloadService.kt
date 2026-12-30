@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
-import android.os.Build
 import android.os.IBinder
 import android.provider.MediaStore
 import androidx.core.app.NotificationManagerCompat
@@ -256,11 +255,8 @@ class DownloadService : Service() {
         }
 
     private fun startForegroundCompat(id: Int, notification: Notification) {
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(id, notification)
-        }
+        // minSdk 31，前台服务类型参数恒可用
+        startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 
     private fun reportProgress(
@@ -338,42 +334,31 @@ class DownloadService : Service() {
         val fileSize = intent.getLongExtra(EXTRA_TOTAL, -1)
         val fileName = "danbooru_$postId.$ext"
         val resolver = contentResolver
-        val isQ = Build.VERSION.SDK_INT >= 29
+        // minSdk 31，MediaStore 分区存储（RELATIVE_PATH/IS_PENDING）恒可用
         val collection: Uri
         val relativePath: String
         when {
             ext == "mp4" || ext == "webm" -> {
-                collection = if (isQ) {
-                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                } else {
-                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                }
+                collection = MediaStore.Video.Media
+                    .getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 relativePath = "Movies/nilbooru"
             }
             ext == "zip" -> {
-                collection = if (isQ) {
-                    MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                } else {
-                    MediaStore.Files.getContentUri("external")
-                }
+                collection = MediaStore.Downloads
+                    .getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 relativePath = "Download/nilbooru"
             }
             else -> {
-                collection = if (isQ) {
-                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                } else {
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                }
+                collection = MediaStore.Images.Media
+                    .getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 relativePath = "Pictures/nilbooru"
             }
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType(ext))
-            if (isQ) {
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val uri = resolver.insert(collection, values)
             ?: throw DanbooruException("无法在相册创建文件")
@@ -398,11 +383,9 @@ class DownloadService : Service() {
                 throw DanbooruException("下载失败（HTTP ${result.code}）")
             }
             doneBytes = result.doneBytes
-            if (isQ) {
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-            }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
         } catch (e: Exception) {
             runCatching { resolver.delete(uri, null, null) }
             throw e

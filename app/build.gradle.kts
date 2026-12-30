@@ -71,7 +71,13 @@ android {
         aidl = true
     }
     lint {
-        abortOnError = false
+        // lint 开启：error 级问题使构建失败（assembleRelease 的
+        // lintVital 同样生效）；warning 不阻断。无 baseline 文件
+        // （声明：本地无 SDK 无法生成基线，存量 warning 如实保留
+        // 在报告里，不靠基线掩盖；新 error 必须修）
+        abortOnError = true
+        warningsAsErrors = false
+        checkReleaseBuilds = true
     }
 }
 

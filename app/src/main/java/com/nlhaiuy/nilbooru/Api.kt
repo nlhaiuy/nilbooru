@@ -57,9 +57,6 @@ data class Post(
         get() = variantUrl("sample") ?: variantUrl("720x720") ?: variantUrl("360x360")
             ?: variantUrl("180x180") ?: previewUrl
 
-    /** 查看器占位与网格同一张图（sample，同缓存键），共享转场不断。 */
-    val placeholderUrl: String? get() = gridUrl
-
     /**
      * 查看器静态图默认档：sample；无 sample 退 original（小图本身即原图）。
      */
@@ -671,15 +668,6 @@ class DanbooruApi {
 
     suspend fun deleteSavedSearch(id: Long, auth: Pair<String, String>) {
         request("DELETE", "/saved_searches/$id.json", auth = auth)
-    }
-
-    suspend fun votePost(postId: Long, score: Int, auth: Pair<String, String>) {
-        request(
-            "POST",
-            "/posts/$postId/votes.json",
-            mapOf("score" to score.toString()),
-            auth,
-        )
     }
 
     suspend fun fetchFavoriteGroups(username: String): List<FavoriteGroup> =
