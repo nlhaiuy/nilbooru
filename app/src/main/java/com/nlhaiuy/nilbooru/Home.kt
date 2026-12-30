@@ -28,6 +28,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -216,6 +220,8 @@ fun HomeScreen(
     onBrowseGroup: (Long, String) -> Unit = { _, _ -> },
     onOpenSavedSearch: (String) -> Unit = {},
     showMessage: (String) -> Unit = {},
+    /** 顶栏实测高度；0 = 尚未测到，用估算兜底一帧。 */
+    topChromeHeight: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     val isSearch = feed.query.isSearch
 
@@ -247,8 +253,13 @@ fun HomeScreen(
     Box {
     Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        // 顶栏带排序分段时更高（图库/标签搜索），收藏页只有标题行
-        val gridTopPadding = statusTop + if (showSort) 120.dp else 68.dp
+        // 网格顶部留白 = 顶栏实测高度 + 间隔；未测到时估算兜底
+        // （估算值自估：带排序分段约 status+120、只有标题约 status+68）
+        val gridTopPadding = if (topChromeHeight > 0.dp) {
+            topChromeHeight + 12.dp
+        } else {
+            statusTop + if (showSort) 120.dp else 68.dp
+        }
         // 网格底部留白按 demo：底栏 insets + surfaceHeight + bottomMargin
         val gridBottomPadding = bottomContentPadding()
 
@@ -268,7 +279,9 @@ fun HomeScreen(
                 // 保存的搜索在收藏页（分组之下、图片流之上），未登录本地也照常显示
                 val showSaved = tab == HomeTab.FAV && !isSearch && savedSearches.isNotEmpty()
                 LazyVerticalStaggeredGrid(
-                    columns = StaggeredGridCells.Fixed(2),
+                    // 列数自适应：最小格宽 160dp（自估，竖屏手机 2 列、
+                    // 横屏/平板自动增列），不再写死 2 列
+                    columns = StaggeredGridCells.Adaptive(160.dp),
                     state = gridState,
                     contentPadding = PaddingValues(
                         start = 8.dp,
@@ -278,7 +291,11 @@ fun HomeScreen(
                     ),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalItemSpacing = 8.dp,
-                    modifier = Modifier.fillMaxSize(),
+                    // 横屏刘海在侧边：网格横向让 cutout
+                    modifier = Modifier.fillMaxSize()
+                        .windowInsetsPadding(
+                            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+                        ),
                 ) {
                     if (showGroups) {
                         item(span = StaggeredGridItemSpan.FullLine, key = "favgroups") {
@@ -412,29 +429,8 @@ fun HomeScreen(
           }
         }
 
-        // 滚动边缘渐隐（iOS 26 scroll edge effect 近似：背景色渐变，不拦触摸）
-        Box(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(120.dp)
-                .background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        listOf(
-                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.88f),
-                            Color.Transparent,
-                        ),
-                    ),
-                ),
-        )
-        Box(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(110.dp)
-                .background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        listOf(
-                            Color.Transparent,
-                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.88f),
-                        ),
-                    ),
-                ),
-        )
+        ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
+        ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
 
         // 专用搜索页（iOS 26）：整屏实色页，底栏搜索框形变在页底
         AnimatedVisibility(
@@ -464,6 +460,33 @@ fun HomeScreen(
     }
 }
 
+/**
+ * 滚动边缘渐隐（iOS 26 scroll edge effect 近似：背景色渐变，
+ * 不拦触摸）。首页/设置/搜索页/黑名单子页统一用这一份，
+ * 高度 120/110 为自估（声明），与顶栏渐进模糊带叠加使用。
+ */
+@Composable
+internal fun ScrollEdgeFade(modifier: Modifier = Modifier, top: Boolean = true) {
+    Box(
+        modifier.fillMaxWidth().height(if (top) 120.dp else 110.dp)
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    if (top) {
+                        listOf(
+                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.88f),
+                            Color.Transparent,
+                        )
+                    } else {
+                        listOf(
+                            Color.Transparent,
+                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.88f),
+                        )
+                    },
+                ),
+            ),
+    )
+}
+
 @Composable
 private fun PostCard(
     post: Post,
@@ -476,6 +499,7 @@ private fun PostCard(
     val sharedModifier = with(sharedScope) {
         Modifier
             .fillMaxWidth()
+            // 宽高比钳制 0.4..2.2（自估，声明）：极端长图/宽图不占满整屏
             .aspectRatio(post.aspect.coerceIn(0.4f, 2.2f))
             .sharedElement(
                 rememberSharedContentState("post-${post.id}"),
@@ -684,6 +708,9 @@ private fun SearchPanel(
         Modifier.fillMaxSize()
             .background(GlasmioTheme.colors.groupedBackground)
             .statusBarsPadding()
+            .windowInsetsPadding(
+                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+            )
             .padding(horizontal = 16.dp)
             .padding(top = 12.dp, bottom = bottomContentPadding()),
     ) {
@@ -839,6 +866,9 @@ private fun SearchPanel(
             }
         }
     }
+    // 与首页一致的滚动边缘渐隐（建议列表滚动时边缘淡出）
+    ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
+    ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
     }
 }
 
@@ -904,12 +934,25 @@ fun SettingsScreen(
         )
     }
 
-    Box(Modifier.fillMaxSize().background(colors.groupedBackground)) {
+    // 标题行实测高度：内容顶部留白按它算，不再硬编码 status+68
+    var titleHeightPx by remember { mutableIntStateOf(0) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    Box(
+        Modifier.fillMaxSize().background(colors.groupedBackground)
+            .windowInsetsPadding(
+                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+            ),
+    ) {
         Column(
             Modifier.fillMaxSize()
                 .verticalScroll(scrollState)
                 .padding(
-                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp,
+                    top = if (titleHeightPx > 0) {
+                        with(density) { titleHeightPx.toDp() } + 16.dp
+                    } else {
+                        WindowInsets.statusBars.asPaddingValues()
+                            .calculateTopPadding() + 68.dp
+                    },
                     bottom = bottomContentPadding(),
                 ),
         ) {
@@ -1105,11 +1148,15 @@ fun SettingsScreen(
             }
         }
 
+        // 与首页一致的滚动边缘渐隐（标题行之下、内容之上）
+        ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
+        ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
         Row(
             Modifier.align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .androidx.compose.ui.layout.onSizeChanged { titleHeightPx = it.height },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // iOS 26 标题是纯文字，不套胶囊（层内玻璃只会退成假灰）
@@ -1124,9 +1171,8 @@ fun SettingsScreen(
         // 黑名单子页：设置内覆盖层，返回落设置（BackHandler 后注册优先于设置页的）
         BackHandler(enabled = blacklistOpen) { blacklistOpen = false }
         if (blacklistOpen) {
-            Column(
-                Modifier.fillMaxSize().background(colors.groupedBackground),
-            ) {
+            Box(Modifier.fillMaxSize().background(colors.groupedBackground)) {
+            Column(Modifier.fillMaxSize()) {
                 Row(
                     Modifier.fillMaxWidth()
                         .statusBarsPadding()
@@ -1199,6 +1245,9 @@ fun SettingsScreen(
                     }
                     Footer("含黑名单标签的帖子不在列表显示，长按标签可移除。登录后与账号同步。")
                 }
+            }
+            ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
+            ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
             }
         }
     }
@@ -1469,6 +1518,9 @@ fun HomeTopChrome(
         modifier
             .fillMaxWidth()
             .statusBarsPadding()
+            .windowInsetsPadding(
+                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+            )
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
         if (isSearch) {

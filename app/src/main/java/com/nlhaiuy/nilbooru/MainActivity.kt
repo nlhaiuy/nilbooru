@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Spacer
@@ -100,10 +101,15 @@ import androidx.paging.compose.collectAsLazyPagingItems
 /** 底栏位置按 Glasmio demo（SampleBottomBar）做法，底栏/搜索栏/内容留白共用一份。 */
 @Composable
 internal fun bottomBarInsets(style: GlasmioNavigationBarStyle): WindowInsets {
-    val safe = WindowInsets.navigationBars
-        .union(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom))
+    // displayCutout 让位审计：demo 只让底部；横屏刘海在左右侧，
+    // 底栏/搜索栏/顶栏/内容都要让横向 cutout，这里底栏补上
+    // （声明与 demo 的差异：cutout 横向让位，导航栏规则不变）
+    val cutout = WindowInsets.displayCutout
+        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+    val safe = WindowInsets.navigationBars.union(cutout)
     return if (style == GlasmioNavigationBarStyle.Horizontal) {
         safe.only(WindowInsetsSides.Bottom)
+            .union(cutout.only(WindowInsetsSides.Horizontal))
     } else safe
 }
 
@@ -123,8 +129,14 @@ internal fun bottomContentPadding(): Dp {
 }
 
 /** demo floatingSearchSideMargin（库内 internal，按原公式复刻）：静止 20dp，键盘升起插值收窄到 8dp。 */
-private fun floatingSearchSideMargin(imeBottom: Int, sourceBottom: Int, targetBottom: Int): Dp {
-    val resting = GlasmioAdaptiveNavigationDefaults.PortraitLayoutSideMargin
+private fun floatingSearchSideMargin(
+    imeBottom: Int,
+    sourceBottom: Int,
+    targetBottom: Int,
+    style: GlasmioNavigationBarStyle,
+): Dp {
+    // 静止边距跟随底栏：竖屏 20dp、横屏 36dp（此前横屏仍 20，与底栏不对齐）
+    val resting = bottomBarSideMargin(style)
     val keyboard = 8.dp
     if (imeBottom <= 0) return resting
     if (minOf(sourceBottom, targetBottom) > 0) return keyboard
@@ -148,6 +160,7 @@ private fun Modifier.floatingSearchPosition(
     imeTarget: WindowInsets,
     navigationBars: WindowInsets,
     displayCutout: WindowInsets,
+    style: GlasmioNavigationBarStyle,
 ): Modifier = layout { measurable, constraints ->
     val imeBottom = ime.getBottom(this)
     val restingBottom = maxOf(
@@ -158,10 +171,13 @@ private fun Modifier.floatingSearchPosition(
     val demoBottom = maxOf(restingBottom, if (imeBottom > 0) imeBottom + 8.dp.roundToPx() else 0)
     val bottomPadding = (demoBottom - imeBottom).coerceAtLeast(0)
     val sideMargin = floatingSearchSideMargin(
-        imeBottom, imeSource.getBottom(this), imeTarget.getBottom(this),
+        imeBottom, imeSource.getBottom(this), imeTarget.getBottom(this), style,
     ).roundToPx().coerceAtMost(constraints.maxWidth / 2)
-    val left = sideMargin + navigationBars.getLeft(this, layoutDirection)
-    val right = sideMargin + navigationBars.getRight(this, layoutDirection)
+    // 横向让位：导航栏 + 刘海（横屏 cutout 在侧边）
+    val left = sideMargin + navigationBars.getLeft(this, layoutDirection) +
+        displayCutout.getLeft(this, layoutDirection)
+    val right = sideMargin + navigationBars.getRight(this, layoutDirection) +
+        displayCutout.getRight(this, layoutDirection)
     val placeable = measurable.measure(
         constraints.offset(horizontal = -(left + right), vertical = -bottomPadding),
     )
@@ -169,6 +185,9 @@ private fun Modifier.floatingSearchPosition(
         placeable.place(left, 0)
     }
 }
+
+/** 底栏恒展开的 compactProgress（收缩接线已删，见底栏处声明）。 */
+private val ExpandedNavCompact = mutableFloatStateOf(0f)
 
 class MainActivity : ComponentActivity() {
     // 状态层 ViewModel：配置变更不重建，SavedStateHandle 恢复进程回收
@@ -439,7 +458,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     // Chrome 层：页面整体录制进 pageBackdrop（demo 的 navigationBackdrop，
     //   layerBackdrop reuseContent），顶栏/底栏/搜索栏/横幅/提示在录制层外，
     //   经 GlasmioBackdropProvider(chromeBackdrop) 采样页面真折射；
-    //   sheet 等跨窗口表面经 LocalBlurBackdrop 采样 detached 扁平源（demo modalBackdrop）。
+    //   LocalBlurBackdrop 提供 detached 扁平源（demo modalBackdrop）：
+    //   三处 sheet 已统一实色、显式传 canvas backdrop 不读它；保留
+    //   提供是给 GlasmioMenu 等内部读 LocalBlurBackdrop 的弹出层，
+    //   删掉会让菜单退回默认空采样（声明保留原因，非无用接线）。
     // 不变量：玻璃控件绝不采样包含自身的录制层（递归采样→原生栈溢出，
     // compare-108/110 SIGSEGV）。页内控件采样纯色源、chrome 采样页面录制，
     // 两者都不包含自身。
@@ -449,6 +471,8 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     val rawImeTarget = WindowInsets.imeAnimationTarget
     val rawNavigationBars = WindowInsets.navigationBars
     val rawDisplayCutout = WindowInsets.displayCutout
+    // 顶栏实测高度（px）：网格顶部留白按它算，不再硬编码 120/68
+    var topChromeHeightPx by remember { mutableIntStateOf(0) }
     val pageBackdrop = rememberLayerBackdrop()
     val chromeBackdrop = rememberSharedGlassBackdrop(pageBackdrop, pageBackdrop)
     val modalBackdrop = rememberDetachedSharedGlassBackdrop(chromeBackdrop) { true }
@@ -593,6 +617,9 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             )
                         },
                         showMessage = showMessage,
+                        topChromeHeight = with(LocalDensity.current) {
+                            topChromeHeightPx.toDp()
+                        },
                     )
                     }
                 } else {
@@ -693,13 +720,12 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
             // 顶栏下渐进模糊带采样页面录制，标题/分段/筛选钮在任何图片上可读。
             // 差异：未换 demo 整套 NavigationScaffold/HeaderSpec（与共享转场冲突），
             // 模糊带常开（网格图始终滚到顶栏下），高度随顶栏实测 + 渐隐延伸。
-            var chromeHeightPx by remember { mutableIntStateOf(0) }
             val density = LocalDensity.current
             Box(Modifier.fillMaxWidth()) {
-                if (chromeHeightPx > 0) {
+                if (topChromeHeightPx > 0) {
                     Box(
                         Modifier.fillMaxWidth()
-                            .height(with(density) { chromeHeightPx.toDp() } + 28.dp)
+                            .height(with(density) { topChromeHeightPx.toDp() } + 28.dp)
                             .progressiveBlurBackdrop(chromeBackdrop, progress = 1f)
                             // demo 靠 scrollEdgeContentFade 把顶栏下内容淡向背景色；
                             // 这里等价用背景色渐变罩，保证文字对比度
@@ -714,7 +740,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             ),
                     )
                 }
-                Box(Modifier.onSizeChanged { chromeHeightPx = it.height }) {
+                Box(Modifier.onSizeChanged { topChromeHeightPx = it.height }) {
             HomeTopChrome(
                 isSearch = feed.query.isSearch,
                 searchTitle = feed.query.title,
@@ -736,12 +762,16 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         val bottomBarStyle = glasmioNavigationBarStyle()
         val bottomBarInsets = bottomBarInsets(bottomBarStyle)
         val bottomBarMargin = glasmioNavigationBarBottomMargin(bottomBarInsets)
-        val navCompact = remember { mutableFloatStateOf(0f) }
         AnimatedVisibility(
             visible = !viewerOpen && !searchPanelOpen,
             enter = fadeIn(tween(150)),
             exit = fadeOut(tween(100)),
-            modifier = Modifier.align(Alignment.BottomCenter),
+            modifier = Modifier.align(Alignment.BottomCenter)
+                // 键盘升起底栏不抬：根部 imePadding 抬高了整个容器，
+                // 底栏反向平移 ime 高度回到屏幕底（被键盘盖住，
+                // 与 iOS 键盘升起时 tab bar 不跟随一致）；页面内容
+                // 与搜索栏仍按 imePadding/demo 公式让位，不受影响
+                .graphicsLayer { translationY = rawIme.getBottom(this).toFloat() },
         ) {
             GlasmioNavigationBarWithTrailingItem(
                 items = listOf(
@@ -808,8 +838,11 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         }
                     }
                 },
+                // 底栏收缩（iOS 26 滚动收缩）未接真、已删除接线并声明：
+                // 恒展开（compactProgress 恒 0），onExpand 永不触发。
+                // 要接真需网格/设置滚动方向驱动，属新功能不在本批。
                 onExpand = {},
-                compactProgress = navCompact,
+                compactProgress = ExpandedNavCompact,
                 style = bottomBarStyle,
                 compactSize = CompactBottomControlSize,
                 backdrop = GlasmioLocalBackdrop.current,
@@ -848,7 +881,8 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 },
                 modifier = Modifier.fillMaxWidth()
                     .floatingSearchPosition(
-                        rawIme, rawImeSource, rawImeTarget, rawNavigationBars, rawDisplayCutout,
+                        rawIme, rawImeSource, rawImeTarget, rawNavigationBars,
+                        rawDisplayCutout, bottomBarStyle,
                     ),
             )
         }

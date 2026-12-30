@@ -58,6 +58,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -138,19 +140,29 @@ import me.saket.telephoto.zoomable.rememberZoomableImageState
 import me.saket.telephoto.zoomable.rememberZoomableState
 import androidx.paging.compose.LazyPagingItems
 
-// Danbooru 标签分类色（浅色底可读的深色版站点色）
+// Danbooru 标签分类色：浅色底用深色版站点色；深色底改亮色版
+// （自估提亮，保证深色 groupedBackground 上可读，声明）
 val TagColorGeneral = Color(0xFF0066CC)
 val TagColorArtist = Color(0xFFCC0000)
 val TagColorCopyright = Color(0xFFAA00AA)
 val TagColorCharacter = Color(0xFF007700)
 val TagColorMeta = Color(0xFFB25F00)
+private val TagColorGeneralDark = Color(0xFF5EA8FF)
+private val TagColorArtistDark = Color(0xFFFF7A72)
+private val TagColorCopyrightDark = Color(0xFFE58AE5)
+private val TagColorCharacterDark = Color(0xFF5FD35F)
+private val TagColorMetaDark = Color(0xFFFFB25E)
 
-fun tagCategoryColor(category: Int): Color = when (category) {
-    1 -> TagColorArtist
-    3 -> TagColorCopyright
-    4 -> TagColorCharacter
-    5 -> TagColorMeta
-    else -> TagColorGeneral
+@Composable
+fun tagCategoryColor(category: Int): Color {
+    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    return when (category) {
+        1 -> if (dark) TagColorArtistDark else TagColorArtist
+        3 -> if (dark) TagColorCopyrightDark else TagColorCopyright
+        4 -> if (dark) TagColorCharacterDark else TagColorCharacter
+        5 -> if (dark) TagColorMetaDark else TagColorMeta
+        else -> if (dark) TagColorGeneralDark else TagColorGeneral
+    }
 }
 
 /** 视频控制条状态：播放器在页内、控制条在屏幕底栏上方，靠它共享。 */
@@ -329,6 +341,9 @@ fun ViewerScreen(
     // 上下都跟手，松手按位置阈值+速度投影落锚点；横向翻页由 pager 方向判定胜出；
     // 缩放/详情打开时禁用。下滑时整页随进度渐隐，露出底下网格。
     val density = LocalDensity.current
+    // 手势锚点/阈值/spring 均为自估（iOS 无公开数值，声明）：
+    // 上滑 96dp 进详情、下滑 128dp 关闭、位置阈值 48dp、
+    // spring 阻尼 0.9/刚度 300（接近临界阻尼不回弹过头）
     val detailAnchorPx = with(density) { 96.dp.toPx() }
     val closeAnchorPx = with(density) { 128.dp.toPx() }
     val dragState = remember(density) {
@@ -463,7 +478,14 @@ fun ViewerScreen(
             exit = fadeOut(tween(120)),
             modifier = Modifier.fillMaxSize(),
         ) {
-            Column(Modifier.fillMaxSize()) {
+            Column(
+                Modifier.fillMaxSize()
+                    .androidx.compose.foundation.layout.windowInsetsPadding(
+                        WindowInsets.displayCutout.only(
+                            androidx.compose.foundation.layout.WindowInsetsSides.Horizontal,
+                        ),
+                    ),
+            ) {
                 // 顶部悬浮：玻璃返回圆钮 + 玻璃胶囊（#id 与页码）
                 Row(
                     Modifier.fillMaxWidth()
@@ -566,8 +588,13 @@ fun ViewerScreen(
                         )
                     }
                 }
-                // 底部悬浮玻璃操作胶囊：与首页标签栏同规格（高 62、距边/底 21，实测值）
-                val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                // 底部悬浮操作胶囊：规格直接取底栏 style 实测值
+                // （surfaceHeight/边距/bottomMargin+insets），与首页
+                // 标签栏恒同规格，不再硬编码 62/21
+                val barStyle = io.github.neoruaa.glasmio.scaffold.glasmioNavigationBarStyle()
+                val barInsets = bottomBarInsets(barStyle)
+                val barBottom = barInsets.asPaddingValues().calculateBottomPadding() +
+                    io.github.neoruaa.glasmio.scaffold.glasmioNavigationBarBottomMargin(barInsets)
                 Row(
                     Modifier.fillMaxWidth()
                         .then(
@@ -582,9 +609,9 @@ fun ViewerScreen(
                                 }
                             },
                         )
-                        .padding(horizontal = 21.dp)
-                        .padding(bottom = maxOf(21.dp, navBottom + 4.dp))
-                        .height(62.dp)
+                        .padding(horizontal = bottomBarSideMargin(barStyle))
+                        .padding(bottom = barBottom)
+                        .height(barStyle.surfaceHeight)
                         .clip(RoundedCornerShape(50))
                         .background(GlasmioTheme.colors.elevatedBackground.copy(alpha = 0.92f))
                         .padding(horizontal = 8.dp),
@@ -1225,11 +1252,11 @@ private fun DetailContent(
             }
         }
         val groups = listOf(
-            Triple("画师", post.artistTags, TagColorArtist),
-            Triple("作品", post.copyrightTags, TagColorCopyright),
-            Triple("角色", post.characterTags, TagColorCharacter),
-            Triple("普通", post.generalTags, TagColorGeneral),
-            Triple("元标签", post.metaTags, TagColorMeta),
+            Triple("画师", post.artistTags, tagCategoryColor(1)),
+            Triple("作品", post.copyrightTags, tagCategoryColor(3)),
+            Triple("角色", post.characterTags, tagCategoryColor(4)),
+            Triple("普通", post.generalTags, tagCategoryColor(0)),
+            Triple("元标签", post.metaTags, tagCategoryColor(5)),
         )
         for ((label, tags, color) in groups) {
             if (tags.isEmpty()) continue
