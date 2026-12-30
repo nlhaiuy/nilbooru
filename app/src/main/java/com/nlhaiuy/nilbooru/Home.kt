@@ -246,6 +246,7 @@ fun HomeScreen(
     loginName: String? = null,
     apiKey: String? = null,
     onBrowseGroup: (Long, String) -> Unit = { _, _ -> },
+    onOpenSavedSearch: (String) -> Unit = {},
     showMessage: (String) -> Unit = {},
 ) {
     val isSearch = feed.query.isSearch
@@ -301,6 +302,8 @@ fun HomeScreen(
                 // 收藏为空/加载中/失败时分组照常显示，不被空状态吞掉
                 val showGroups = tab == HomeTab.FAV && !isSearch &&
                     loginName != null && apiKey != null
+                // 保存的搜索在收藏页（分组之下、图片流之上），未登录本地也照常显示
+                val showSaved = tab == HomeTab.FAV && !isSearch && savedSearches.isNotEmpty()
                 LazyVerticalStaggeredGrid(
                     columns = StaggeredGridCells.Fixed(2),
                     state = gridState,
@@ -326,11 +329,24 @@ fun HomeScreen(
                             )
                         }
                     }
+                    if (showSaved) {
+                        item(span = StaggeredGridItemSpan.FullLine, key = "savedsearches") {
+                            SavedSearchSection(
+                                savedSearches = savedSearches,
+                                savedSearchSeen = savedSearchSeen,
+                                onMarkSavedSeen = onMarkSavedSeen,
+                                onOpenSavedSearch = onOpenSavedSearch,
+                                onDeleteSavedSearch = onDeleteSavedSearch,
+                                loginName = loginName,
+                                apiKey = apiKey,
+                            )
+                        }
+                    }
                     if (feed.posts.isEmpty()) {
                         item(span = StaggeredGridItemSpan.FullLine, key = "state") {
                             Box(
                                 Modifier.fillMaxWidth()
-                                    .heightIn(min = if (showGroups) 280.dp else 560.dp)
+                                    .heightIn(min = if (showGroups || showSaved) 280.dp else 560.dp)
                                     .padding(horizontal = 24.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -436,11 +452,7 @@ fun HomeScreen(
             SearchPanel(
                 loginName = loginName,
                 apiKey = apiKey,
-                savedSearches = savedSearches,
-                savedSearchSeen = savedSearchSeen,
-                onMarkSavedSeen = onMarkSavedSeen,
                 onSaveSearch = onSaveSearch,
-                onDeleteSavedSearch = onDeleteSavedSearch,
                 tagData = tagData,
                 input = searchInput,
                 onInputChange = onSearchInputChange,
@@ -551,11 +563,7 @@ private fun PostCard(
 private fun SearchPanel(
     loginName: String? = null,
     apiKey: String? = null,
-    savedSearches: List<String>,
     onSaveSearch: (String) -> Unit,
-    onDeleteSavedSearch: (String) -> Unit,
-    savedSearchSeen: Map<String, Long> = emptyMap(),
-    onMarkSavedSeen: (String, Long) -> Unit = { _, _ -> },
     tagData: TagDataController,
     input: String,
     onInputChange: (String) -> Unit,
@@ -630,33 +638,6 @@ private fun SearchPanel(
             relatedUnknown = true
         }
     }
-    // 保存的搜索看更新：打开面板时逐条查最新帖，与上次看到的 id 比较
-    var savedNewCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    var savedLatestIds by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
-    LaunchedEffect(savedSearches) {
-        if (savedSearches.isEmpty()) return@LaunchedEffect
-        val counts = mutableMapOf<String, Int>()
-        val latests = mutableMapOf<String, Long>()
-        for (saved in savedSearches) {
-            val posts = withContext(Dispatchers.IO) {
-                runCatching {
-                    DanbooruApi.fetchPosts(saved, 1, 20, login = loginName, apiKey = apiKey)
-                }.getOrDefault(emptyList())
-            }
-            val latest = posts.maxOfOrNull { it.id } ?: continue
-            latests[saved] = latest
-            val seen = savedSearchSeen[saved]
-            if (seen == null) {
-                // 首次见到：记基线，不报更新
-                onMarkSavedSeen(saved, latest)
-            } else {
-                counts[saved] = posts.count { it.id > seen }
-            }
-        }
-        savedNewCounts = counts
-        savedLatestIds = latests
-    }
-
     LaunchedEffect(input, tagData.readyVersion) {
         val query = input.trim()
         if (query.isEmpty()) {
@@ -858,45 +839,6 @@ private fun SearchPanel(
                 }
             }
         }
-        if (input.isBlank() && savedSearches.isNotEmpty()) {
-            Text(
-                "保存的搜索",
-                color = GlasmioTheme.colors.secondaryContent,
-                style = GlasmioTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
-            )
-            for (saved in savedSearches) {
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        saved,
-                        color = GlasmioTheme.colors.accent,
-                        style = GlasmioTheme.typography.bodyLarge,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f)
-                            .clickable {
-                                savedLatestIds[saved]?.let { onMarkSavedSeen(saved, it) }
-                                onExecute(splitSearchQuery(saved))
-                            },
-                    )
-                    val newCount = savedNewCounts[saved] ?: 0
-                    if (newCount > 0) {
-                        Text(
-                            if (newCount >= 20) "20+ 新" else "$newCount 新",
-                            color = Color.White,
-                            style = GlasmioTheme.typography.labelSmall,
-                            modifier = Modifier
-                                .background(GlasmioTheme.colors.destructive, RoundedCornerShape(50))
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                        )
-                        Spacer(Modifier.size(6.dp))
-                    }
-                    GlasmioButton(onClick = { onDeleteSavedSearch(saved) }, size = GlasmioButtonSize.Small, destructive = true) { Text("删除") }
-                }
-            }
-        }
         if (input.isBlank() || suggestions.isEmpty()) {
             Spacer(Modifier.weight(1f))
         }
@@ -946,8 +888,6 @@ fun SettingsScreen(
     showMessage: (String) -> Unit,
     blacklistTags: Set<String> = emptySet(),
     onBlacklistChange: (Set<String>) -> Unit = {},
-    savedSearches: List<String> = emptyList(),
-    onDeleteSavedSearch: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1084,26 +1024,6 @@ fun SettingsScreen(
                 }
             }
             Footer("含黑名单标签的帖子不在列表显示，点标签可移除。登录后与账号同步。")
-
-            Section("保存的搜索") {
-                if (savedSearches.isEmpty()) {
-                    GlasmioListRow("暂无，在搜索面板保存", showTopSeparator = false, showDisclosure = false)
-                } else {
-                    for ((index, saved) in savedSearches.withIndex()) {
-                        GlasmioListRow(
-                            title = saved,
-                            showTopSeparator = index > 0,
-                            trailing = {
-                                GlasmioButton(
-                                    onClick = { onDeleteSavedSearch(saved) },
-                                    size = GlasmioButtonSize.Small,
-                                    destructive = true,
-                                ) { Text("删除") }
-                            },
-                        )
-                    }
-                }
-            }
 
             Section("图片缓存") {
                 GlasmioListRow(
@@ -1244,6 +1164,92 @@ fun SettingsScreen(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
             )
+        }
+    }
+}
+
+/**
+ * 保存的搜索（收藏页，分组卡片之下）：与分组同款 grouped list，
+ * 红色「N 新」角标，进收藏页时逐条查最新帖与上次看到的 id 比较；
+ * 点按执行搜索并标记已看清角标，删除走账号同步删除。
+ */
+@Composable
+private fun SavedSearchSection(
+    savedSearches: List<String>,
+    savedSearchSeen: Map<String, Long>,
+    onMarkSavedSeen: (String, Long) -> Unit,
+    onOpenSavedSearch: (String) -> Unit,
+    onDeleteSavedSearch: (String) -> Unit,
+    loginName: String?,
+    apiKey: String?,
+) {
+    var savedNewCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var savedLatestIds by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    LaunchedEffect(savedSearches, loginName, apiKey) {
+        if (savedSearches.isEmpty()) return@LaunchedEffect
+        val counts = mutableMapOf<String, Int>()
+        val latests = mutableMapOf<String, Long>()
+        for (saved in savedSearches) {
+            val posts = withContext(Dispatchers.IO) {
+                runCatching {
+                    DanbooruApi.fetchPosts(saved, 1, 20, login = loginName, apiKey = apiKey)
+                }.getOrDefault(emptyList())
+            }
+            val latest = posts.maxOfOrNull { it.id } ?: continue
+            latests[saved] = latest
+            val seen = savedSearchSeen[saved]
+            if (seen == null) {
+                // 首次见到：记基线，不报更新
+                onMarkSavedSeen(saved, latest)
+            } else {
+                counts[saved] = posts.count { it.id > seen }
+            }
+        }
+        savedNewCounts = counts
+        savedLatestIds = latests
+    }
+    Column {
+        Text(
+            "保存的搜索",
+            color = GlasmioTheme.colors.secondaryContent,
+            style = GlasmioTheme.typography.titleSmall,
+            modifier = Modifier.padding(top = 2.dp, bottom = 6.dp, start = 4.dp),
+        )
+        GlasmioGroupedList {
+            for ((index, saved) in savedSearches.withIndex()) {
+                GlasmioListRow(
+                    title = saved,
+                    showTopSeparator = index > 0,
+                    onClick = {
+                        savedLatestIds[saved]?.let { onMarkSavedSeen(saved, it) }
+                        onOpenSavedSearch(saved)
+                    },
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val newCount = savedNewCounts[saved] ?: 0
+                            if (newCount > 0) {
+                                Text(
+                                    if (newCount >= 20) "20+ 新" else "$newCount 新",
+                                    color = Color.White,
+                                    style = GlasmioTheme.typography.labelSmall,
+                                    modifier = Modifier
+                                        .background(
+                                            GlasmioTheme.colors.destructive,
+                                            RoundedCornerShape(50),
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                                Spacer(Modifier.size(6.dp))
+                            }
+                            GlasmioButton(
+                                onClick = { onDeleteSavedSearch(saved) },
+                                size = GlasmioButtonSize.Small,
+                                destructive = true,
+                            ) { Text("删除") }
+                        }
+                    },
+                )
+            }
         }
     }
 }

@@ -182,7 +182,7 @@ private fun AppRoot(activity: MainActivity) {
     }
 
     // 账号同步：黑名单/保存搜索与 Danbooru 账号合并（并集），本地多出的推回账号。
-    // 保存搜索即标签订阅，新帖徽标在搜索面板显示。
+    // 保存搜索即标签订阅，新帖徽标在收藏页显示。
     LaunchedEffect(loginName, apiKey) {
         val name = loginName
         val key = apiKey
@@ -327,8 +327,13 @@ private fun AppRoot(activity: MainActivity) {
     LaunchedEffect(pendingGridScroll, viewerOpen, feed.posts.size) {
         val target = pendingGridScroll
         if (target != null && !viewerOpen && feed.posts.isNotEmpty()) {
-            // 收藏页分组表头占网格第 0 位，帖子下标整体后移一位
-            val headerOffset = if (tab == HomeTab.FAV && !feed.query.isSearch) 1 else 0
+            // 收藏页分组/保存的搜索表头占网格前几位，帖子下标整体后移
+            val headerOffset = if (tab == HomeTab.FAV && !feed.query.isSearch) {
+                (if (loginName != null && apiKey != null) 1 else 0) +
+                    (if (savedSearches.isNotEmpty()) 1 else 0)
+            } else {
+                0
+            }
             val gridIndex = if (target == 0) 0 else target + headerOffset
             gridState.scrollToItem(
                 gridIndex.coerceIn(0, feed.posts.lastIndex + headerOffset),
@@ -440,6 +445,14 @@ private fun AppRoot(activity: MainActivity) {
                             )
                             pendingGridScroll = 0
                         },
+                        onOpenSavedSearch = { saved ->
+                            // 保存的搜索在收藏页内打开，返回落点仍是收藏
+                            tab = HomeTab.FAV
+                            settingsOpen = false
+                            searchPanelOpen = false
+                            feed.load(searchQuery(splitSearchQuery(saved), RatingFilter.ALL))
+                            pendingGridScroll = 0
+                        },
                         showMessage = showMessage,
                     )
                 } else {
@@ -529,8 +542,6 @@ private fun AppRoot(activity: MainActivity) {
                         }
                     }
                 },
-                savedSearches = savedSearches,
-                onDeleteSavedSearch = { saved -> deleteSavedSearchEverywhere(saved) },
             )
         }
         }
