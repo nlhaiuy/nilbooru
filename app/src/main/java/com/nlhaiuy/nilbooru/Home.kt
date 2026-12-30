@@ -291,13 +291,10 @@ fun HomeScreen(
     Box {
     Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         // 顶栏带排序分段时更高（图库/标签搜索），收藏页只有标题行
         val gridTopPadding = statusTop + if (showSort) 120.dp else 68.dp
-        // iOS 26 标签栏实测：胶囊高 62、距屏底 21（苹果不公布尺寸，真机实测值）；
-        // 三键导航时避开导航键。网格底部留白 = 底距 + 胶囊高 + 12
-        val bottomBarGap = maxOf(21.dp, navBottom + 4.dp)
-        val gridBottomPadding = bottomBarGap + 74.dp
+        // 网格底部留白按 demo：底栏 insets + surfaceHeight + bottomMargin
+        val gridBottomPadding = bottomContentPadding()
 
         Box(Modifier.fillMaxSize()) {
           // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退），如重试按钮走实色
@@ -704,7 +701,7 @@ private fun SearchPanel(
             .background(GlasmioTheme.colors.groupedBackground)
             .statusBarsPadding()
             .padding(horizontal = 16.dp)
-            .padding(top = 12.dp, bottom = 86.dp),
+            .padding(top = 12.dp, bottom = bottomContentPadding()),
     ) {
         if (!filter.isDefault) {
             Text(
@@ -926,11 +923,7 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(
                     top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp,
-                    bottom = maxOf(
-                        21.dp,
-                        WindowInsets.navigationBars.asPaddingValues()
-                            .calculateBottomPadding() + 4.dp,
-                    ) + 74.dp,
+                    bottom = bottomContentPadding(),
                 ),
         ) {
             Section("Danbooru 账号") {
@@ -1170,11 +1163,7 @@ fun SettingsScreen(
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp)
                         .padding(
-                            bottom = maxOf(
-                                21.dp,
-                                WindowInsets.navigationBars.asPaddingValues()
-                                    .calculateBottomPadding() + 4.dp,
-                            ) + 74.dp,
+                            bottom = bottomContentPadding(),
                         ),
                 ) {
                     Row(

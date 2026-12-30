@@ -50,8 +50,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.material3.Text
@@ -68,7 +74,11 @@ import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
 import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.scaffold.GlasmioAdaptiveNavigationDefaults
 import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationBarWithTrailingItem
+import io.github.neoruaa.glasmio.scaffold.glasmioNavigationBarBottomMargin
+import io.github.neoruaa.glasmio.scaffold.glasmioNavigationBarStyle
+import io.github.neoruaa.glasmio.ui.GlasmioNavigationBarStyle
 import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
 import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
 import io.github.neoruaa.glasmio.ui.GlasmioSearchToken
@@ -77,6 +87,31 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** 底栏位置按 Glasmio demo（SampleBottomBar）做法，底栏/搜索栏/内容留白共用一份。 */
+@Composable
+internal fun bottomBarInsets(style: GlasmioNavigationBarStyle): WindowInsets {
+    val safe = WindowInsets.navigationBars
+        .union(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom))
+    return if (style == GlasmioNavigationBarStyle.Horizontal) {
+        safe.only(WindowInsetsSides.Bottom)
+    } else safe
+}
+
+/** 左右边距：竖屏 20dp、横屏（Horizontal style）36dp。 */
+internal fun bottomBarSideMargin(style: GlasmioNavigationBarStyle): Dp =
+    if (style == GlasmioNavigationBarStyle.Horizontal) {
+        GlasmioAdaptiveNavigationDefaults.HorizontalLayoutSideMargin
+    } else GlasmioAdaptiveNavigationDefaults.PortraitLayoutSideMargin
+
+/** 内容底部留白 = 底栏 insets + 底栏 surfaceHeight + bottomMargin（demo bottomPadding）。 */
+@Composable
+internal fun bottomContentPadding(): Dp {
+    val style = glasmioNavigationBarStyle()
+    val insets = bottomBarInsets(style)
+    return insets.asPaddingValues().calculateBottomPadding() +
+        style.surfaceHeight + glasmioNavigationBarBottomMargin(insets)
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -665,6 +700,10 @@ private fun AppRoot(activity: MainActivity) {
             }
         }
         // Glasmio 一体底栏：图库/收藏/设置 + 尾部搜索项（分离融合）
+        // 位置按 demo：style 判断横竖、左右边距 20/36dp、bottomMargin + bottomBarInsets
+        val bottomBarStyle = glasmioNavigationBarStyle()
+        val bottomBarInsets = bottomBarInsets(bottomBarStyle)
+        val bottomBarMargin = glasmioNavigationBarBottomMargin(bottomBarInsets)
         val navCompact = remember { mutableFloatStateOf(0f) }
         AnimatedVisibility(
             visible = !viewerOpen && !searchPanelOpen,
@@ -706,12 +745,13 @@ private fun AppRoot(activity: MainActivity) {
                 },
                 onExpand = {},
                 compactProgress = navCompact,
+                style = bottomBarStyle,
                 compactSize = CompactBottomControlSize,
                 backdrop = GlasmioLocalBackdrop.current,
                 modifier = Modifier.fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 8.dp)
-                    .windowInsetsPadding(WindowInsets.navigationBars),
+                    .padding(horizontal = bottomBarSideMargin(bottomBarStyle))
+                    .padding(bottom = bottomBarMargin)
+                    .windowInsetsPadding(bottomBarInsets),
             )
         }
         // 搜索打开：GlasmioSearchBar 在页底，已选标签作 tokens
@@ -742,9 +782,9 @@ private fun AppRoot(activity: MainActivity) {
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 8.dp)
-                    .windowInsetsPadding(WindowInsets.navigationBars),
+                    .padding(horizontal = bottomBarSideMargin(bottomBarStyle))
+                    .padding(bottom = bottomBarMargin)
+                    .windowInsetsPadding(bottomBarInsets),
             )
         }
         Box(Modifier.fillMaxSize()) {
@@ -761,7 +801,7 @@ private fun AppRoot(activity: MainActivity) {
             GlasmioToast(
                 message = toastMessage,
                 modifier = Modifier.align(Alignment.BottomCenter)
-                    .padding(bottom = 95.dp),
+                    .padding(bottom = bottomContentPadding() + 8.dp),
             )
         }
         }
