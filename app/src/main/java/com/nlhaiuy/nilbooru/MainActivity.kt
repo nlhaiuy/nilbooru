@@ -65,7 +65,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.offset
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.material3.Text
 import io.github.neoruaa.glasmio.core.GlasmioTheme
@@ -85,6 +84,9 @@ import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderScrollState
 import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderSpec
 import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationOperation
 import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationScaffold
+import io.github.neoruaa.glasmio.scaffold.glasmioNavigationScrollHint
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioNavigationScrollState
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import io.github.neoruaa.glasmio.scaffold.navigation.GlasmioNavHeaderMotion
 import io.github.neoruaa.glasmio.ui.GlasmioBarButtonItemBadge
 import io.github.neoruaa.glasmio.icons.SfIcon
@@ -187,9 +189,6 @@ private fun Modifier.floatingSearchPosition(
         placeable.place(left, 0)
     }
 }
-
-/** 底栏恒展开的 compactProgress（收缩接线已删，见底栏处声明）。 */
-private val ExpandedNavCompact = mutableFloatStateOf(0f)
 
 class MainActivity : ComponentActivity() {
     // 状态层 ViewModel：配置变更不重建，SavedStateHandle 恢复进程回收
@@ -295,8 +294,12 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     // （标题/返回/筛选钮组随页面转场 morph），每页 PageBody 管滚动
     // 边缘模糊与大标题收缩。entryKey 是页面身份，motion 是 header
     // 与页面共用的转场时钟（demo 同一 motion 喂 scaffold 与 NavDisplay；
-    // 这里页面切换仍是 AnimatedContent 共享转场，motion 只驱动 header，
-    // 声明差异：未换 NavDisplay，查看器共享元素转场与之冲突）。
+    // 这里页面切换仍是 AnimatedContent 共享转场，motion 只驱动 header。
+    // 声明差异：未换 NavDisplay/AdaptiveNavigationScaffold 侧栏/
+    // NavigationBackMenu——NavDisplay 保留 tab 场景在 AnimatedContent
+    // 外渲染，网格端拿不到 AnimatedVisibilityScope，查看器共享元素
+    // 转场会断；侧栏/TopTabs 是大窗形态，手机竖屏与短横屏走底栏
+    // 布局本就不用；BackMenu 是长按返回历史菜单，本应用返回只有一层。
     val homeEntryKey = when {
         feed.query.isSearch -> "search:" + feed.query.title
         tab == HomeTab.FAV -> "fav"
@@ -309,6 +312,13 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         else -> homeEntryKey
     }
     val registry = remember { PageChromeRegistry() }
+    // 底栏滚动收缩接真（demo 同法）：当前页滚动容器驱动
+    // GlasmioNavigationScrollState，nestedScrollConnection 挂页面
+    // 内容上只观察不消费；查看器/搜索面板打开时禁用。
+    val navigationScrollState = rememberGlasmioNavigationScrollState(
+        scrollState = registry.currentScrollable,
+        enabled = !viewerOpen && !searchPanelOpen,
+    )
     val headerMotion = remember {
         GlasmioNavHeaderMotion(entryKey) { from, to, pop ->
             val roots = setOf("gallery", "fav", "settings")
@@ -609,7 +619,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
             contentBackdrop = pageBackdrop,
         ) { headerPadding ->
         SideEffect { headerTopPadding = headerPadding.calculateTopPadding() }
-        Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.fillMaxSize()
+                .nestedScroll(navigationScrollState.nestedScrollConnection),
+        ) {
         SharedTransitionLayout(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
             val sharedScope = this
             AnimatedContent(
@@ -936,21 +949,24 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         }
                     }
                 },
-                // 底栏收缩（iOS 26 滚动收缩）未接真、已删除接线并声明：
-                // 恒展开（compactProgress 恒 0），onExpand 永不触发。
-                // 要接真需网格/设置滚动方向驱动，属新功能不在本批。
-                onExpand = {},
-                compactProgress = ExpandedNavCompact,
+                // 底栏滚动收缩：当前页滚动驱动 compactProgress，
+                // 点按收缩态底栏 onExpand 展开（demo 同法）
+                onExpand = navigationScrollState::expand,
+                compactProgress = navigationScrollState.compactProgress,
                 style = bottomBarStyle,
                 compactSize = CompactBottomControlSize,
                 backdrop = GlasmioLocalBackdrop.current,
                 modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = bottomBarSideMargin(bottomBarStyle))
                     .padding(bottom = bottomBarMargin)
+                    .glasmioNavigationScrollHint(navigationScrollState.scrollHintProgress)
                     .windowInsetsPadding(bottomBarInsets),
             )
         }
-        // 搜索打开：GlasmioSearchBar 在页底，已选标签作 tokens；位置按 demo inset 计算
+        // 搜索打开：GlasmioSearchBar 在页底，已选标签作 tokens；位置按 demo inset 计算。
+        // 声明：GlasmioFloatingSearch 无 token/多标签入口（query 只是
+        // TextFieldValue），接它会丢已选标签 chips，故不接搜索形变，
+        // 保留 token 搜索栏（用户此前亦定「动画不用，位置按他的来」）。
         AnimatedVisibility(
             visible = !viewerOpen && searchPanelOpen,
             enter = fadeIn(tween(150)),
