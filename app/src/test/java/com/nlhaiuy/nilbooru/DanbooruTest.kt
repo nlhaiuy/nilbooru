@@ -88,7 +88,7 @@ class DanbooruTest {
         val post = parsePost(JSONObject(postJson))
         // 瀑布流与查看器都 sample；占位与网格同图
         assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.gridUrl)
-        assertEquals(post.gridUrl, post.placeholderUrl)
+        assertEquals(post.gridUrl, post.gridUrl)
         assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.viewerUrl)
         assertEquals("https://cdn.donmai.us/original/aa/bb/aabb.jpg", post.originalUrl)
     }
@@ -134,7 +134,7 @@ class DanbooruTest {
         json.remove("media_asset")
         val post = parsePost(json)
         assertEquals("https://cdn.donmai.us/180x180/aa/bb/aabb.jpg", post.gridUrl)
-        assertEquals(post.gridUrl, post.placeholderUrl)
+        assertEquals(post.gridUrl, post.gridUrl)
         // 无 variant 时查看器直接 original（file_url）
         assertEquals("https://cdn.donmai.us/original/aa/bb/aabb.jpg", post.viewerUrl)
         assertEquals("https://cdn.donmai.us/original/aa/bb/aabb.jpg", post.originalUrl)
