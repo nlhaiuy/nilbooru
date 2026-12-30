@@ -39,12 +39,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -65,6 +68,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.offset
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.material3.Text
 import io.github.neoruaa.glasmio.core.GlasmioTheme
@@ -74,22 +78,13 @@ import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalBackdrop
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.progressiveBlurBackdrop
 import io.github.neoruaa.glasmio.glass.rememberDetachedSharedGlassBackdrop
 import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
+import io.github.neoruaa.glasmio.glass.trackBackdropPosition
+import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.scaffold.GlasmioAdaptiveNavigationDefaults
-import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderAction
-import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderGroup
-import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderScrollState
-import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderSpec
-import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationOperation
-import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationScaffold
-import io.github.neoruaa.glasmio.scaffold.glasmioNavigationScrollHint
-import io.github.neoruaa.glasmio.scaffold.rememberGlasmioNavigationScrollState
-import androidx.compose.ui.input.nestedscroll.nestedScroll
-import io.github.neoruaa.glasmio.scaffold.navigation.GlasmioNavHeaderMotion
-import io.github.neoruaa.glasmio.ui.GlasmioBarButtonItemBadge
-import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationBarWithTrailingItem
 import io.github.neoruaa.glasmio.scaffold.glasmioNavigationBarBottomMargin
 import io.github.neoruaa.glasmio.scaffold.glasmioNavigationBarStyle
@@ -98,7 +93,6 @@ import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
 import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
 import io.github.neoruaa.glasmio.ui.GlasmioSearchToken
 import io.github.neoruaa.glasmio.ui.GlasmioTabItem
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.paging.compose.collectAsLazyPagingItems
 
@@ -189,6 +183,9 @@ private fun Modifier.floatingSearchPosition(
         placeable.place(left, 0)
     }
 }
+
+/** 底栏恒展开的 compactProgress（收缩接线已删，见底栏处声明）。 */
+private val ExpandedNavCompact = mutableFloatStateOf(0f)
 
 class MainActivity : ComponentActivity() {
     // 状态层 ViewModel：配置变更不重建，SavedStateHandle 恢复进程回收
@@ -290,65 +287,12 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     }.toMap()
     val toastMessage = state.toastMessage
 
-    // 页面框架按 Glasmio demo：NavigationScaffold + HeaderSpec 管顶栏
-    // （标题/返回/筛选钮组随页面转场 morph），每页 PageBody 管滚动
-    // 边缘模糊与大标题收缩。entryKey 是页面身份，motion 是 header
-    // 与页面共用的转场时钟（demo 同一 motion 喂 scaffold 与 NavDisplay；
-    // 这里页面切换仍是 AnimatedContent 共享转场，motion 只驱动 header。
-    // 声明差异：未换 NavDisplay/AdaptiveNavigationScaffold 侧栏/
-    // NavigationBackMenu——NavDisplay 保留 tab 场景在 AnimatedContent
-    // 外渲染，网格端拿不到 AnimatedVisibilityScope，查看器共享元素
-    // 转场会断；侧栏/TopTabs 是大窗形态，手机竖屏与短横屏走底栏
-    // 布局本就不用；BackMenu 是长按返回历史菜单，本应用返回只有一层。
-    val homeEntryKey = when {
-        feed.query.isSearch -> "search:" + feed.query.title
-        tab == HomeTab.FAV -> "fav"
-        else -> "gallery"
-    }
-    val entryKey = when {
-        viewerOpen -> "viewer"
-        settingsOpen -> "settings"
-        searchPanelOpen -> "searchPanel"
-        else -> homeEntryKey
-    }
-    val registry = remember { PageChromeRegistry() }
-    // 底栏滚动收缩接真（demo 同法）：当前页滚动容器驱动
-    // GlasmioNavigationScrollState，nestedScrollConnection 挂页面
-    // 内容上只观察不消费；查看器/搜索面板打开时禁用。
-    val navigationScrollState = rememberGlasmioNavigationScrollState(
-        scrollState = registry.currentScrollable,
-        enabled = !viewerOpen && !searchPanelOpen,
-    )
-    val headerMotion = remember {
-        GlasmioNavHeaderMotion(entryKey) { from, to, pop ->
-            val roots = setOf("gallery", "fav", "settings")
-            when {
-                from in roots && to in roots -> GlasmioNavigationOperation.Tab
-                pop -> GlasmioNavigationOperation.Pop
-                else -> GlasmioNavigationOperation.Push
-            }
-        }
-    }
-    var previousEntryKey by remember { mutableStateOf(entryKey) }
-    LaunchedEffect(entryKey) {
-        if (previousEntryKey != entryKey) {
-            val from = previousEntryKey
-            val isPop = entryKey in setOf("gallery", "fav") &&
-                (from.startsWith("search:") || from == "viewer" ||
-                    from == "settings" || from == "searchPanel")
-            headerMotion.beginNavigation(from, entryKey, isPop)
-            previousEntryKey = entryKey
-            delay(500)
-            if (previousEntryKey == entryKey) headerMotion.finish(entryKey)
-        }
-    }
-    // scaffold header 内边距顶值，排序悬浮行据此定位在 header 下
-    var headerTopPadding by remember { mutableStateOf(0.dp) }
-
     // 单一数据源：网格与查看器读同一个 LazyPagingItems，不抄第二份列表，
     // 点卡片的下标与查看器页码恒指同一帖，shared transition key 对齐。
     // 分页流挂 viewModelScope（FeedPager），配置变更不取消。
     val pagingItems = feed.pagingData.collectAsLazyPagingItems()
+    // 闪烁探针：网格条目数供逐帧采样（空帧判读）
+    SideEffect { FlickerProbe.itemCount = pagingItems.itemCount }
 
     // 每 feed 独立滚动状态：SaveableStateHolder 按 feed key 保存/恢复
     // rememberLazyStaggeredGridState（官方状态保存接法），切页恢复各自位置；
@@ -400,6 +344,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     }
 
     fun startSearch(tags: List<String>) {
+        FlickerProbe.mark("执行搜索")
         val query = searchQuery(tags, filter, sort)
         vm.update {
             it.copy(
@@ -417,6 +362,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     /** 改筛选：存 Prefs，并按新筛选刷新当前图库/搜索 feed 回顶；收藏页不动。 */
     fun applyFilter(updated: FeedFilter) {
         if (updated == filter) return
+        FlickerProbe.mark("切筛选")
         prefs.feedFilter = updated.encode()
         vm.update { it.copy(filter = updated) }
         val searchTagsNow = gallerySearchTags
@@ -438,6 +384,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     /** 切顶栏排序：存 Prefs，刷新当前图库/标签搜索 feed 回顶；收藏页不显示分段。 */
     fun applySort(updated: GallerySort) {
         if (updated == sort) return
+        FlickerProbe.mark("切排序 ${sort.label}->${updated.label}")
         prefs.gallerySort = updated.name
         vm.update { it.copy(sort = updated) }
         val searchTagsNow = gallerySearchTags
@@ -499,6 +446,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
 
     /** 回当前 tab 的根 feed（退出搜索/分组/保存的搜索），恢复根 feed 滚动位置。 */
     fun exitSearch() {
+        FlickerProbe.mark("退出搜索回根")
         vm.update { it.copy(gallerySearchTags = null) }
         vm.loadFeed(queryForTab(tab, loginName, filter, sort))
     }
@@ -531,97 +479,21 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     val rawImeTarget = WindowInsets.imeAnimationTarget
     val rawNavigationBars = WindowInsets.navigationBars
     val rawDisplayCutout = WindowInsets.displayCutout
+    // 顶栏实测高度（px）：网格顶部留白按它算，不再硬编码 120/68
+    var topChromeHeightPx by remember { mutableIntStateOf(0) }
     val pageBackdrop = rememberLayerBackdrop()
     val chromeBackdrop = rememberSharedGlassBackdrop(pageBackdrop, pageBackdrop)
     val modalBackdrop = rememberDetachedSharedGlassBackdrop(chromeBackdrop) { true }
-    // HeaderSpec 按 entryKey 出（demo header lambda 同法）：根页只有
-    // 筛选钮组，搜索结果页带返回钮组；筛选只对图库/标签搜索生效，
-    // 收藏页（含分组/保存的搜索）不显示。查看器/搜索面板无 header。
-    val headerSpec: (String) -> GlasmioHeaderSpec = { key ->
-        val scroll = GlasmioHeaderScrollState(
-            collapseProgress = {
-                registry.collapseStates[key]?.value
-                    ?: if (key.startsWith("search:")) 1f else 0f
-            },
-        )
-        val filterGroup = listOf(
-            GlasmioHeaderGroup(
-                "primary",
-                listOf(
-                    GlasmioHeaderAction(
-                        key = "filter",
-                        visualKey = "line.3.horizontal.decrease",
-                        contentDescription = "筛选",
-                        onClick = { vm.update { it.copy(filterSheetOpen = true) } },
-                        badge = if (filter.activeCount > 0) {
-                            GlasmioBarButtonItemBadge.badgeWithCount(filter.activeCount)
-                        } else {
-                            null
-                        },
-                    ) {
-                        SfIcon(
-                            "line.3.horizontal.decrease",
-                            null,
-                            tint = if (filter.activeCount > 0) {
-                                GlasmioTheme.colors.accent
-                            } else {
-                                GlasmioTheme.colors.content
-                            },
-                        )
-                    },
-                ),
-            ),
-        )
-        when {
-            key == "gallery" -> GlasmioHeaderSpec(
-                title = "nilbooru",
-                trailing = filterGroup,
-                scrollState = scroll,
-            )
-            key == "fav" -> GlasmioHeaderSpec(title = "我的收藏", scrollState = scroll)
-            key == "settings" -> GlasmioHeaderSpec(title = "设置", scrollState = scroll)
-            key.startsWith("search:") -> GlasmioHeaderSpec(
-                title = key.removePrefix("search:"),
-                leading = listOf(
-                    GlasmioHeaderGroup(
-                        "navigation",
-                        listOf(
-                            GlasmioHeaderAction(
-                                key = "back",
-                                visualKey = "chevron.left",
-                                contentDescription = "退出搜索",
-                                onClick = { exitSearch() },
-                            ) { SfIcon("chevron.left", null) },
-                        ),
-                    ),
-                ),
-                trailing = if (gallerySearchTags != null) filterGroup else emptyList(),
-                scrollState = scroll,
-            )
-            else -> GlasmioHeaderSpec(
-                title = "",
-                scrollState = GlasmioHeaderScrollState(collapseProgress = { 1f }),
-            )
-        }
-    }
     Box(Modifier.fillMaxSize().imePadding().background(GlasmioTheme.colors.groupedBackground)) {
       GlasmioBackdropHost(
         sampledColor = GlasmioTheme.colors.groupedBackground,
         modifier = Modifier.fillMaxSize(),
       ) {
         CompositionLocalProvider(LocalBlurBackdrop provides modalBackdrop) {
-        // NavigationScaffold 把页面内容录入 pageBackdrop（demo
-        // navigationBackdrop），header 钮组在录制外采样真折射；
-        // 底栏/搜索栏/横幅在 scaffold 外的 chrome 层同采样源。
-        GlasmioNavigationScaffold(
-            motion = headerMotion,
-            header = { key -> headerSpec(key as String) },
-            contentBackdrop = pageBackdrop,
-        ) { headerPadding ->
-        SideEffect { headerTopPadding = headerPadding.calculateTopPadding() }
         Box(
             Modifier.fillMaxSize()
-                .nestedScroll(navigationScrollState.nestedScrollConnection),
+                .layerBackdrop(pageBackdrop, reuseContent = true)
+                .trackBackdropPosition(pageBackdrop),
         ) {
         SharedTransitionLayout(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
             val sharedScope = this
@@ -665,13 +537,12 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     LaunchedEffect(state.pendingGridScroll, pagingItems.itemCount) {
                         val target = state.pendingGridScroll
                         if (target != null && pagingItems.itemCount > 0) {
-                            val headerOffset = (if (feed.query.isSearch) 0 else 1) +
-                                if (tab == HomeTab.FAV && !feed.query.isSearch) {
-                                    (if (loginName != null) 1 else 0) +
-                                        (if (savedSearches.isNotEmpty()) 1 else 0)
-                                } else {
-                                    0
-                                }
+                            val headerOffset = if (tab == HomeTab.FAV && !feed.query.isSearch) {
+                                (if (loginName != null) 1 else 0) +
+                                    (if (savedSearches.isNotEmpty()) 1 else 0)
+                            } else {
+                                0
+                            }
                             val gridIndex = if (target == 0) 0 else target + headerOffset
                             gridState.scrollToItem(
                                 gridIndex.coerceIn(
@@ -754,10 +625,9 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             )
                         },
                         showMessage = showMessage,
-                        headerPadding = headerPadding,
-                        entryKey = homeEntryKey,
-                        active = !settingsOpen && !searchPanelOpen,
-                        registry = registry,
+                        topChromeHeight = with(LocalDensity.current) {
+                            topChromeHeightPx.toDp()
+                        },
                     )
                     }
                 } else {
@@ -834,10 +704,6 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     vm.setBlacklist(updated)
                 },
                 scrollState = vm.settingsScrollState,
-                headerPadding = headerPadding,
-                entryKey = "settings",
-                active = settingsOpen,
-                registry = registry,
             )
         }
 
@@ -849,24 +715,55 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         )
         }
         }
-        }
         GlasmioBackdropProvider(chromeBackdrop) {
-        // 排序分段：HeaderSpec 没有分段槽位，作 chrome 悬浮行钉在
-        // header 下（采样页面录制，压花图可读）；网格顶部留白已给
-        // 它留 50dp。查看器/设置/搜索面板/收藏页不显示。
+        // 首页顶栏在 chrome 层：标题纯文字（iOS 26），分段/返回钮采样页面录制真折射。
+        // 查看器/设置/搜索页打开时隐藏。
         AnimatedVisibility(
-            visible = !viewerOpen && !settingsOpen && !searchPanelOpen &&
-                (tab != HomeTab.FAV || gallerySearchTags != null),
+            visible = !viewerOpen && !settingsOpen && !searchPanelOpen,
             enter = fadeIn(tween(150)),
             exit = fadeOut(tween(100)),
-            modifier = Modifier.align(Alignment.TopCenter)
-                .padding(top = headerTopPadding)
-                .padding(horizontal = 16.dp)
-                .windowInsetsPadding(
-                    WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
-                ),
+            modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            SortSegmented(sort) { applySort(it) }
+            // 滚动边缘材质（demo: GlasmioPageBody topBarBlurProgress + scrollEdge state）：
+            // 顶栏下渐进模糊带采样页面录制，标题/分段/筛选钮在任何图片上可读。
+            // 差异：未换 demo 整套 NavigationScaffold/HeaderSpec（与共享转场冲突），
+            // 模糊带常开（网格图始终滚到顶栏下），高度随顶栏实测 + 渐隐延伸。
+            val density = LocalDensity.current
+            Box(Modifier.fillMaxWidth()) {
+                if (topChromeHeightPx > 0) {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .height(with(density) { topChromeHeightPx.toDp() } + 28.dp)
+                            .progressiveBlurBackdrop(chromeBackdrop, progress = 1f)
+                            // demo 靠 scrollEdgeContentFade 把顶栏下内容淡向背景色；
+                            // 这里等价用背景色渐变罩，保证文字对比度
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        GlasmioTheme.colors.groupedBackground.copy(alpha = 0.72f),
+                                        GlasmioTheme.colors.groupedBackground.copy(alpha = 0.45f),
+                                        GlasmioTheme.colors.groupedBackground.copy(alpha = 0f),
+                                    ),
+                                ),
+                            ),
+                    )
+                }
+                Box(Modifier.onSizeChanged { topChromeHeightPx = it.height }) {
+            HomeTopChrome(
+                isSearch = feed.query.isSearch,
+                searchTitle = feed.query.title,
+                tab = tab,
+                sort = sort,
+                onSortChange = { applySort(it) },
+                showSort = tab != HomeTab.FAV || gallerySearchTags != null,
+                onExitSearch = { exitSearch() },
+                // 筛选只对图库/标签搜索生效，收藏页（含分组/保存的搜索）不显示按钮
+                showFilter = tab != HomeTab.FAV || gallerySearchTags != null,
+                filterActiveCount = filter.activeCount,
+                onOpenFilter = { vm.update { it.copy(filterSheetOpen = true) } },
+            )
+                }
+            }
         }
         // Glasmio 一体底栏：图库/收藏/设置 + 尾部搜索项（分离融合）
         // 位置按 demo：style 判断横竖、左右边距 20/36dp、bottomMargin + bottomBarInsets
@@ -901,6 +798,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     // 先回根，已在根动画回顶；切 tab 恢复该 feed 滚动位置
                     when (key) {
                         "gallery" -> {
+                            FlickerProbe.mark("切tab 图库")
                             val wasSettings = settingsOpen
                             vm.update {
                                 it.copy(settingsOpen = false, searchPanelOpen = false)
@@ -923,6 +821,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             }
                         }
                         "favorites" -> {
+                            FlickerProbe.mark("切tab 收藏")
                             val wasSettings = settingsOpen
                             if (tab == HomeTab.FAV && !wasSettings) {
                                 vm.update { it.copy(searchPanelOpen = false) }
@@ -936,6 +835,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             }
                         }
                         "settings" -> {
+                            FlickerProbe.mark("切tab 设置")
                             if (settingsOpen) {
                                 scope.launch { vm.settingsScrollState.animateScrollTo(0) }
                             } else {
@@ -943,30 +843,28 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             }
                         }
                         "search" -> {
+                            FlickerProbe.mark("开搜索面板")
                             vm.update {
                                 it.copy(settingsOpen = false, searchPanelOpen = true)
                             }
                         }
                     }
                 },
-                // 底栏滚动收缩：当前页滚动驱动 compactProgress，
-                // 点按收缩态底栏 onExpand 展开（demo 同法）
-                onExpand = navigationScrollState::expand,
-                compactProgress = navigationScrollState.compactProgress,
+                // 底栏收缩（iOS 26 滚动收缩）未接真、已删除接线并声明：
+                // 恒展开（compactProgress 恒 0），onExpand 永不触发。
+                // 要接真需网格/设置滚动方向驱动，属新功能不在本批。
+                onExpand = {},
+                compactProgress = ExpandedNavCompact,
                 style = bottomBarStyle,
                 compactSize = CompactBottomControlSize,
                 backdrop = GlasmioLocalBackdrop.current,
                 modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = bottomBarSideMargin(bottomBarStyle))
                     .padding(bottom = bottomBarMargin)
-                    .glasmioNavigationScrollHint(navigationScrollState.scrollHintProgress)
                     .windowInsetsPadding(bottomBarInsets),
             )
         }
-        // 搜索打开：GlasmioSearchBar 在页底，已选标签作 tokens；位置按 demo inset 计算。
-        // 声明：GlasmioFloatingSearch 无 token/多标签入口（query 只是
-        // TextFieldValue），接它会丢已选标签 chips，故不接搜索形变，
-        // 保留 token 搜索栏（用户此前亦定「动画不用，位置按他的来」）。
+        // 搜索打开：GlasmioSearchBar 在页底，已选标签作 tokens；位置按 demo inset 计算
         AnimatedVisibility(
             visible = !viewerOpen && searchPanelOpen,
             enter = fadeIn(tween(150)),
