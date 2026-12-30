@@ -1,6 +1,6 @@
 package com.nlhaiuy.nilbooru
 
-import android.os.Choreographer
+import android.view.Choreographer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
