@@ -103,7 +103,7 @@ class RepositoryTest {
             listOf(1, 2, 3, 4).drop((page - 1) * 2).take(2)
         }
         assertEquals(listOf(1, 2, 3, 4), exact)
-        assertEquals(emptyList<Int>(), paginateAll(pageSize = 100) { emptyList() })
+        assertEquals(emptyList<Int>(), paginateAll<Int>(pageSize = 100) { emptyList() })
     }
 
     private fun savedEntity(seen: Long?, newCount: Int = 0) = SavedSearchEntity(
