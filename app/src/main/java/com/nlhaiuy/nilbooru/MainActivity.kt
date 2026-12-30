@@ -58,6 +58,7 @@ import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop as GlasmioLocalBackdrop
 import io.github.neoruaa.glasmio.glass.LocalBlurBackdrop
+import io.github.neoruaa.glasmio.glass.LocalControlLensHostBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationBarWithTrailingItem
 import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
@@ -341,11 +342,15 @@ private fun AppRoot(activity: MainActivity) {
         modifier = Modifier.fillMaxSize(),
         sampledContent = {
         // 采样层内的玻璃控件绝不能采样本层（库不变量：递归采样→原生栈溢出，
-        // compare-108 点底栏/顶栏 SIGSEGV）。层内控件改 emptyBackdrop，
-        // 只采样自身轨道/容器；覆盖层底栏/搜索栏保留真折射。
+        // compare-108/110 SIGSEGV，RenderNode prepareTree 递归）。Host 提供
+        // 三个 backdrop local，三个都要覆盖：漏掉 LocalControlLensHostBackdrop
+        // 时层内分段/开关/滑杆透镜仍采样本层（compare-110 残留崩溃）。
+        // 透镜 host 为 emptyBackdrop 时库自动退回纯色背景（rememberControlLensFallback）。
+        // 覆盖层底栏/搜索栏/横幅/提示在采样层外，保留真折射。
         CompositionLocalProvider(
             GlasmioLocalBackdrop provides emptyBackdrop(),
             LocalBlurBackdrop provides emptyBackdrop(),
+            LocalControlLensHostBackdrop provides emptyBackdrop(),
         ) {
         SharedTransitionLayout(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
             val sharedScope = this
