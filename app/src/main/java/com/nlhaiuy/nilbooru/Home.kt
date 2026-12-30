@@ -324,8 +324,6 @@ fun HomeScreen(
                                 apiKey!!,
                                 onBrowseGroup,
                                 showMessage,
-                                horizontalPadding = 0.dp,
-                                titleTopPadding = 2.dp,
                             )
                         }
                     }
@@ -901,7 +899,8 @@ fun SettingsScreen(
     @Composable
     fun Section(title: String, content: @Composable () -> Unit) {
         Column(Modifier.padding(horizontal = 16.dp)) {
-            GlasmioPreferenceGroupTitle(title, Modifier.padding(top = 22.dp, bottom = 6.dp))
+            // 标题自带标准内边距（横 20/上 8/下 6），这里只留区块间隔
+            GlasmioPreferenceGroupTitle(title, Modifier.padding(top = 22.dp))
             GlasmioGroupedList { content() }
         }
     }
@@ -1209,12 +1208,7 @@ private fun SavedSearchSection(
         savedLatestIds = latests
     }
     Column {
-        Text(
-            "保存的搜索",
-            color = GlasmioTheme.colors.secondaryContent,
-            style = GlasmioTheme.typography.titleSmall,
-            modifier = Modifier.padding(top = 2.dp, bottom = 6.dp, start = 4.dp),
-        )
+        GlasmioPreferenceGroupTitle("保存的搜索")
         GlasmioGroupedList {
             for ((index, saved) in savedSearches.withIndex()) {
                 GlasmioListRow(
@@ -1260,8 +1254,6 @@ private fun FavoriteGroupManageSection(
     apiKey: String,
     onBrowseGroup: (Long, String) -> Unit,
     showMessage: (String) -> Unit,
-    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
-    titleTopPadding: androidx.compose.ui.unit.Dp = 22.dp,
 ) {
     val scope = rememberCoroutineScope()
     var groups by remember { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
@@ -1284,13 +1276,8 @@ private fun FavoriteGroupManageSection(
         }
         loaded = true
     }
-    Column(Modifier.padding(horizontal = horizontalPadding)) {
-        Text(
-            "收藏分组",
-            color = GlasmioTheme.colors.secondaryContent,
-            style = GlasmioTheme.typography.titleSmall,
-            modifier = Modifier.padding(top = titleTopPadding, bottom = 6.dp, start = 4.dp),
-        )
+    Column {
+        GlasmioPreferenceGroupTitle("收藏分组")
         GlasmioGroupedList {
             if (!loaded) {
                 GlasmioListRow("加载中…", showTopSeparator = false, showDisclosure = false)
@@ -1387,14 +1374,6 @@ private fun FavoriteGroupManageSection(
                 }
             }
         }
-        // 说明必须在 Column 内：网格 item 里多个根节点会叠放，
-        // 放在外面会与标题重叠（compare-121 真机截图）
-        Text(
-            "点分组名浏览该分组的帖子。",
-            color = GlasmioTheme.colors.secondaryContent,
-            style = GlasmioTheme.typography.bodySmall,
-            modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 8.dp),
-        )
     }
 }
 
