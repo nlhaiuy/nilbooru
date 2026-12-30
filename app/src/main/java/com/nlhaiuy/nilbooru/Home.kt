@@ -1387,13 +1387,15 @@ private fun FavoriteGroupManageSection(
                 }
             }
         }
+        // 说明必须在 Column 内：网格 item 里多个根节点会叠放，
+        // 放在外面会与标题重叠（compare-121 真机截图）
+        Text(
+            "点分组名浏览该分组的帖子。",
+            color = GlasmioTheme.colors.secondaryContent,
+            style = GlasmioTheme.typography.bodySmall,
+            modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 8.dp),
+        )
     }
-    Text(
-        "点分组名浏览该分组的帖子。",
-        color = GlasmioTheme.colors.secondaryContent,
-        style = GlasmioTheme.typography.bodySmall,
-        modifier = Modifier.padding(horizontal = horizontalPadding + 4.dp, vertical = 8.dp),
-    )
 }
 
 
