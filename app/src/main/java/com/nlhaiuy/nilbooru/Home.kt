@@ -278,6 +278,10 @@ fun HomeScreen(
     onDeleteSavedSearch: (String) -> Unit = {},
     savedSearchSeen: Map<String, Long> = emptyMap(),
     onMarkSavedSeen: (String, Long) -> Unit = { _, _ -> },
+    savedNewCounts: Map<String, Int> = emptyMap(),
+    savedLatestIds: Map<String, Long> = emptyMap(),
+    onCheckBadges: () -> Unit = {},
+    repository: DataRepository,
     loginName: String? = null,
     apiKey: String? = null,
     onBrowseGroup: (Long, String) -> Unit = { _, _ -> },
@@ -353,6 +357,7 @@ fun HomeScreen(
                     if (showGroups) {
                         item(span = StaggeredGridItemSpan.FullLine, key = "favgroups") {
                             FavoriteGroupManageSection(
+                                repository,
                                 loginName!!,
                                 apiKey!!,
                                 onBrowseGroup,
@@ -367,6 +372,9 @@ fun HomeScreen(
                                 savedSearches = savedSearches,
                                 savedSearchSeen = savedSearchSeen,
                                 onMarkSavedSeen = onMarkSavedSeen,
+                                savedNewCounts = savedNewCounts,
+                                savedLatestIds = savedLatestIds,
+                                onCheckBadges = onCheckBadges,
                                 onOpenSavedSearch = onOpenSavedSearch,
                                 onDeleteSavedSearch = onDeleteSavedSearch,
                                 loginName = loginName,
@@ -1306,6 +1314,9 @@ private fun SavedSearchSection(
     savedSearches: List<String>,
     savedSearchSeen: Map<String, Long>,
     onMarkSavedSeen: (String, Long) -> Unit,
+    savedNewCounts: Map<String, Int>,
+    savedLatestIds: Map<String, Long>,
+    onCheckBadges: () -> Unit,
     onOpenSavedSearch: (String) -> Unit,
     onDeleteSavedSearch: (String) -> Unit,
     loginName: String?,
@@ -1318,30 +1329,9 @@ private fun SavedSearchSection(
             runCatching { tagData.lookup(names) }.getOrDefault(emptyMap())
         }
     }
-    var savedNewCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    var savedLatestIds by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
-    LaunchedEffect(savedSearches, loginName, apiKey) {
-        if (savedSearches.isEmpty()) return@LaunchedEffect
-        val counts = mutableMapOf<String, Int>()
-        val latests = mutableMapOf<String, Long>()
-        for (saved in savedSearches) {
-            val posts = withContext(Dispatchers.IO) {
-                runCatching {
-                    DanbooruApi.fetchPosts(saved, 1, 20, login = loginName, apiKey = apiKey)
-                }.getOrDefault(emptyList())
-            }
-            val latest = posts.maxOfOrNull { it.id } ?: continue
-            latests[saved] = latest
-            val seen = savedSearchSeen[saved]
-            if (seen == null) {
-                // 首次见到：记基线，不报更新
-                onMarkSavedSeen(saved, latest)
-            } else {
-                counts[saved] = posts.count { it.id > seen }
-            }
-        }
-        savedNewCounts = counts
-        savedLatestIds = latests
+    // 角标读 Room，检查限频 5 分钟（repository 内），进收藏页不反复请求
+    LaunchedEffect(savedSearches, loginName) {
+        if (savedSearches.isNotEmpty()) onCheckBadges()
     }
     Column {
         GlasmioPreferenceGroupTitle("保存的搜索")
@@ -1386,30 +1376,29 @@ private fun SavedSearchSection(
 
 @Composable
 private fun FavoriteGroupManageSection(
+    repository: DataRepository,
     loginName: String,
     apiKey: String,
     onBrowseGroup: (Long, String) -> Unit,
     showMessage: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    // 分组读 Room 本地，过期才后台刷新写库；断网显示缓存
     var groups by remember { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
     var reloadKey by remember { mutableStateOf(0) }
     var renamingId by remember { mutableStateOf<Long?>(null) }
     var renameInput by remember { mutableStateOf("") }
-    LaunchedEffect(loginName, reloadKey) {
-        loaded = false
-        loadFailed = false
-        try {
-            groups = withContext(Dispatchers.IO) {
-                DanbooruApi.fetchFavoriteGroups(loginName)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            loadFailed = true
+    LaunchedEffect(loginName) {
+        repository.observeGroups(loginName).collect {
+            groups = it
+            if (it.isNotEmpty()) loaded = true
         }
+    }
+    LaunchedEffect(loginName, reloadKey) {
+        val ok = repository.refreshGroups(loginName, force = reloadKey > 0)
+        loadFailed = !ok && groups.isEmpty()
         loaded = true
     }
     Column {
@@ -1444,20 +1433,14 @@ private fun FavoriteGroupManageSection(
                                     val name = renameInput.trim()
                                     if (name.isEmpty()) return@GlasmioButton
                                     scope.launch {
-                                        try {
-                                            withContext(Dispatchers.IO) {
-                                                DanbooruApi.renameFavoriteGroup(group.id, name, loginName, apiKey)
+                                        repository.renameGroup(loginName, group.id, name)
+                                            .onSuccess {
+                                                renamingId = null
+                                                showMessage("已改名")
                                             }
-                                            groups = groups.map {
-                                                if (it.id == group.id) it.copy(name = name) else it
+                                            .onFailure {
+                                                showMessage("改名失败：${it.message ?: it.javaClass.simpleName}")
                                             }
-                                            renamingId = null
-                                            showMessage("已改名")
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            showMessage("改名失败：${e.message ?: e.javaClass.simpleName}")
-                                        }
                                     }
                                 },
                                 size = GlasmioButtonSize.Small,
@@ -1487,17 +1470,11 @@ private fun FavoriteGroupManageSection(
                                     GlasmioButton(
                                         onClick = {
                                             scope.launch {
-                                                try {
-                                                    withContext(Dispatchers.IO) {
-                                                        DanbooruApi.deleteFavoriteGroup(group.id, loginName, apiKey)
+                                                repository.deleteGroup(loginName, group.id)
+                                                    .onSuccess { showMessage("已删除分组「${group.name}」") }
+                                                    .onFailure {
+                                                        showMessage("删除失败：${it.message ?: it.javaClass.simpleName}")
                                                     }
-                                                    groups = groups - group
-                                                    showMessage("已删除分组「${group.name}」")
-                                                } catch (e: CancellationException) {
-                                                    throw e
-                                                } catch (e: Exception) {
-                                                    showMessage("删除失败：${e.message ?: e.javaClass.simpleName}")
-                                                }
                                             }
                                         },
                                         size = GlasmioButtonSize.Small,

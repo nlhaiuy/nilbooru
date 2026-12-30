@@ -231,9 +231,13 @@ private fun queryForTab(
 private fun AppRoot(activity: MainActivity) {
     val scope = rememberCoroutineScope()
     val prefs = remember { Prefs(activity) }
+    // 黑名单/保存的搜索读 Room 本地（离线优先），旧 Prefs 数据一次性导入
     var blacklistTags by remember { mutableStateOf(prefs.blacklistTags) }
-    var savedSearches by remember { mutableStateOf(prefs.savedSearches) }
-    var savedSearchSeen by remember { mutableStateOf(prefs.savedSearchSeen) }
+    var savedEntities by remember { mutableStateOf<List<SavedSearchEntity>>(emptyList()) }
+    val savedSearches = savedEntities.map { it.query }
+    val savedSearchSeen = savedEntities.mapNotNull { entity ->
+        entity.seenLatestId?.let { entity.query to it }
+    }.toMap()
     var loginName by remember { mutableStateOf(prefs.loginName) }
     var apiKey by remember { mutableStateOf(prefs.apiKey) }
     val repository = remember {
@@ -249,6 +253,11 @@ private fun AppRoot(activity: MainActivity) {
             repository,
             blacklist = { blacklistTags },
         )
+    }
+    LaunchedEffect(repository) {
+        repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
+        launch { repository.observeBlacklist().collect { blacklistTags = it } }
+        launch { repository.observeSavedSearches().collect { savedEntities = it } }
     }
     val gridState = rememberLazyStaggeredGridState()
     var toastMessage by remember { mutableStateOf<String?>(null) }
@@ -296,57 +305,17 @@ private fun AppRoot(activity: MainActivity) {
         tagData.checkAndUpdate()
     }
 
-    // 账号同步：黑名单/保存搜索与 Danbooru 账号合并（并集），本地多出的推回账号。
-    // 保存搜索即标签订阅，新帖徽标在收藏页显示。
+    // 账号同步：黑名单/保存搜索与 Danbooru 账号合并，结果写 Room，
+    // 界面读本地。保存搜索即标签订阅，新帖徽标在收藏页显示。
     LaunchedEffect(loginName, apiKey) {
-        val name = loginName
-        val key = apiKey
-        if (name == null || key == null) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val profile = DanbooruApi.fetchProfile(name, key)
-                val mergedBlacklist = blacklistTags + profile.blacklistedTags.toSet()
-                if (mergedBlacklist != blacklistTags) {
-                    blacklistTags = mergedBlacklist
-                    prefs.blacklistTags = mergedBlacklist
-                }
-                if (mergedBlacklist != profile.blacklistedTags.toSet()) {
-                    DanbooruApi.updateUser(
-                        profile.id,
-                        mapOf("blacklisted_tags" to mergedBlacklist.sorted().joinToString("\n")),
-                        name,
-                        key,
-                    )
-                }
-                val remote = DanbooruApi.fetchSavedSearches(name, key)
-                val mergedSaved = (savedSearches + remote.map { it.query }).distinct()
-                if (mergedSaved != savedSearches) {
-                    savedSearches = mergedSaved
-                    prefs.savedSearches = mergedSaved
-                }
-                for (query in mergedSaved) {
-                    if (remote.none { it.query == query }) {
-                        runCatching { DanbooruApi.createSavedSearch(query, name, key) }
-                    }
-                }
-            }
-        }
+        if (loginName == null || apiKey == null) return@LaunchedEffect
+        repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
+        repository.syncAccount()
     }
 
     fun deleteSavedSearchEverywhere(saved: String) {
-        savedSearches = savedSearches - saved
-        prefs.savedSearches = savedSearches
-        val name = loginName
-        val key = apiKey
-        if (name != null && key != null) {
-            scope.launch(Dispatchers.IO) {
-                runCatching {
-                    DanbooruApi.fetchSavedSearches(name, key)
-                        .filter { it.query == saved }
-                        .forEach { DanbooruApi.deleteSavedSearch(it.id, name, key) }
-                }
-            }
-        }
+        // 先本地标记删除（界面立即消失），推账号失败留 pending 下次同步补推
+        scope.launch { repository.deleteSavedSearch(saved) }
     }
 
     // 非冷启动回到前台也检查更新，每次都查
@@ -572,15 +541,17 @@ private fun AppRoot(activity: MainActivity) {
                         savedSearches = savedSearches,
                         savedSearchSeen = savedSearchSeen,
                         onMarkSavedSeen = { saved, latestId ->
-                            if ((savedSearchSeen[saved] ?: 0L) < latestId) {
-                                savedSearchSeen = savedSearchSeen + (saved to latestId)
-                                prefs.savedSearchSeen = savedSearchSeen
-                            }
+                            scope.launch { repository.markSavedSeen(saved, latestId) }
                         },
+                        savedNewCounts = savedEntities.associate { it.query to it.newCount },
+                        savedLatestIds = savedEntities.mapNotNull { entity ->
+                            entity.latestId?.let { entity.query to it }
+                        }.toMap(),
+                        onCheckBadges = { scope.launch { repository.checkSavedBadges() } },
+                        repository = repository,
                         onSaveSearch = { saved ->
                             if (saved !in savedSearches) {
-                                savedSearches = savedSearches + saved
-                                prefs.savedSearches = savedSearches
+                                scope.launch { repository.addSavedSearch(saved) }
                                 showMessage("已保存搜索")
                             }
                         },
@@ -637,6 +608,7 @@ private fun AppRoot(activity: MainActivity) {
                         },
                         showMessage = showMessage,
                         tagData = tagData,
+                        repository = repository,
                     )
                 }
             }
@@ -679,27 +651,10 @@ private fun AppRoot(activity: MainActivity) {
                 showMessage = showMessage,
                 blacklistTags = blacklistTags,
                 onBlacklistChange = { updated ->
+                    // 先本地（Room）后推账号，失败留 dirty 下次同步补推
                     blacklistTags = updated
-                    prefs.blacklistTags = updated
                     feed.refilter()
-                    val name = loginName
-                    val key = apiKey
-                    if (name != null && key != null) {
-                        scope.launch(Dispatchers.IO) {
-                            runCatching {
-                                val profile = DanbooruApi.fetchProfile(name, key)
-                                DanbooruApi.updateUser(
-                                    profile.id,
-                                    mapOf(
-                                        "blacklisted_tags" to
-                                            updated.sorted().joinToString("\n"),
-                                    ),
-                                    name,
-                                    key,
-                                )
-                            }
-                        }
-                    }
+                    scope.launch { repository.setBlacklist(updated) }
                 },
             )
         }

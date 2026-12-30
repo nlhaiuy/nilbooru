@@ -302,7 +302,7 @@ const val FEED_PAGE_SIZE = 40
 class DataRepository(
     context: Context,
     private val scope: CoroutineScope,
-    private val credentials: () -> Pair<String, String>?,
+    internal val credentials: () -> Pair<String, String>?,
 ) {
     val db: DataDatabase = Room.databaseBuilder(
         context.applicationContext,

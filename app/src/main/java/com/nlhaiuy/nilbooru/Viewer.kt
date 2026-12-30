@@ -189,6 +189,7 @@ fun ViewerScreen(
     onNeedLogin: () -> Unit,
     showMessage: (String) -> Unit,
     tagData: TagDataController,
+    repository: DataRepository,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -307,6 +308,8 @@ fun ViewerScreen(
                     }
                 }
                 favStates = favStates + (post.id to !current)
+                // 收藏流缓存失效，下次进收藏重拉
+                repository.invalidateFeed("fav:$loginName")
                 if (!current) haptics.confirm() else haptics.tick()
                 showMessage(if (!current) "已收藏" else "已取消收藏")
             } catch (e: CancellationException) {
@@ -664,6 +667,7 @@ fun ViewerScreen(
                 loginName = loginName,
                 apiKey = apiKey,
                 showMessage = showMessage,
+                repository = repository,
                 onTagSearch = { tag ->
                     detailOpen = false
                     onTagSearch(tag)
@@ -1131,6 +1135,7 @@ private fun DetailContent(
     loginName: String?,
     apiKey: String?,
     showMessage: (String) -> Unit,
+    repository: DataRepository,
     onTagSearch: (String) -> Unit,
     onCopyLink: () -> Unit,
 ) {
@@ -1235,7 +1240,7 @@ private fun DetailContent(
             Column {
                 Spacer(Modifier.size(20.dp))
                 GlasmioDivider()
-                FavoriteGroupSection(post, loginName, apiKey, showMessage)
+                FavoriteGroupSection(post, repository, loginName, apiKey, showMessage)
             }
         }
         item(key = "pools") {
@@ -1473,6 +1478,7 @@ private fun DetailDisclosureRow(
 @Composable
 private fun FavoriteGroupSection(
     post: Post,
+    repository: DataRepository,
     loginName: String?,
     apiKey: String?,
     showMessage: (String) -> Unit,
@@ -1484,20 +1490,20 @@ private fun FavoriteGroupSection(
     var loadFailed by remember(post.id) { mutableStateOf(false) }
     var reloadKey by remember(post.id) { mutableStateOf(0) }
     var newName by remember(post.id) { mutableStateOf("") }
-    // 展开才加载分组，打开详情不发这个请求
-    LaunchedEffect(expanded, loginName, reloadKey) {
-        if (!expanded || loginName == null || (loaded && reloadKey == 0)) return@LaunchedEffect
-        loadFailed = false
-        try {
-            groups = withContext(Dispatchers.IO) {
-                DanbooruApi.fetchFavoriteGroups(loginName)
-            }
-            loaded = true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            loadFailed = true
+    // 分组读 Room 本地，展开时过期才刷新；打开详情不发请求
+    LaunchedEffect(loginName) {
+        val owner = loginName ?: return@LaunchedEffect
+        repository.observeGroups(owner).collect {
+            groups = it
+            if (it.isNotEmpty()) loaded = true
         }
+    }
+    LaunchedEffect(expanded, loginName, reloadKey) {
+        if (!expanded || loginName == null) return@LaunchedEffect
+        loadFailed = false
+        val ok = repository.refreshGroups(loginName, force = reloadKey > 0)
+        loadFailed = !ok && groups.isEmpty()
+        loaded = true
     }
     val joinedCount = groups.count { post.id in it.postIds }
     DetailDisclosureRow(
@@ -1545,28 +1551,13 @@ private fun FavoriteGroupSection(
                         Spacer(Modifier.size(8.dp))
                         GlasmioButton(onClick = {
                             scope.launch {
-                                try {
-                                    withContext(Dispatchers.IO) {
-                                        if (joined) {
-                                            DanbooruApi.removePostFromFavoriteGroup(group.id, post.id, loginName, apiKey)
-                                        } else {
-                                            DanbooruApi.addPostToFavoriteGroup(group.id, post.id, loginName, apiKey)
-                                        }
+                                repository.toggleGroupPost(loginName, group.id, post.id, joined)
+                                    .onSuccess {
+                                        showMessage(if (joined) "已移出分组「${group.name}」" else "已加入分组「${group.name}」")
                                     }
-                                    groups = groups.map {
-                                        if (it.id == group.id) {
-                                            it.copy(
-                                                postIds = if (joined) it.postIds - post.id else it.postIds + post.id,
-                                                postCount = it.postCount + if (joined) -1 else 1,
-                                            )
-                                        } else it
+                                    .onFailure {
+                                        showMessage("操作失败：${it.message ?: it.javaClass.simpleName}")
                                     }
-                                    showMessage(if (joined) "已移出分组「${group.name}」" else "已加入分组「${group.name}」")
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    showMessage("操作失败：${e.message ?: e.javaClass.simpleName}")
-                                }
                             }
                         }, size = GlasmioButtonSize.Small) {
                             Text(if (joined) "已加入 · 移出" else "加入")
@@ -1589,31 +1580,14 @@ private fun FavoriteGroupSection(
                     val name = newName.trim()
                     if (name.isEmpty()) return@GlasmioButton
                     scope.launch {
-                        try {
-                            val existing = groups.firstOrNull { it.name.equals(name, ignoreCase = true) }
-                            val group = withContext(Dispatchers.IO) {
-                                val target = existing ?: DanbooruApi.createFavoriteGroup(name, loginName, apiKey)
-                                if (post.id !in target.postIds) {
-                                    DanbooruApi.addPostToFavoriteGroup(target.id, post.id, loginName, apiKey)
-                                }
-                                target
+                        repository.createGroupAndAdd(loginName, name, post.id)
+                            .onSuccess {
+                                newName = ""
+                                showMessage("已新建分组「$name」并加入")
                             }
-                            groups = if (existing == null) {
-                                groups + group.copy(postIds = listOf(post.id), postCount = 1)
-                            } else {
-                                groups.map {
-                                    if (it.id == group.id && post.id !in it.postIds) {
-                                        it.copy(postIds = it.postIds + post.id, postCount = it.postCount + 1)
-                                    } else it
-                                }
+                            .onFailure {
+                                showMessage("新建失败：${it.message ?: it.javaClass.simpleName}")
                             }
-                            newName = ""
-                            showMessage("已新建分组「$name」并加入")
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            showMessage("新建失败：${e.message ?: e.javaClass.simpleName}")
-                        }
                     }
                 }, size = GlasmioButtonSize.Small) { Text("新建并加入") }
             }
