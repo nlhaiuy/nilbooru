@@ -1,5 +1,6 @@
 package com.nlhaiuy.nilbooru
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -335,6 +336,7 @@ fun HomeScreen(
                     if (showSaved) {
                         item(span = StaggeredGridItemSpan.FullLine, key = "savedsearches") {
                             SavedSearchSection(
+                                tagData = tagData,
                                 savedSearches = savedSearches,
                                 savedSearchSeen = savedSearchSeen,
                                 onMarkSavedSeen = onMarkSavedSeen,
@@ -882,6 +884,13 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var blacklistInput by remember { mutableStateOf("") }
+    var blacklistOpen by remember { mutableStateOf(false) }
+    var blacklistInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
+    LaunchedEffect(blacklistTags, tagData.readyVersion) {
+        blacklistInfos = if (blacklistTags.isEmpty()) emptyMap() else withContext(Dispatchers.IO) {
+            runCatching { tagData.lookup(blacklistTags.toList()) }.getOrDefault(emptyMap())
+        }
+    }
     var usernameInput by remember { mutableStateOf("") }
     var apiKeyInput by remember { mutableStateOf("") }
     var verifying by remember { mutableStateOf(false) }
@@ -980,41 +989,14 @@ fun SettingsScreen(
             loginError?.let { Footer(it, colors.destructive) }
 
             Section("黑名单") {
-                if (blacklistTags.isEmpty()) {
-                    GlasmioListRow("暂无黑名单标签", showTopSeparator = false, showDisclosure = false)
-                } else {
-                    for ((index, tag) in blacklistTags.sorted().withIndex()) {
-                        GlasmioListRow(
-                            tag,
-                            showTopSeparator = index > 0,
-                            onClick = { onBlacklistChange(blacklistTags - tag) },
-                        )
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlasmioTextField(
-                        value = blacklistInput,
-                        onValueChange = { blacklistInput = it },
-                        placeholder = "输入要屏蔽的标签",
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    GlasmioButton(
-                        onClick = {
-                            val tag = normalizeTagInput(blacklistInput)
-                            if (tag.isNotBlank()) {
-                                onBlacklistChange(blacklistTags + tag)
-                                blacklistInput = ""
-                            }
-                        },
-                        size = GlasmioButtonSize.Small,
-                    ) { Text("添加") }
-                }
+                GlasmioListRow(
+                    "黑名单",
+                    detail = "${blacklistTags.size} 个",
+                    showTopSeparator = false,
+                    onClick = { blacklistOpen = true },
+                )
             }
-            Footer("含黑名单标签的帖子不在列表显示，点标签可移除。登录后与账号同步。")
+            Footer("含黑名单标签的帖子不在列表显示。登录后与账号同步。")
 
             Section("图片缓存") {
                 GlasmioListRow(
@@ -1156,8 +1138,117 @@ fun SettingsScreen(
                 modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
             )
         }
+
+        // 黑名单子页：设置内覆盖层，返回落设置（BackHandler 后注册优先于设置页的）
+        BackHandler(enabled = blacklistOpen) { blacklistOpen = false }
+        if (blacklistOpen) {
+            Column(
+                Modifier.fillMaxSize().background(colors.groupedBackground),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlasmioIconButton(onClick = { blacklistOpen = false }) {
+                        SfIcon("chevron.left", contentDescription = "返回设置")
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    Text(
+                        "黑名单",
+                        style = GlasmioTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Column(
+                    Modifier.fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp)
+                        .padding(
+                            bottom = maxOf(
+                                21.dp,
+                                WindowInsets.navigationBars.asPaddingValues()
+                                    .calculateBottomPadding() + 4.dp,
+                            ) + 74.dp,
+                        ),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlasmioTextField(
+                            value = blacklistInput,
+                            onValueChange = { blacklistInput = it },
+                            placeholder = "输入要屏蔽的标签",
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        GlasmioButton(
+                            onClick = {
+                                val tag = normalizeTagInput(blacklistInput)
+                                if (tag.isNotBlank()) {
+                                    onBlacklistChange(blacklistTags + tag)
+                                    blacklistInput = ""
+                                }
+                            },
+                            size = GlasmioButtonSize.Small,
+                        ) { Text("添加") }
+                    }
+                    Spacer(Modifier.size(8.dp))
+                    if (blacklistTags.isEmpty()) {
+                        Text(
+                            "暂无黑名单标签",
+                            color = colors.secondaryContent,
+                            style = GlasmioTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            for (tag in blacklistTags.sorted()) {
+                                Row(
+                                    Modifier.clip(RoundedCornerShape(50))
+                                        .background(colors.destructive.copy(alpha = 0.12f))
+                                        .clickable { onBlacklistChange(blacklistTags - tag) }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        blacklistInfos[tag]?.zh?.takeIf { it.isNotBlank() && it != tag } ?: tag,
+                                        color = colors.destructive,
+                                        fontSize = 13.sp,
+                                    )
+                                    Spacer(Modifier.size(4.dp))
+                                    Text("×", color = colors.destructive, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                    Footer("含黑名单标签的帖子不在列表显示，点标签可移除。登录后与账号同步。")
+                }
+            }
+        }
     }
 }
+
+/** 查询串里可译的标签名：去掉 -/~ 前缀，metatag（含冒号）不译。 */
+private fun queryTagNames(query: String): List<String> =
+    splitSearchQuery(query).mapNotNull { token ->
+        val name = token.trimStart('-', '~')
+        name.takeIf { it.isNotEmpty() && ':' !in it }
+    }
+
+/** 查询串显示用中文：逐 token 译标签，-/~/metatag 保留原样，查不到保留原名。 */
+private fun displayQueryZh(query: String, infos: Map<String, TagInfo>): String =
+    splitSearchQuery(query).joinToString(" ") { token ->
+        val name = token.trimStart('-', '~')
+        val prefix = token.dropLast(name.length)
+        val zh = if (':' in name) null else infos[name]?.zh?.takeIf { it.isNotBlank() && it != name }
+        if (zh != null) prefix + zh else token
+    }
 
 /**
  * 保存的搜索（收藏页，分组卡片之下）：与分组同款 grouped list，
@@ -1166,6 +1257,7 @@ fun SettingsScreen(
  */
 @Composable
 private fun SavedSearchSection(
+    tagData: TagDataController,
     savedSearches: List<String>,
     savedSearchSeen: Map<String, Long>,
     onMarkSavedSeen: (String, Long) -> Unit,
@@ -1174,6 +1266,13 @@ private fun SavedSearchSection(
     loginName: String?,
     apiKey: String?,
 ) {
+    var tagInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
+    LaunchedEffect(savedSearches, tagData.readyVersion) {
+        val names = savedSearches.flatMap { queryTagNames(it) }.distinct()
+        tagInfos = if (names.isEmpty()) emptyMap() else withContext(Dispatchers.IO) {
+            runCatching { tagData.lookup(names) }.getOrDefault(emptyMap())
+        }
+    }
     var savedNewCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var savedLatestIds by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     LaunchedEffect(savedSearches, loginName, apiKey) {
@@ -1204,7 +1303,7 @@ private fun SavedSearchSection(
         GlasmioGroupedList {
             for ((index, saved) in savedSearches.withIndex()) {
                 GlasmioListRow(
-                    title = saved,
+                    title = displayQueryZh(saved, tagInfos),
                     showTopSeparator = index > 0,
                     onClick = {
                         savedLatestIds[saved]?.let { onMarkSavedSeen(saved, it) }
