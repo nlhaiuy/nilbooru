@@ -1,18 +1,21 @@
 package com.nlhaiuy.nilbooru
 
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.content.FileProvider
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.SharedPreferencesMigration
 import androidx.datastore.preferences.core.Preferences
@@ -34,6 +37,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -161,6 +165,11 @@ class UpdateController(
         val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
         versionName = info.versionName ?: "?"
         versionCode = info.longVersionCode
+        scope.launch {
+            InstallResultReceiver.events.collect { message ->
+                if (message != null) status = message
+            }
+        }
     }
 
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
@@ -171,7 +180,7 @@ class UpdateController(
                 installViaShizuku(apk)
             } else {
                 status = "Shizuku 未授权，改用系统安装器"
-                installViaSystem(apk)
+                installViaPackageInstaller(apk)
             }
         }
     }
@@ -228,7 +237,7 @@ class UpdateController(
             status = "发现新版 ${release.tag}，正在下载…"
             if (!manual) downloadProgress = if (release.apkSize > 0) 0f else -1f
             DownloadNotify.requestPermission(appContext)
-            val apk = downloadViaService(release, showProgress = !manual)
+            val apk = downloadViaWork(release, showProgress = !manual)
             downloaded = apk
             if (!manual) downloadProgress = 1f
             // 自动更新只在不在查看器时执行，避免打断看图；在查看器就等退出查看器
@@ -236,8 +245,8 @@ class UpdateController(
                 status = "新版 ${release.tag} 已下载，退出查看器后自动安装"
                 delay(1_000)
             }
-            if (!manual) autoInstallAttemptedVersion = release.number
-            install(apk)
+            // 未知来源未授权时不记已尝试：授权后回前台自动检查会再走安装
+            if (install(apk) && !manual) autoInstallAttemptedVersion = release.number
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -362,62 +371,60 @@ class UpdateController(
     }
 
     /**
-     * 下载交给前台服务（离开应用/划掉任务不中断），这里只观察状态更新横幅，
-     * 等完成拿文件。同一版本重复触发由服务去重；已下载完整则服务直接返回。
+     * 下载交给 WorkManager unique work（进程被杀/重启后重排，
+     * 离开应用不中断），这里观察 WorkInfo 进度更新横幅、等终态
+     * 拿文件。同一版本重复触发由 unique work 去重复用同一任务；
+     * 已下载完整则 worker 直接完成。
      */
-    private suspend fun downloadViaService(release: ReleaseInfo, showProgress: Boolean): File {
-        val key = DownloadService.updateKey(release.tag)
-        // 按本次 runId 等结果：旧完成态不冒充本次，进行中任务复用同一 runId
-        val runId = DownloadService.startUpdate(appContext, release.tag, release.apkUrl, release.apkSize)
+    private suspend fun downloadViaWork(release: ReleaseInfo, showProgress: Boolean): File {
+        val id = DownloadWork.startUpdate(appContext, release.tag, release.apkUrl, release.apkSize)
         val progressJob = scope.launch {
-            DownloadTasks.states.collect { states ->
-                val state = states[key] ?: return@collect
-                if (state.runId != runId || state.finished) return@collect
+            DownloadWork.workInfo(appContext, id).collect { info ->
+                if (info == null || info.state.isFinished) return@collect
+                val done = info.progress.getLong(DownloadWorker.KEY_DONE, 0)
                 if (release.apkSize > 0) {
-                    val pct = (state.doneBytes * 100 / release.apkSize).toInt().coerceIn(0, 100)
+                    val pct = (done * 100 / release.apkSize).toInt().coerceIn(0, 100)
                     status = "正在下载 ${release.tag}… $pct%" +
-                        "（${formatBytes(state.doneBytes)} / ${formatBytes(release.apkSize)}）"
+                        "（${formatBytes(done)} / ${formatBytes(release.apkSize)}）"
                     if (showProgress) downloadProgress = pct / 100f
                 } else if (showProgress) {
-                    status = "正在下载 ${release.tag}… ${formatBytes(state.doneBytes)}"
+                    status = "正在下载 ${release.tag}… ${formatBytes(done)}"
                 }
             }
         }
         try {
-            val finished = DownloadTasks.awaitFinished(key, runId)
-            if (!finished.success) {
-                throw IllegalStateException(finished.message ?: "下载失败")
-            }
-            val path = finished.filePath ?: throw IllegalStateException("下载完成但文件路径缺失")
+            val result = DownloadWork.awaitResult(appContext, id)
+            val path = result.filePath ?: throw IllegalStateException("下载完成但文件路径缺失")
             return File(path)
         } finally {
             progressJob.cancel()
         }
     }
 
-    private suspend fun install(apk: File) {
+    /** 返回是否已真正发起安装（未知来源未授权只引导去设置，返回 false）。 */
+    private suspend fun install(apk: File): Boolean {
         val shizukuAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
         if (!shizukuAlive) {
             status = "Shizuku 未运行，改用系统安装器"
-            installViaSystem(apk)
-            return
+            return installViaPackageInstaller(apk)
         }
         val granted = runCatching {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
         if (granted) {
-            installViaShizuku(apk)
-        } else {
-            status = "请在弹窗中授权 Shizuku（只需一次）"
-            runCatching { Shizuku.requestPermission(REQUEST_CODE) }
-                .onFailure {
-                    status = "Shizuku 授权请求失败，改用系统安装器"
-                    installViaSystem(apk)
-                }
+            return installViaShizuku(apk)
         }
+        status = "请在弹窗中授权 Shizuku（只需一次）"
+        var requested = true
+        runCatching { Shizuku.requestPermission(REQUEST_CODE) }
+            .onFailure {
+                status = "Shizuku 授权请求失败，改用系统安装器"
+                requested = installViaPackageInstaller(apk)
+            }
+        return requested
     }
 
-    private suspend fun installViaShizuku(apk: File) {
+    private suspend fun installViaShizuku(apk: File): Boolean {
         status = "正在通过 Shizuku 静默安装…"
         try {
             val result = withContext(Dispatchers.IO) {
@@ -435,12 +442,12 @@ class UpdateController(
             } else {
                 "Shizuku 安装失败：$result，改用系统安装器"
             }
-            if (!result.contains("Success")) installViaSystem(apk)
+            return if (result.contains("Success")) true else installViaPackageInstaller(apk)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             status = "Shizuku 安装失败：${e.message}，改用系统安装器"
-            installViaSystem(apk)
+            return installViaPackageInstaller(apk)
         }
     }
 
@@ -487,23 +494,109 @@ class UpdateController(
         runCatching { Shizuku.unbindUserService(args, connection, true) }
     }
 
-    private fun installViaSystem(apk: File) {
-        val uri: Uri = FileProvider.getUriForFile(
-            appContext,
-            "${appContext.packageName}.fileprovider",
-            apk,
-        )
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /**
+     * 系统安装（官方 PackageInstaller.Session 接法，替代
+     * ACTION_VIEW + FileProvider）：先 canRequestPackageInstalls
+     * 检查，未授权引导去「安装未知应用」设置页（返回 false，
+     * 授权后回前台自动检查再走安装）；已授权开 session 流式
+     * 写 APK、commit 带状态 PendingIntent，结果由
+     * [InstallResultReceiver] 收（待用户确认时拉起系统确认页，
+     * 成功/失败文案回状态行）。session 失败 abandon 不留残留。
+     */
+    private suspend fun installViaPackageInstaller(apk: File): Boolean {
+        if (!appContext.packageManager.canRequestPackageInstalls()) {
+            status = "请先允许 nilbooru 安装未知应用，授权后回来会自动继续"
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${appContext.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { appContext.startActivity(intent) }
+                .onFailure { status = "无法打开未知来源设置：${it.message}" }
+            return false
         }
-        runCatching { appContext.startActivity(intent) }
-            .onFailure { status = "无法打开系统安装器：${it.message}" }
+        status = "正在通过系统安装器安装…"
+        return try {
+            withContext(Dispatchers.IO) {
+                val installer = appContext.packageManager.packageInstaller
+                val params = PackageInstaller.SessionParams(
+                    PackageInstaller.SessionParams.MODE_FULL_INSTALL,
+                ).apply {
+                    setAppPackageName(appContext.packageName)
+                    setSize(apk.length())
+                }
+                val sessionId = installer.createSession(params)
+                val session = installer.openSession(sessionId)
+                try {
+                    session.openWrite(apk.name, 0, apk.length()).use { out ->
+                        apk.inputStream().use { input -> input.copyTo(out) }
+                        session.fsync(out)
+                    }
+                    val statusIntent = Intent(appContext, InstallResultReceiver::class.java)
+                        .setAction(InstallResultReceiver.ACTION)
+                    val pending = PendingIntent.getBroadcast(
+                        appContext,
+                        sessionId,
+                        statusIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                    )
+                    session.commit(pending.intentSender)
+                } catch (e: Exception) {
+                    runCatching { session.abandon() }
+                    throw e
+                } finally {
+                    session.close()
+                }
+            }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            status = "系统安装失败：${e.message ?: e.javaClass.simpleName}"
+            true
+        }
     }
 
     private companion object {
         const val REQUEST_CODE = 1001
+    }
+}
+
+
+/**
+ * PackageInstaller session 状态接收器（manifest 注册、exported=false）：
+ * STATUS_PENDING_USER_ACTION 拉起系统确认页；成功/失败文案经
+ * [events] 回 UpdateController 状态行。进程被杀后收到失败结果时
+ * 无控制器在听，文案丢弃（声明：下次打开自动检查会再报新版）。
+ */
+class InstallResultReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                @Suppress("DEPRECATION")
+                val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                if (confirm != null) {
+                    runCatching {
+                        context.startActivity(
+                            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }.onFailure {
+                        events.value = "无法打开系统安装确认：${it.message}"
+                    }
+                }
+            }
+            PackageInstaller.STATUS_SUCCESS ->
+                events.value = "安装成功，应用即将重启为新版"
+            else -> {
+                val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                events.value = "系统安装未完成（状态 $status）" +
+                    (message?.let { "：$it" } ?: "")
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION = "com.nlhaiuy.nilbooru.INSTALL_RESULT"
+        val events = MutableStateFlow<String?>(null)
     }
 }
 

@@ -3,7 +3,7 @@ package com.nlhaiuy.nilbooru
 import android.content.ContentValues
 import android.content.Context
 import android.provider.MediaStore
-import android.view.Choreographer
+import androidx.metrics.performance.FrameData
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -23,8 +23,11 @@ import kotlin.math.abs
  * 另有滑动记录：滑动中 index 变化样本 + 条目数变化 + 卡片高度
  * 变化 + append 状态变化，同一时间轴对齐，判读滑动跳位与
  * 加载下一页/高度变化是否同刻。只记原始事件，不下跳位结论。
- * 只在事件窗口内挂 Choreographer 回调；卡片状态登记是常驻的
- * 轻量写入（状态变化时才写），平时不逐帧采样。结果在设置里看/复制。
+ * 帧统计走官方 JankStats（MainActivity createAndTrack，帧时长/
+ * isJank 由库按刷新率判定）；领域记录（卡片/表头/滚动/重按）
+ * 保留自有登记，帧回调时与领域快照同刻对齐。JankStats 只报
+ * 真实绘制帧（不像 Choreographer 回调自激发生成帧），静态
+ * 窗口帧数少是如实记录。结果在设置里看/复制。
  */
 object FlickerProbe {
     private val TIME_FMT: DateTimeFormatter =
@@ -258,7 +261,9 @@ object FlickerProbe {
 
     data class Frame(
         val atMs: Double,
-        val intervalMs: Double,
+        /** JankStats 帧 UI 时长（非 vsync 间隔）。 */
+        val durationMs: Double,
+        val isJank: Boolean,
         val count: Int,
         val img: ImgSnapshot,
         val scrollIndex: Int,
@@ -278,8 +283,6 @@ object FlickerProbe {
     }
 
     private val events = ArrayDeque<Event>()
-    private var running = false
-    private var lastFrameNs = 0L
 
     /** 切换发生时调用（主线程）。 */
     fun mark(label: String) {
@@ -292,34 +295,35 @@ object FlickerProbe {
             events.addLast(event)
             while (events.size > MAX_EVENTS) events.removeFirst()
         }
-        if (!running) {
-            running = true
-            lastFrameNs = 0L
-            Choreographer.getInstance().postFrameCallback(frameCallback)
-        }
     }
 
-    private val frameCallback = object : Choreographer.FrameCallback {
-        override fun doFrame(frameTimeNs: Long) {
-            val intervalMs = if (lastFrameNs == 0L) 0.0
-            else (frameTimeNs - lastFrameNs) / 1_000_000.0
-            lastFrameNs = frameTimeNs
-            val count = itemCount
-            val img = snapshot()
-            var active = false
-            synchronized(events) {
-                for (event in events) {
-                    val atMs = (frameTimeNs - event.startNs) / 1_000_000.0
-                    if (atMs in 0.0..WINDOW_MS.toDouble()) {
-                        event.frames.add(Frame(atMs, intervalMs, count, img, scrollIndex, scrollOffset))
-                        active = true
-                    }
+    /**
+     * JankStats 帧回调（MainActivity 挂 window）：帧时长/isJank
+     * 用库的判定，时刻用回调到达时间与事件窗口对齐（帧完成后
+     * 回调，时刻略晚于帧起始，声明），同刻采样领域快照
+     * （条目数/图片层/滚动位置）。探针关时零记录。
+     */
+    fun onFrame(frameData: FrameData) {
+        if (!enabled) return
+        val nowNs = System.nanoTime()
+        val count = itemCount
+        val img = snapshot()
+        synchronized(events) {
+            for (event in events) {
+                val atMs = (nowNs - event.startNs) / 1_000_000.0
+                if (atMs in 0.0..WINDOW_MS.toDouble()) {
+                    event.frames.add(
+                        Frame(
+                            atMs = atMs,
+                            durationMs = frameData.frameDurationUiNanos / 1_000_000.0,
+                            isJank = frameData.isJank,
+                            count = count,
+                            img = img,
+                            scrollIndex = scrollIndex,
+                            scrollOffset = scrollOffset,
+                        ),
+                    )
                 }
-            }
-            if (active) {
-                Choreographer.getInstance().postFrameCallback(this)
-            } else {
-                running = false
             }
         }
     }
@@ -379,18 +383,19 @@ object FlickerProbe {
         val sb = StringBuilder()
         sb.appendLine("闪烁探针报告（窗口 ${WINDOW_MS}ms/事件，共 ${snapshot.size} 条，只列最近 20 条）")
         sb.appendLine(
-            "判读：空帧>0=新流首帧无数据；最大帧间隔大=掉帧；" +
+            "判读：空帧>0=新流首帧无数据；jank帧>0=JankStats 判定掉帧（帧时长超刷新预算）；" +
                 "加载中峰值>0=切换后有图在加载，重载>0=显示过的图重新加载（闪的直接证据）；" +
                 "高度变化>0=同一帖卡片高度变了。无预览/失败卡不计入图片层。",
         )
-        sb.appendLine("帧明细：+时刻/帧间隔/n=条目 v=可见有预览 s=已显示 l=加载中 hd=表头高px g=分组数 i=首个可见index o=offsetpx")
+        sb.appendLine("帧明细：+时刻/帧时长UI/n=条目 v=可见有预览 s=已显示 l=加载中 hd=表头高px g=分组数 i=首个可见index o=offsetpx")
         for (event in snapshot.takeLast(20)) {
             val frames = event.frames
             val empty = frames.count { it.count == 0 }
             val minCount = frames.minOfOrNull { it.count } ?: -1
-            val maxInterval = frames.maxOfOrNull { it.intervalMs } ?: 0.0
-            val over34 = frames.count { it.intervalMs > 34.0 }
-            val over50 = frames.count { it.intervalMs > 50.0 }
+            val maxDuration = frames.maxOfOrNull { it.durationMs } ?: 0.0
+            val jankFrames = frames.count { it.isJank }
+            val over34 = frames.count { it.durationMs > 34.0 }
+            val over50 = frames.count { it.durationMs > 50.0 }
             val firstNonEmpty = frames.firstOrNull { it.count > 0 }?.atMs
             // 图片层
             val b = event.beforeImg
@@ -407,7 +412,7 @@ object FlickerProbe {
                     "切换前条目=${event.beforeCount} 帧数=${frames.size} " +
                     "空帧=$empty 最小条目=$minCount " +
                     "首个非空=${firstNonEmpty?.let { "%.1fms".format(it) } ?: "无"} " +
-                    "最大帧间隔=${"%.1f".format(maxInterval)}ms >34ms=$over34 >50ms=$over50",
+                    "jank帧=$jankFrames 最大帧时长=${"%.1f".format(maxDuration)}ms >34ms=$over34 >50ms=$over50",
             )
             sb.appendLine(
                 "  图片层 切换前可见=${b.visible} 已显示=${b.shown} 加载中=${b.loading} | " +
@@ -447,7 +452,7 @@ object FlickerProbe {
             sb.appendLine(
                 frames.take(40).joinToString(" ") {
                     "+%.0f/%.0f/n=%d/v=%d/s=%d/l=%d/hd=%d/g=%d/i=%d/o=%d".format(
-                        it.atMs, it.intervalMs, it.count,
+                        it.atMs, it.durationMs, it.count,
                         it.img.visible, it.img.shown, it.img.loading,
                         it.img.headerHeightPx, it.img.groupCount,
                         it.scrollIndex, it.scrollOffset,

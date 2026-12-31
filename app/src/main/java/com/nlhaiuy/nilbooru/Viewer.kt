@@ -7,7 +7,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -75,7 +74,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -83,6 +81,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -97,15 +96,27 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
+import androidx.media3.ui.compose.state.PlayPauseButtonState
+import androidx.media3.ui.compose.state.ProgressStateWithTickInterval
+import androidx.media3.ui.compose.state.rememberErrorState
+import androidx.media3.ui.compose.state.rememberPlayPauseButtonState
+import androidx.media3.ui.compose.state.rememberPresentationState
+import androidx.media3.ui.compose.state.rememberProgressStateWithTickInterval
+import java.io.File
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.lifecycle.Lifecycle
@@ -127,7 +138,6 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
@@ -159,13 +169,47 @@ fun tagCategoryColor(category: Int): Color {
     }
 }
 
-/** 视频控制条状态：播放器在页内、控制条在屏幕底栏上方，靠它共享。 */
+/**
+ * 视频控制条状态：播放器在页内、控制条在屏幕底栏上方，靠它共享
+ * Media3 官方状态持有者（PlayPauseButtonState /
+ * ProgressStateWithTickInterval 本身是 Compose 可观察状态，
+ * 控制条直接读持有者，不再手写 Listener 拷贝 + 250ms 轮询）。
+ */
+@OptIn(UnstableApi::class)
 private class VideoControls {
     var player by mutableStateOf<ExoPlayer?>(null)
-    var isPlaying by mutableStateOf(false)
-    var positionMs by mutableLongStateOf(0L)
-    var durationMs by mutableLongStateOf(0L)
+    var playPause by mutableStateOf<PlayPauseButtonState?>(null)
+    var progress by mutableStateOf<ProgressStateWithTickInterval?>(null)
     var scrubFraction by mutableStateOf<Float?>(null)
+}
+
+/**
+ * 视频 SimpleCache 单例（官方接法）：同一目录只允许一个实例，
+ * 进程级持有不释放；LRU 上限 512MB（自选）。重播/循环/翻回
+ * 同一帖走缓存不重拉流（customCacheKey 按帖 id，CDN 地址
+ * 变化也命中）；缓存出错忽略缓存回网络
+ * （FLAG_IGNORE_CACHE_ON_ERROR）。设置页「清图片缓存」只清
+ * Coil，不清视频缓存（声明，靠 LRU 上限回收）。
+ */
+@OptIn(UnstableApi::class)
+private object VideoCache {
+    @Volatile
+    private var cache: SimpleCache? = null
+
+    fun get(context: Context): SimpleCache =
+        cache ?: synchronized(this) {
+            cache ?: SimpleCache(
+                File(context.cacheDir, "media3-video"),
+                LeastRecentlyUsedCacheEvictor(512L * 1024 * 1024),
+                StandaloneDatabaseProvider(context),
+            ).also { cache = it }
+        }
+
+    fun dataSourceFactory(context: Context): CacheDataSource.Factory =
+        CacheDataSource.Factory()
+            .setCache(get(context))
+            .setUpstreamDataSourceFactory(OkHttpDataSource.Factory(Http.client))
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 }
 
 /** 查看器纵向拖拽锚点：上滑详情 / 静止 / 下滑关闭。 */
@@ -179,7 +223,7 @@ private enum class ViewerDragAnchor { Detail, Resting, Close }
  * 缩放与翻页仲裁按 Telephoto 官方状态读法：zoomFraction 判定是否放大，
  * 放大时禁用 pager 横滑（横滑先平移图片），未放大时翻页。
  */
-@OptIn(ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalSharedTransitionApi::class, UnstableApi::class)
 @Composable
 fun ViewerScreen(
     pagingItems: LazyPagingItems<Post>,
@@ -576,24 +620,24 @@ fun ViewerScreen(
                         )
                             .padding(horizontal = 28.dp, vertical = 8.dp),
                     ) {
+                        val progress = videoControls.progress
+                        val durationMs = progress?.durationMs?.takeIf { it > 0 } ?: 0L
+                        val positionMs = progress?.currentPositionMs?.coerceAtLeast(0L) ?: 0L
                         VideoControlBar(
-                            isPlaying = videoControls.isPlaying,
+                            isPlaying = videoControls.playPause?.showPlay == false,
                             muted = videoMuted,
                             fullscreen = videoFullscreen,
                             positionMs = videoControls.scrubFraction
-                                ?.let { (it * videoControls.durationMs).toLong() }
-                                ?: videoControls.positionMs,
-                            durationMs = videoControls.durationMs,
+                                ?.let { (it * durationMs).toLong() }
+                                ?: positionMs,
+                            durationMs = durationMs,
                             fraction = videoControls.scrubFraction
-                                ?: if (videoControls.durationMs > 0) {
-                                    videoControls.positionMs.toFloat() / videoControls.durationMs
+                                ?: if (durationMs > 0) {
+                                    positionMs.toFloat() / durationMs
                                 } else {
                                     0f
                                 },
-                            onPlayPause = {
-                                if (controlPlayer.isPlaying) controlPlayer.pause()
-                                else controlPlayer.play()
-                            },
+                            onPlayPause = { videoControls.playPause?.onClick() },
                             onMuteToggle = {
                                 videoMuted = !videoMuted
                                 Prefs(context).videoMuted = videoMuted
@@ -601,10 +645,8 @@ fun ViewerScreen(
                             onFullscreenToggle = { setVideoFullscreen(!videoFullscreen) },
                             onScrub = { videoControls.scrubFraction = it },
                             onScrubEnd = { fraction ->
-                                if (videoControls.durationMs > 0) {
-                                    controlPlayer.seekTo(
-                                        (fraction * videoControls.durationMs).toLong(),
-                                    )
+                                if (durationMs > 0) {
+                                    controlPlayer.seekTo((fraction * durationMs).toLong())
                                 }
                                 videoControls.scrubFraction = null
                             },
@@ -916,8 +958,9 @@ private fun GifPage(
 }
 
 /**
- * 视频：Media3 ExoPlayer + 官方 Compose PlayerSurface（TextureView）。
- * 只给当前页建播放器，循环播放，离页释放；点画面显隐栏，控制条管播放/进度/静音。
+ * 视频：Media3 ExoPlayer + 官方 Compose PlayerSurface（TextureView）
+ * + 官方状态持有者。只给当前页建播放器（组合外 DisposableEffect），
+ * 循环播放，离页释放；点画面显隐栏，控制条管播放/进度/静音。
  * 海报兜底首帧并承担打开转场，返回时视频本身缩回缩略图。
  */
 @OptIn(UnstableApi::class)
@@ -934,75 +977,76 @@ private fun VideoPage(
     onZoomedOutChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
-    var error by remember(post.id) { mutableStateOf<String?>(null) }
-    var isPlaying by remember(post.id) { mutableStateOf(false) }
-    var firstFrameRendered by remember(post.id, isCurrent) { mutableStateOf(false) }
-    var buffering by remember(post.id) { mutableStateOf(false) }
     var showBuffering by remember(post.id) { mutableStateOf(false) }
-    var positionMs by remember(post.id) { mutableLongStateOf(0L) }
-    var durationMs by remember(post.id) { mutableLongStateOf(0L) }
 
     LaunchedEffect(isCurrent) {
         if (isCurrent) onZoomedOutChange(true)
     }
 
-    val player = remember(post.id, isCurrent, url) {
+    // ExoPlayer 创建移出组合期：DisposableEffect（副作用期）建、
+    // 离页释放，组合只读 player 状态。音频属性/焦点/耳机拔出
+    // 暂停在 Builder 期定（官方接法），不播放中途重设属性
+    // （会重建音频轨、断一下）；静音切换只改音量 + 焦点开关。
+    // 数据源走 SimpleCache（上游共享 OkHttpClient），重播不重拉流。
+    var player by remember(post.id, isCurrent, url) { mutableStateOf<ExoPlayer?>(null) }
+    DisposableEffect(post.id, isCurrent, url) {
         if (!isCurrent || url == null) {
-            null
+            onDispose { }
         } else {
-            ExoPlayer.Builder(context)
+            val created = ExoPlayer.Builder(context)
                 .setMediaSourceFactory(
                     DefaultMediaSourceFactory(context)
-                        // 与 API/Coil/下载共用同一 OkHttpClient（连接池/UA 一致）
-                        .setDataSourceFactory(OkHttpDataSource.Factory(Http.client)),
+                        .setDataSourceFactory(VideoCache.dataSourceFactory(context)),
                 )
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .build(),
+                    !muted,
+                )
+                .setHandleAudioBecomingNoisy(true)
                 .build()
                 .apply {
                     volume = if (muted) 0f else 1f
                     repeatMode = Player.REPEAT_MODE_ONE
-                    setMediaItem(MediaItem.fromUri(url))
+                    setMediaItem(
+                        MediaItem.Builder()
+                            .setUri(url)
+                            .setCustomCacheKey("post-${post.id}")
+                            .build(),
+                    )
                     prepare()
                     playWhenReady = true
                 }
-        }
-    }
-    DisposableEffect(player) {
-        if (player == null) {
-            onDispose { }
-        } else {
-            val listener = object : Player.Listener {
-                override fun onIsPlayingChanged(playing: Boolean) {
-                    isPlaying = playing
-                }
-
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    buffering = playbackState == Player.STATE_BUFFERING
-                }
-
-                override fun onRenderedFirstFrame() {
-                    firstFrameRendered = true
-                }
-
-                override fun onPlayerError(e: PlaybackException) {
-                    error = "视频播放失败：${e.errorCodeName}"
-                }
-            }
-            player.addListener(listener)
+            player = created
             onDispose {
-                player.removeListener(listener)
-                player.release()
+                if (player === created) player = null
+                created.release()
             }
         }
     }
+    // 控制状态全走 Media3 官方状态持有者：播放/缓冲、进度
+    // （tickInterval 250ms 媒体时钟对齐更新，替代手写轮询）、
+    // 错误、首帧遮盖（coverSurface）。
+    val playPauseState = rememberPlayPauseButtonState(player)
+    val progressState = rememberProgressStateWithTickInterval(player, tickIntervalMs = 250)
+    val errorState = rememberErrorState(player)
+    val presentationState = rememberPresentationState(player)
+    val error = errorState.error?.let { "视频播放失败：${it.errorCodeName}" }
+    val firstFrameRendered = !presentationState.coverSurface
 
+    // 静音切换：音量 + 音频焦点开关（静音不抢焦点，非静音由
+    // ExoPlayer 请求/释放，来电/其他应用播放自动 duck/暂停）。
+    // 初始值已在 Builder 期定，effect 首跑与创建值相同也无害：
+    // 属性对象不变、只切焦点开关。
     LaunchedEffect(player, muted) {
-        player?.volume = if (muted) 0f else 1f
-        // 音频焦点：非静音时由 ExoPlayer 按官方接法请求/释放焦点
-        // （来电/其他应用播放时自动 duck/暂停）；静音不抢焦点
-        player?.setAudioAttributes(
-            androidx.media3.common.AudioAttributes.Builder()
-                .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-                .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE)
+        val current = player ?: return@LaunchedEffect
+        current.volume = if (muted) 0f else 1f
+        current.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build(),
             !muted,
         )
@@ -1022,47 +1066,39 @@ private fun VideoPage(
         }
     }
     // 缓冲指示：等满 200ms 还没好才显示（与原图加载同一阈值）
-    LaunchedEffect(buffering) {
-        if (buffering) {
+    LaunchedEffect(playPauseState.showBuffering) {
+        if (playPauseState.showBuffering) {
             delay(200)
             showBuffering = true
         } else {
             showBuffering = false
         }
     }
-    LaunchedEffect(player) {
-        while (player != null) {
-            if (controls.scrubFraction == null) {
-                positionMs = player.currentPosition.coerceAtLeast(0L)
-                durationMs = player.duration.takeIf { it > 0 } ?: 0L
-            }
-            delay(250)
-        }
-    }
-    // 同步到屏幕级控制条（只当前页写，离页清掉）
-    LaunchedEffect(player, isPlaying, positionMs, durationMs, isCurrent) {
+    // 同步到屏幕级控制条（只当前页写持有者，离页清掉）
+    LaunchedEffect(player, playPauseState, progressState, isCurrent) {
         if (isCurrent) {
             controls.player = player
-            controls.isPlaying = isPlaying
-            controls.positionMs = positionMs
-            controls.durationMs = durationMs
+            controls.playPause = playPauseState
+            controls.progress = progressState
         } else if (controls.player === player) {
             controls.player = null
+            controls.playPause = null
+            controls.progress = null
         }
     }
     DisposableEffect(player) {
         onDispose {
-            if (controls.player === player) controls.player = null
+            if (controls.player === player) {
+                controls.player = null
+                controls.playPause = null
+                controls.progress = null
+            }
         }
     }
 
-    DisposableEffect(player) {
-        val window = (context as? Activity)?.window
-        if (player != null) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-    }
-
-    Box(Modifier.fillMaxSize()) {
+    // 常亮走 Compose 官方 keepScreenOn 修饰符：多页重叠时
+    // 引用计数由框架管，不再手写 addFlags/clearFlags 误清别页的
+    Box(Modifier.fillMaxSize().then(if (player != null) Modifier.keepScreenOn() else Modifier)) {
         if (player != null) {
             // TextureView 走正常绘制管线，共享转场形变/裁剪/透明度都作用得到，
             // 返回时正在播的视频缩回缩略图；SurfaceView 是独立硬件层，做不到。
@@ -1105,7 +1141,7 @@ private fun VideoPage(
                     modifier = Modifier.align(Alignment.Center).size(28.dp),
                     color = Color.White,
                 )
-            } else if (!isPlaying && firstFrameRendered && error == null) {
+            } else if (playPauseState.showPlay && firstFrameRendered && error == null) {
                 // 暂停态中央播放按钮，栏隐藏时也可见
                 Box(
                     Modifier.align(Alignment.Center).size(56.dp)
@@ -1117,7 +1153,7 @@ private fun VideoPage(
                             onClickLabel = "播放",
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) { player.play() },
+                        ) { playPauseState.onClick() },
                     contentAlignment = Alignment.Center,
                 ) {
                     SfIcon("play.fill", contentDescription = "播放", tint = Color.White, size = 28.dp)

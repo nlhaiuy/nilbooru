@@ -47,7 +47,7 @@ import kotlinx.coroutines.flow.map
  * Bundle）、黑名单/保存的搜索（Room 单一数据源）、分页数据（Room）、
  * toast/筛选 sheet 开合/共享转场标志/待滚动目标/可见范围（瞬态）、
  * 搜索框光标选区（由输入文本重建）、更新/标签数据进度（控制器内存态，
- * 下载本体在前台服务）。
+ * 下载本体在 WorkManager）。
  */
 data class AppUiState(
     val tab: HomeTab = HomeTab.GALLERY,
@@ -768,15 +768,17 @@ class AppViewModel(
         if (_uiState.value.favHaptic != null) update { it.copy(favHaptic = null) }
     }
 
-    /** 下载原图：前台服务本体 + 等本次结果提示，关查看器不丢提示。 */
+    /** 下载原图：WorkManager unique work 本体 + 等本次结果提示，关查看器不丢提示。 */
     fun downloadOriginal(post: Post) {
-        val runId = DownloadService.startOriginal(appContext, post)
         viewModelScope.launch {
-            val finished = DownloadTasks.awaitFinished(
-                DownloadService.originalKey(post.id),
-                runId,
-            )
-            showToast(finished.message ?: "下载完成")
+            try {
+                val id = DownloadWork.startOriginal(appContext, post)
+                showToast(DownloadWork.awaitResult(appContext, id).message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(e.message ?: "下载失败")
+            }
         }
     }
 

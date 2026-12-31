@@ -209,10 +209,16 @@ class MainActivity : ComponentActivity() {
     // 状态层 ViewModel：配置变更不重建，SavedStateHandle 恢复进程回收
     private val viewModel: AppViewModel by viewModels { AppViewModel.Factory }
 
+    // 闪烁探针帧统计：官方 JankStats 挂 window，探针关时回调零记录
+    private var jankStats: androidx.metrics.performance.JankStats? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         FlickerProbe.enabled = Prefs(this).flickerProbeEnabled
+        jankStats = androidx.metrics.performance.JankStats.createAndTrack(window) { frameData ->
+            FlickerProbe.onFrame(frameData)
+        }
         // 通知权限 ActivityResult launcher（官方接法，替代 requestPermissions）
         DownloadNotify.permissionLauncher = registerForActivityResult(
             androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
@@ -223,6 +229,16 @@ class MainActivity : ComponentActivity() {
                 AppRoot(this, viewModel)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        jankStats?.isTrackingEnabled = true
+    }
+
+    override fun onPause() {
+        jankStats?.isTrackingEnabled = false
+        super.onPause()
     }
 
     /** 系统原生弹窗提示崩溃日志位置，不依赖 Compose/Glasmio 界面层。 */

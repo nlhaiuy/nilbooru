@@ -15,7 +15,8 @@ import androidx.core.content.ContextCompat
 
 /**
  * 下载通知的构造（更新 APK 与原图下载共用）：进度条 + 已下载/总大小，
- * 完成/失败更新同一条。通知由 [DownloadService] 前台服务持有/发出。
+ * 完成/失败更新同一条。通知由 [DownloadWorker] 经 WorkManager
+ * setForeground 持有/发出，进度通知带取消入口。
  * Android 13+ 无 POST_NOTIFICATIONS 权限时系统不显示通知，但前台服务照常运行，
  * 应用内横幅照常；权限在开始下载时请求，不在启动时打扰。
  */
@@ -64,14 +65,20 @@ object DownloadNotify {
             .setOnlyAlertOnce(true)
     }
 
-    fun buildProgress(context: Context, title: String, done: Long, total: Long): Notification {
+    fun buildProgress(
+        context: Context,
+        title: String,
+        done: Long,
+        total: Long,
+        cancelIntent: PendingIntent? = null,
+    ): Notification {
         ensureChannel(context)
         val text = if (total > 0) {
             "${formatBytes(done)} / ${formatBytes(total)}"
         } else {
             formatBytes(done)
         }
-        return builder(context, title)
+        val builder = builder(context, title)
             .setContentText(text)
             .setOngoing(true)
             .setProgress(
@@ -79,7 +86,10 @@ object DownloadNotify {
                 if (total > 0) (done * 100 / total).toInt().coerceIn(0, 100) else 0,
                 total <= 0,
             )
-            .build()
+        if (cancelIntent != null) {
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "取消", cancelIntent)
+        }
+        return builder.build()
     }
 
     fun buildDone(context: Context, title: String, text: String): Notification =

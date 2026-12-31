@@ -67,7 +67,8 @@ object Http {
      * 全应用唯一下载循环：更新 APK、原图、标签 CSV 都走这里，
      * 不再各写一份读循环。非 2xx 不写 sink，原样返回状态码由
      * 调用方决定文案/回退（如标签数据 304 跳过、HF 镜像兜底）。
-     * 进度每 512KB 回调一次（与旧实现一致，不刷通知）。
+     * 进度每 512KB 回调一次（与旧实现一致，不刷通知）；回调是
+     * suspend，下载 worker 可在里面节流后 setProgress。
      * main-safe：读循环内部切 IO，onProgress 在 IO 线程回调
      * （写 Compose 状态/通知均跨线程安全，调用方不得在回调里碰主线程专属物）。
      */
@@ -75,7 +76,7 @@ object Http {
         request: Request,
         sink: OutputStream,
         client: OkHttpClient = this.client,
-        onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
+        onProgress: suspend (done: Long, total: Long) -> Unit = { _, _ -> },
     ): DownloadResult {
         val call = client.newCall(request)
         val job = currentCoroutineContext()[kotlinx.coroutines.Job]
