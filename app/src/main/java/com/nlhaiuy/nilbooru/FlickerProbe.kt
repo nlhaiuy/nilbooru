@@ -14,9 +14,14 @@ import kotlin.math.abs
  * 随后 1.5 秒逐帧记录，区分四种闪烁：
  * - 空帧：网格条目数掉到 0 再回来（新流首帧无数据）
  * - 掉帧：条目数没空，但帧间隔远超刷新周期（主线程卡顿）
- * - 图片闪/占位闪：可见卡片图片回到加载中/占位（底色）再显示，
- *   含已显示过的图片重新加载（重载次数）
- * - 高度跳：可见卡片高度变化/可见高度总和逐帧跳变（布局跳动）
+ * - 图片闪：可见有预览卡片回到加载中，含已显示过的图片重新加载
+ *   （重载次数）。无预览/失败卡不计入——它们恒为文字占位，
+ *   计入会污染指标（旧版占位帧误判来源，已删）。
+ * - 高度跳：同一帖卡片高度变化（可见高度总和随可见集变化，
+ *   不是跳动指标，旧版已删）。
+ * 另有滑动记录：滑动中 index 变化样本 + 条目数变化 + 卡片高度
+ * 变化 + append 状态变化，同一时间轴对齐，判读滑动跳位与
+ * 加载下一页/高度变化是否同刻。只记原始事件，不下跳位结论。
  * 只在事件窗口内挂 Choreographer 回调；卡片状态登记是常驻的
  * 轻量写入（状态变化时才写），平时不逐帧采样。结果在设置里看/复制。
  */
@@ -25,9 +30,17 @@ object FlickerProbe {
     private const val MAX_EVENTS = 50
     private const val MAX_EVER_SHOWN = 4000
 
-    /** 网格当前条目数，由组合层 SideEffect 写入，帧回调只读。 */
+    /** 网格当前条目数，由组合层 SideEffect 写入，帧回调只读。
+     *  变化记入滑动记录（append/刷新/筛选增删的时刻）。 */
     @Volatile
     var itemCount: Int = -1
+        set(value) {
+            val old = field
+            field = value
+            if (enabled && old >= 0 && value != old) {
+                scrollLogLine("条目数 $old->$value index=$scrollIndex offset=${scrollOffset}px")
+            }
+        }
 
     /** 网格首个可见项 index/offset，由组合层 snapshotFlow 写入，帧回调只读。 */
     @Volatile
@@ -36,11 +49,47 @@ object FlickerProbe {
     @Volatile
     var scrollOffset: Int = 0
 
+    @Volatile
+    var scrolling: Boolean = false
+        set(value) {
+            if (enabled && value != field) {
+                scrollLogLine(if (value) "滑动开始 index=$scrollIndex" else "滑动结束 index=$scrollIndex offset=${scrollOffset}px")
+            }
+            field = value
+        }
+
     fun scroll(index: Int, offset: Int) {
         if (!enabled) return
+        if (scrolling && index != scrollIndex) {
+            scrollLogLine("滑动样本 index $scrollIndex->$index offset=${offset}px 条目=$itemCount")
+        }
         scrollIndex = index
         scrollOffset = offset
     }
+
+    /** append 状态变化（组合层 SideEffect 写入）：加载下一页的起止时刻。 */
+    private var lastAppendState: String? = null
+    fun appendState(state: String) {
+        if (!enabled || state == lastAppendState) return
+        val old = lastAppendState
+        lastAppendState = state
+        if (old != null) {
+            scrollLogLine("append $old->$state index=$scrollIndex 条目=$itemCount")
+        }
+    }
+
+    // 滑动记录：原始事件同一时间轴，不自动判跳位（快速滑动 index
+    // 本就大步变化，自动标记会误判）。
+    private val scrollLog = ArrayDeque<String>()
+    private fun scrollLogLine(message: String) {
+        if (!enabled) return
+        val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+        synchronized(scrollLog) {
+            scrollLog.addLast("[$stamp] $message")
+            while (scrollLog.size > 300) scrollLog.removeFirst()
+        }
+    }
+    fun scrollLogCount(): Int = synchronized(scrollLog) { scrollLog.size }
 
     /** 探针开关（设置页，Prefs 持久化）：关时 mark/登记全部零记录。 */
     @Volatile
@@ -74,8 +123,9 @@ object FlickerProbe {
     fun cardState(postId: Long, state: ImgState) {
         if (!enabled) return
         synchronized(cards) {
+            val existed = postId in cards
             val card = cards.getOrPut(postId) { Card(state) }
-            if (state == ImgState.LOADING && card.state != ImgState.LOADING) {
+            if (state == ImgState.LOADING && (!existed || card.state != ImgState.LOADING)) {
                 loadStarts++
                 // 显示过又回到加载中 = 图片重载（切页回来闪占位的那一下）
                 if (postId in everShown) reloads++
@@ -108,6 +158,7 @@ object FlickerProbe {
                 heightChanges++
                 val delta = abs(heightPx - card.heightPx)
                 if (delta > maxHeightDeltaPx) maxHeightDeltaPx = delta
+                scrollLogLine("卡片高度变化 post=$postId ${card.heightPx}->${heightPx}px index=$scrollIndex")
             }
             card.heightPx = heightPx
         }
@@ -141,13 +192,12 @@ object FlickerProbe {
         synchronized(cards) { headers.remove(name) }
     }
 
-    /** 可见卡片聚合快照。占位 = 未显示图片的可见卡（加载中+失败+无预览）。 */
+    /** 可见卡片聚合快照。只计有预览的卡：无预览/失败恒为文字，
+     *  计入会让指标恒不为零、误判闪烁。 */
     data class ImgSnapshot(
         val visible: Int,
         val shown: Int,
         val loading: Int,
-        val placeholder: Int,
-        val heightSumPx: Int,
         val loadStarts: Int,
         val reloads: Int,
         val heightChanges: Int,
@@ -158,19 +208,17 @@ object FlickerProbe {
     )
 
     private fun snapshot(): ImgSnapshot = synchronized(cards) {
-        var visible = 0; var shown = 0; var loading = 0; var heightSum = 0
+        var visible = 0; var shown = 0; var loading = 0
         for (card in cards.values) {
             if (!card.visible) continue
-            visible++
-            heightSum += card.heightPx
             when (card.state) {
-                ImgState.SHOWN -> shown++
-                ImgState.LOADING -> loading++
+                ImgState.SHOWN -> { visible++; shown++ }
+                ImgState.LOADING -> { visible++; loading++ }
                 else -> Unit
             }
         }
         ImgSnapshot(
-            visible, shown, loading, visible - shown, heightSum,
+            visible, shown, loading,
             loadStarts, reloads, heightChanges,
             headerHeightPx = headers.values.sumOf { it.heightPx },
             groupCount = headers["favgroups"]?.count ?: -1,
@@ -265,6 +313,7 @@ object FlickerProbe {
     fun clear() {
         synchronized(events) { events.clear() }
         synchronized(retapLog) { retapLog.clear() }
+        synchronized(scrollLog) { scrollLog.clear() }
     }
 
     fun count(): Int = synchronized(events) { events.size }
@@ -295,15 +344,17 @@ object FlickerProbe {
     fun report(): String {
         val snapshot = synchronized(events) { events.toList() }
         val retaps = synchronized(retapLog) { retapLog.toList() }
-        if (snapshot.isEmpty() && retaps.isEmpty()) return "无记录：切 tab/排序/筛选后回来查看。"
+        val scrolls = synchronized(scrollLog) { scrollLog.toList() }
+        if (snapshot.isEmpty() && retaps.isEmpty() && scrolls.isEmpty()) return "无记录：切 tab/排序/筛选或滑动瀑布流后回来查看。"
         val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
         val sb = StringBuilder()
         sb.appendLine("闪烁探针报告（窗口 ${WINDOW_MS}ms/事件，共 ${snapshot.size} 条，只列最近 20 条）")
         sb.appendLine(
             "判读：空帧>0=新流首帧无数据；最大帧间隔大=掉帧；" +
-                "占位峰值>0/重载>0=图片闪占位；高度变化>0/高度和跳变大=布局跳",
+                "加载中峰值>0=切换后有图在加载，重载>0=显示过的图重新加载（闪的直接证据）；" +
+                "高度变化>0=同一帖卡片高度变了。无预览/失败卡不计入图片层。",
         )
-        sb.appendLine("帧明细：+时刻/帧间隔/n=条目 v=可见 s=已显示 l=加载中 p=占位 h=可见高度和px hd=表头高px g=分组数 i=首个可见index o=offsetpx")
+        sb.appendLine("帧明细：+时刻/帧间隔/n=条目 v=可见有预览 s=已显示 l=加载中 hd=表头高px g=分组数 i=首个可见index o=offsetpx")
         for (event in snapshot.takeLast(20)) {
             val frames = event.frames
             val empty = frames.count { it.count == 0 }
@@ -315,17 +366,12 @@ object FlickerProbe {
             // 图片层
             val b = event.beforeImg
             val last = frames.lastOrNull()?.img ?: b
-            val placeholderPeak = frames.maxOfOrNull { it.img.placeholder } ?: 0
             val loadingPeak = frames.maxOfOrNull { it.img.loading } ?: 0
             val shownMin = frames.minOfOrNull { it.img.shown } ?: 0
             val visibleMin = frames.minOfOrNull { it.img.visible } ?: 0
-            val placeholderFrames = frames.count { it.img.placeholder > 0 }
             val firstAllShown = frames.firstOrNull {
-                it.img.visible > 0 && it.img.placeholder == 0
+                it.img.visible > 0 && it.img.loading == 0
             }?.atMs
-            val heightJumpMax = frames.zipWithNext { a, c ->
-                abs(c.img.heightSumPx - a.img.heightSumPx)
-            }.maxOrNull() ?: 0
             sb.appendLine()
             sb.appendLine(
                 "[${timeFmt.format(Date(event.wallTimeMs))}] ${event.label} " +
@@ -335,12 +381,12 @@ object FlickerProbe {
                     "最大帧间隔=${"%.1f".format(maxInterval)}ms >34ms=$over34 >50ms=$over50",
             )
             sb.appendLine(
-                "  图片层 切换前可见=${b.visible} 已显示=${b.shown} 占位=${b.placeholder} | " +
+                "  图片层 切换前可见=${b.visible} 已显示=${b.shown} 加载中=${b.loading} | " +
                     "窗口内可见最小=$visibleMin 已显示最小=$shownMin " +
-                    "加载中峰值=$loadingPeak 占位峰值=$placeholderPeak 占位帧=$placeholderFrames " +
+                    "加载中峰值=$loadingPeak " +
                     "首个全显示=${firstAllShown?.let { "%.1fms".format(it) } ?: "无"} " +
                     "新加载=${last.loadStarts - b.loadStarts} 重载=${last.reloads - b.reloads} " +
-                    "高度变化=${last.heightChanges - b.heightChanges} 高度和最大跳变=${heightJumpMax}px",
+                    "高度变化=${last.heightChanges - b.heightChanges}",
             )
             val headerFirst = frames.firstOrNull { it.img.headerHeightPx > 0 }?.atMs
             val headerPeak = frames.maxOfOrNull { it.img.headerHeightPx } ?: 0
@@ -366,19 +412,25 @@ object FlickerProbe {
                 "  滚动层 切换前首个可见index=${event.beforeScrollIndex} offset=${event.beforeScrollOffset}px " +
                     "(${if (atTopBefore) "顶部切换" else "滑动后切换"}) | " +
                     "回顶时刻=${backTop?.let { "%.1fms".format(it) } ?: if (atTopBefore) "已在顶部" else "窗口内未回顶"} " +
-                    "index跳变次数=$scrollJumps 窗口内最大index=$maxScrollIndex " +
+                    "index变化次数=$scrollJumps 窗口内最大index=$maxScrollIndex " +
                     "窗口末index=${frames.lastOrNull()?.scrollIndex ?: -1} offset=${frames.lastOrNull()?.scrollOffset ?: 0}px",
             )
             sb.appendLine(
                 frames.take(40).joinToString(" ") {
-                    "+%.0f/%.0f/n=%d/v=%d/s=%d/l=%d/p=%d/h=%d/hd=%d/g=%d/i=%d/o=%d".format(
+                    "+%.0f/%.0f/n=%d/v=%d/s=%d/l=%d/hd=%d/g=%d/i=%d/o=%d".format(
                         it.atMs, it.intervalMs, it.count,
                         it.img.visible, it.img.shown, it.img.loading,
-                        it.img.placeholder, it.img.heightSumPx, it.img.headerHeightPx, it.img.groupCount,
+                        it.img.headerHeightPx, it.img.groupCount,
                         it.scrollIndex, it.scrollOffset,
                     )
                 },
             )
+        }
+        if (scrolls.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("滑动记录（原始事件同一时间轴，共 ${scrolls.size} 条，只列最近 150 条）：")
+            sb.appendLine("判读：跳位时刻若同刻有条目数变化/append 完成=新页插入重排；同刻有卡片高度变化=高度跳；两者都无=index/offset 本身被改（滚动状态恢复/回顶请求）。快速滑动 index 大步变化是正常，不算跳位。")
+            scrolls.takeLast(150).forEach { sb.appendLine(it) }
         }
         if (retaps.isNotEmpty()) {
             sb.appendLine()

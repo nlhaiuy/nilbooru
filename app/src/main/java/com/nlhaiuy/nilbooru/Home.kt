@@ -1135,7 +1135,7 @@ fun SettingsScreen(
                 )
                 GlasmioListRow(
                     "切换闪烁记录",
-                    detail = if (probeCount == 0 && FlickerProbe.retapCount() == 0) "无" else "$probeCount 条 · 重按 ${FlickerProbe.retapCount()} 条",
+                    detail = if (probeCount == 0 && FlickerProbe.retapCount() == 0 && FlickerProbe.scrollLogCount() == 0) "无" else "$probeCount 条 · 滑动 ${FlickerProbe.scrollLogCount()} 条 · 重按 ${FlickerProbe.retapCount()} 条",
                     onClick = { logViewer = "probe" },
                 )
                 GlasmioListRow(
@@ -1150,7 +1150,7 @@ fun SettingsScreen(
                     },
                 )
             }
-            Footer("切 tab/排序/筛选时自动逐帧记录 1.5 秒：空帧、掉帧、图片占位/重载、高度跳、收藏表头。重按测试：底栏回调/回顶请求/执行一并记录在报告里，重按当前 tab 后回这里复制或保存。关开关零记录。")
+            Footer("切 tab/排序/筛选时自动逐帧记录 1.5 秒：空帧、掉帧、图片加载/重载、高度变化、收藏表头。滑动瀑布流时记录 index 样本、条目数变化、卡片高度变化、append 起止，同一时间轴判读跳位。重按测试一并记录。关开关零记录。")
 
             Section("关于") {
                 Text(

@@ -334,7 +334,16 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         else -> gallerySortItems.getValue(sort)
     }
     // 闪烁探针：网格条目数供逐帧采样（空帧判读）
-    SideEffect { FlickerProbe.itemCount = pagingItems.itemCount }
+    SideEffect {
+        FlickerProbe.itemCount = pagingItems.itemCount
+        FlickerProbe.appendState(
+            when (pagingItems.loadState.append) {
+                is androidx.paging.LoadState.Loading -> "Loading"
+                is androidx.paging.LoadState.Error -> "Error"
+                else -> "NotLoading"
+            },
+        )
+    }
 
     // 每 feed 独立滚动状态：SaveableStateHolder 按 feed key 保存/恢复
     // rememberLazyStaggeredGridState（官方状态保存接法），切页恢复各自位置；
@@ -567,10 +576,14 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     )
                     LaunchedEffect(gridState, feedScrollKey) {
                         snapshotFlow {
-                            gridState.firstVisibleItemIndex to
-                                gridState.firstVisibleItemScrollOffset
-                        }.collect { (index, offset) ->
+                            Triple(
+                                gridState.firstVisibleItemIndex,
+                                gridState.firstVisibleItemScrollOffset,
+                                gridState.isScrollInProgress,
+                            )
+                        }.collect { (index, offset, scrolling) ->
                             vm.saveGridScroll(feedScrollKey, index, offset)
+                            FlickerProbe.scrolling = scrolling
                             FlickerProbe.scroll(index, offset)
                         }
                     }
