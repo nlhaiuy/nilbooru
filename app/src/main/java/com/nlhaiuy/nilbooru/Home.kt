@@ -530,8 +530,8 @@ private fun PostCard(
     val sharedModifier = with(sharedScope) {
         Modifier
             .fillMaxWidth()
-            // 宽高比钳制 0.4..2.2（自估，声明）：极端长图/宽图不占满整屏
-            .aspectRatio(post.aspect.coerceIn(0.4f, 2.2f))
+            // 官方做法：真实宽高比，不钳制（原 0.4..2.2 手写钳制已删）
+            .aspectRatio(post.aspect)
             .sharedElement(
                 rememberSharedContentState("post-${post.id}"),
                 animatedVisibilityScope = animatedScope,
@@ -567,7 +567,7 @@ private fun PostCard(
     Box(
         Modifier
             .fillMaxWidth()
-            .aspectRatio(post.aspect.coerceIn(0.4f, 2.2f))
+            .aspectRatio(post.aspect)
             .onSizeChanged { FlickerProbe.cardHeight(post.id, it.height) }
             .onGloballyPositioned { coords ->
                 if (!FlickerProbe.enabled) return@onGloballyPositioned

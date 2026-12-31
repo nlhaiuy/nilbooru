@@ -22,7 +22,7 @@ import kotlin.math.roundToInt
  *   不同、反复重解码走占位。故网格档请求显式指定稳定像素尺寸：
  *   列数按 StaggeredGridCells.Adaptive(160.dp) 同公式由屏宽推导
  *   （内容边距 8+8dp、列间距 8dp），卡宽 = 剩余宽均分，卡高 =
- *   卡宽 / 钳制宽高比（0.4..2.2，与 PostCard aspectRatio 同钳制）。
+ *   卡宽 / 真实宽高比（与 PostCard aspectRatio 一致，不钳制）。
  *   横屏 cutout 横向让位未计入推导（声明：只影响解码尺寸几像素，
  *   Precision.INEXACT 允许缓存大图直接命中，显示由 Crop 缩放）。
  * - Precision.INEXACT：官方推荐可缩放目标使用，内存缓存有更大
@@ -50,7 +50,7 @@ fun rememberGridImageSize(post: Post): Pair<Int, Int> {
         val columns = maxOf(1, floor((availableDp + 8f) / 168f).toInt())
         val cardWidthDp = (availableDp - (columns - 1) * 8f) / columns
         val widthPx = (cardWidthDp * density).roundToInt().coerceAtLeast(1)
-        val heightPx = (widthPx / post.aspect.coerceIn(0.4f, 2.2f))
+        val heightPx = (widthPx / post.aspect)
             .roundToInt().coerceAtLeast(1)
         widthPx to heightPx
     }
