@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -139,6 +140,7 @@ fun UgoiraOriginalPage(
         Modifier.fillMaxSize().background(Color.Black).clickable(
             role = androidx.compose.ui.semantics.Role.Button,
             onClickLabel = "显隐工具栏",
+            interactionSource = remember { MutableInteractionSource() },
             indication = null,
         ) { onTap() },
         contentAlignment = Alignment.Center,

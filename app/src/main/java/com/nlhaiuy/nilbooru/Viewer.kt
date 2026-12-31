@@ -32,6 +32,7 @@ import androidx.compose.foundation.gestures.anchoredDraggable
 import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -527,6 +528,7 @@ fun ViewerScreen(
                             .clickable(
                                 role = Role.Button,
                                 onClickLabel = "返回",
+                                interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                             ) { onClose() },
                         contentAlignment = Alignment.Center,
@@ -772,6 +774,7 @@ private fun ViewerAction(
                 enabled = enabled,
                 role = Role.Button,
                 onClickLabel = label,
+                interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
             )
@@ -850,6 +853,7 @@ private fun StaticPage(
                 Modifier.fillMaxSize().clickable(
                     role = Role.Button,
                     onClickLabel = "显隐工具栏",
+                    interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) { onTap() },
                 contentAlignment = Alignment.Center,
@@ -880,6 +884,7 @@ private fun GifPage(
         Modifier.fillMaxSize().clickable(
             role = Role.Button,
             onClickLabel = "显隐工具栏",
+            interactionSource = remember { MutableInteractionSource() },
             indication = null,
         ) { onTap() },
     ) {
@@ -1005,13 +1010,15 @@ private fun VideoPage(
     // 官方 LifecycleEventEffect，不再手写 observer 注册/注销；
     // wasPlaying 按 player 记忆，换页/换播放器重置。
     var wasPlaying by remember(player) { mutableStateOf(false) }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE, player) {
-        wasPlaying = player?.isPlaying == true
-        if (wasPlaying) player?.pause()
-    }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME, player) {
-        if (wasPlaying) player?.play()
-        wasPlaying = false
+    key(player) {
+        LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+            wasPlaying = player?.isPlaying == true
+            if (wasPlaying) player?.pause()
+        }
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+            if (wasPlaying) player?.play()
+            wasPlaying = false
+        }
     }
     // 缓冲指示：等满 200ms 还没好才显示（与原图加载同一阈值）
     LaunchedEffect(buffering) {
@@ -1088,6 +1095,7 @@ private fun VideoPage(
                 Modifier.fillMaxSize().clickable(
                     role = Role.Button,
                     onClickLabel = "显隐工具栏",
+                    interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) { onTap() },
             )
@@ -1106,6 +1114,7 @@ private fun VideoPage(
                         .clickable(
                             role = Role.Button,
                             onClickLabel = "播放",
+                            interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) { player.play() },
                     contentAlignment = Alignment.Center,
@@ -1157,6 +1166,7 @@ private fun VideoControlBar(
             Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(
                 role = Role.Button,
                 onClickLabel = if (isPlaying) "暂停" else "播放",
+                interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) { onPlayPause() },
             contentAlignment = Alignment.Center,
@@ -1180,6 +1190,7 @@ private fun VideoControlBar(
             Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(
                 role = Role.Button,
                 onClickLabel = if (muted) "取消静音" else "静音",
+                interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) { onMuteToggle() },
             contentAlignment = Alignment.Center,
@@ -1195,6 +1206,7 @@ private fun VideoControlBar(
             Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(
                 role = Role.Button,
                 onClickLabel = if (fullscreen) "退出全屏" else "全屏",
+                interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) { onFullscreenToggle() },
             contentAlignment = Alignment.Center,
@@ -1390,6 +1402,7 @@ private fun DetailContent(
                                 .clickable(
                                     role = Role.Button,
                                     onClickLabel = "打开父帖 #$parentId",
+                                    interactionSource = remember { MutableInteractionSource() },
                                     indication = ripple(),
                                 ) { onTagSearch("id:$parentId") }
                                 .padding(vertical = 8.dp),
@@ -1405,6 +1418,7 @@ private fun DetailContent(
                                 .clickable(
                                     role = Role.Button,
                                     onClickLabel = "查看子帖",
+                                    interactionSource = remember { MutableInteractionSource() },
                                     indication = ripple(),
                                 ) { onTagSearch("parent:${post.id}") }
                                 .padding(vertical = 8.dp),
@@ -1552,6 +1566,7 @@ private fun DetailTagGroup(
                         .clickable(
                             role = Role.Button,
                             onClickLabel = "标签 $tag",
+                            interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) { onTagClick(tag) }
                         .padding(horizontal = 10.dp, vertical = 10.dp),
@@ -1680,6 +1695,7 @@ private fun DetailDisclosureRow(
             .clickable(
                 role = Role.Button,
                 onClickLabel = if (expanded) "收起$title" else "展开$title",
+                interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(),
             ) { onToggle() }
             .padding(vertical = 13.dp),
@@ -1757,6 +1773,7 @@ private fun LazyListScope.favoriteGroupItems(
                     .clickable(
                         role = Role.Button,
                         onClickLabel = "重试加载收藏分组",
+                        interactionSource = remember { MutableInteractionSource() },
                         indication = ripple(),
                     ) { onReload() }
                     .padding(vertical = 8.dp),
@@ -1877,6 +1894,7 @@ private fun LazyListScope.poolItems(
                 .clickable(
                     role = Role.Button,
                     onClickLabel = "打开图集 ${pool.name}",
+                    interactionSource = remember { MutableInteractionSource() },
                     indication = ripple(),
                 ) { onTagSearch("pool:${pool.id}") }
                 .padding(vertical = 6.dp),
@@ -1933,6 +1951,7 @@ private fun LazyListScope.commentItems(
                     .clickable(
                         role = Role.Button,
                         onClickLabel = "重试加载评论",
+                        interactionSource = remember { MutableInteractionSource() },
                         indication = ripple(),
                     ) { onReload() }
                     .padding(vertical = 8.dp),
@@ -2063,6 +2082,7 @@ private fun LazyListScope.similarItems(
                 .clickable(
                     role = Role.Button,
                     onClickLabel = "打开帖子 #$id",
+                    interactionSource = remember { MutableInteractionSource() },
                     indication = ripple(),
                 ) { onTagSearch("id:$id") }
                 .padding(vertical = 6.dp),

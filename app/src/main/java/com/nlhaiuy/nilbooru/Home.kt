@@ -827,6 +827,7 @@ private fun SearchPanel(
                                 .clickable(
                                     role = Role.Button,
                                     onClickLabel = "添加标签 ${related.value}",
+                                    interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
                                 ) { onTagsChange(tags + related.value) }
                                 .padding(horizontal = 12.dp, vertical = 12.dp),
@@ -885,6 +886,7 @@ private fun SearchPanel(
                             .clickable(
                                 role = Role.Button,
                                 onClickLabel = "添加标签 ${suggestion.value}",
+                                interactionSource = remember { MutableInteractionSource() },
                                 indication = ripple(),
                             ) {
                                 if (suggestion.value !in tags) {
