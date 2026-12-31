@@ -110,6 +110,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.mutableStateOf
 import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
@@ -875,7 +876,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     contentPadding = latestContentPadding,
                 )
             }
-            val entryProvider = entryProvider<AppNavKey> {
+            val entryProvider = entryProvider<NavKey> {
                 entry<GalleryRootKey> { HomeEntry(HomeScene.GALLERY_ROOT, HomeTab.GALLERY) }
                 entry<FavoritesRootKey> { HomeEntry(HomeScene.FAV_ROOT, HomeTab.FAV) }
                 entry<FeedSearchKey> {

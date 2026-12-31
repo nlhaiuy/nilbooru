@@ -66,31 +66,31 @@ enum class TopLevel { GALLERY, FAV, SETTINGS }
  * 本类不改自己的状态，修改走 MainActivity 的导航事件函数。
  */
 class AppNavigationState(
-    val galleryStack: NavBackStack<AppNavKey>,
-    val favStack: NavBackStack<AppNavKey>,
-    val settingsStack: NavBackStack<AppNavKey>,
+    val galleryStack: NavBackStack<NavKey>,
+    val favStack: NavBackStack<NavKey>,
+    val settingsStack: NavBackStack<NavKey>,
     topLevelState: MutableState<TopLevel>,
     contentTabState: MutableState<HomeTab>,
 ) {
     var topLevel: TopLevel by topLevelState
     var contentTab: HomeTab by contentTabState
 
-    fun stackFor(tab: HomeTab): NavBackStack<AppNavKey> =
+    fun stackFor(tab: HomeTab): NavBackStack<NavKey> =
         if (tab == HomeTab.FAV) favStack else galleryStack
 
-    val contentStack: NavBackStack<AppNavKey> get() = stackFor(contentTab)
+    val contentStack: NavBackStack<NavKey> get() = stackFor(contentTab)
 
-    val currentStack: NavBackStack<AppNavKey>
+    val currentStack: NavBackStack<NavKey>
         get() = if (topLevel == TopLevel.SETTINGS) settingsStack else contentStack
 
-    val currentKey: AppNavKey? get() = currentStack.lastOrNull()
+    val currentKey: NavKey? get() = currentStack.lastOrNull()
 
     /**
      * 参与显示的栈：设置时内容栈在下、设置栈在上（返回预览落回
      * 原 tab 场景）；图库/收藏只显示当前栈（根返回退出 app，
      * 不做 exit-through-home，声明差异）。
      */
-    val stacksInUse: List<NavBackStack<AppNavKey>>
+    val stacksInUse: List<NavBackStack<NavKey>>
         get() = if (topLevel == TopLevel.SETTINGS) {
             listOf(contentStack, settingsStack)
         } else {
@@ -105,8 +105,8 @@ class AppNavigationState(
      */
     @Composable
     fun toEntries(
-        entryProvider: (AppNavKey) -> NavEntry<AppNavKey>,
-    ): List<NavEntry<AppNavKey>> {
+        entryProvider: (NavKey) -> NavEntry<NavKey>,
+    ): List<NavEntry<NavKey>> {
         val galleryEntries = rememberDecoratedNavEntries(
             backStack = galleryStack,
             entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
@@ -137,8 +137,8 @@ class AppNavigationState(
  */
 @Composable
 fun rememberAppNavigationState(legacy: LegacyNavigationSnapshot): AppNavigationState {
-    fun contentSeed(tab: HomeTab): Array<AppNavKey> {
-        val keys = mutableListOf<AppNavKey>(
+    fun contentSeed(tab: HomeTab): Array<NavKey> {
+        val keys = mutableListOf<NavKey>(
             if (tab == HomeTab.FAV) FavoritesRootKey else GalleryRootKey,
         )
         val feedIsSearch = if (tab == HomeTab.FAV) {
@@ -155,7 +155,7 @@ fun rememberAppNavigationState(legacy: LegacyNavigationSnapshot): AppNavigationS
     }
     val galleryStack = rememberNavBackStack(*contentSeed(HomeTab.GALLERY))
     val favStack = rememberNavBackStack(*contentSeed(HomeTab.FAV))
-    val settingsStack = rememberNavBackStack<AppNavKey>(SettingsRootKey)
+    val settingsStack = rememberNavBackStack<NavKey>(SettingsRootKey)
     val topLevelState = rememberSaveable {
         mutableStateOf(
             if (legacy.settingsOpen) {
