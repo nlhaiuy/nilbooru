@@ -1,15 +1,9 @@
 package com.nlhaiuy.nilbooru
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -56,7 +50,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -197,6 +190,9 @@ enum class HomeTab(val label: String) {
     FAV("我的收藏"),
 }
 
+/** 首页场景（Navigation 3 entry 决定）：图库根/收藏根/搜索单 feed。 */
+enum class HomeScene { GALLERY_ROOT, FAV_ROOT, FEED_SEARCH }
+
 /** 收藏页三段：收藏图片/收藏分组/保存的搜索，各自一页左右滑。 */
 enum class FavSection(val label: String) {
     POSTS("收藏图片"),
@@ -218,6 +214,7 @@ enum class FavSection(val label: String) {
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun HomeScreen(
+    scene: HomeScene,
     feed: FeedPager,
     gallerySortItems: Map<GallerySort, LazyPagingItems<Post>>,
     gallerySearchItems: LazyPagingItems<Post>,
@@ -237,18 +234,10 @@ fun HomeScreen(
     animatedScope: AnimatedVisibilityScope,
     transitionRunning: Boolean,
     onPostClick: (Int) -> Unit,
-    onSearch: (List<String>) -> Unit,
-    searchPanelOpen: Boolean,
-    onSearchPanelOpenChange: (Boolean) -> Unit,
-    searchInput: String,
-    onSearchInputChange: (String) -> Unit,
-    searchTags: List<String>,
-    onSearchTagsChange: (List<String>) -> Unit,
     filter: FeedFilter,
     onVisibleRangeChange: (IntRange) -> Unit,
     tagData: TagDataController,
     savedSearches: List<String> = emptyList(),
-    onSaveSearch: (String) -> Unit = {},
     onDeleteSavedSearch: (String) -> Unit = {},
     savedSearchSeen: Map<String, Long> = emptyMap(),
     onMarkSavedSeen: (String, Long) -> Unit = { _, _ -> },
@@ -268,27 +257,14 @@ fun HomeScreen(
     onOpenSavedSearch: (String) -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
-    val isSearch = feed.query.isSearch
     val gridTopPadding = contentPadding.calculateTopPadding()
     val gridBottomPadding = contentPadding.calculateBottomPadding()
-
-    // 首页顶/底栏与查看器栏同款：overlay 层级在飞行图片上层，animateEnterExit 管淡入淡出
-    val chromeModifier = with(sharedScope) {
-        with(animatedScope) {
-            Modifier
-                .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
-                .animateEnterExit(
-                    enter = fadeIn(tween(150, delayMillis = 40)),
-                    exit = fadeOut(tween(100)),
-                )
-        }
-    }
 
     Box {
     Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
         Box(Modifier.fillMaxSize()) {
             when {
-                tab == HomeTab.GALLERY && !isSearch -> GallerySortPager(
+                scene == HomeScene.GALLERY_ROOT -> GallerySortPager(
                     gallerySortItems = gallerySortItems,
                     gridStateHolder = gridStateHolder,
                     scrollTopRequest = scrollTopRequest,
@@ -307,7 +283,7 @@ fun HomeScreen(
                     gridTopPadding = gridTopPadding,
                     gridBottomPadding = gridBottomPadding,
                 )
-                tab == HomeTab.FAV && !isSearch -> FavSectionPager(
+                scene == HomeScene.FAV_ROOT -> FavSectionPager(
                     favItems = favItems,
                     gridStateHolder = gridStateHolder,
                     scrollTopRequest = scrollTopRequest,
@@ -370,29 +346,6 @@ fun HomeScreen(
 
         ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
         ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
-
-        // 专用搜索页（iOS 26）：整屏实色页，底栏搜索框形变在页底
-        AnimatedVisibility(
-            visible = searchPanelOpen,
-            enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 6 },
-            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 6 },
-            modifier = Modifier.fillMaxSize().then(chromeModifier),
-        ) {
-            SearchPanel(
-                repository = repository,
-                onSaveSearch = onSaveSearch,
-                tagData = tagData,
-                input = searchInput,
-                onInputChange = onSearchInputChange,
-                tags = searchTags,
-                onTagsChange = onSearchTagsChange,
-                onExecute = { finalTags ->
-                    onSearchPanelOpenChange(false)
-                    onSearch(finalTags)
-                },
-                contentPadding = contentPadding,
-            )
-        }
 
     }
     }
@@ -1088,7 +1041,7 @@ private fun PostCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SearchPanel(
+internal fun SearchPanel(
     repository: DataRepository,
     onSaveSearch: (String) -> Unit,
     tagData: TagDataController,
@@ -1367,38 +1320,22 @@ fun SettingsScreen(
     onLogout: () -> Unit,
     updater: UpdateController,
     tagData: TagDataController,
-    onGallery: () -> Unit,
-    onFavorites: () -> Boolean,
-    onSearch: () -> Unit,
+    onOpenBlacklist: () -> Unit,
+    onOpenLog: (String) -> Unit,
     showMessage: (String) -> Unit,
     blacklistTags: Set<String> = emptySet(),
-    onBlacklistChange: (Set<String>) -> Unit = {},
     // 设置页滚动状态由根层 rememberScrollState 持有（可恢复），
     // 重按设置 tab 回顶也由根层执行
     scrollState: ScrollState,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val context = LocalContext.current
-    // 复制日志走 Compose 官方 LocalClipboard；保存报告走 IO
-    val clipboard = androidx.compose.ui.platform.LocalClipboard.current
     val ioScope = androidx.compose.runtime.rememberCoroutineScope()
     // 登录验证状态在 ViewModel：关设置页不取消在途验证
     val vmState by vm.uiState.collectAsStateWithLifecycle()
     val tagState by tagData.state.collectAsStateWithLifecycle()
     val verifying = vmState.loginVerifying
     val loginError = vmState.loginError
-    var blacklistInput by rememberSaveable { mutableStateOf("") }
-    var blacklistOpen by rememberSaveable { mutableStateOf(false) }
-    // 日志子页：crash/probe，操作按钮固定顶部、日志逐行虚拟化，不内联展开
-    var logViewer by rememberSaveable { mutableStateOf<String?>(null) }
-    var crashTick by remember { mutableIntStateOf(0) }
-    var probeTick by remember { mutableIntStateOf(0) }
-    var blacklistInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
-    LaunchedEffect(blacklistTags, tagState.readyVersion) {
-        blacklistInfos = if (blacklistTags.isEmpty()) emptyMap() else withContext(Dispatchers.IO) {
-            runCatchingCancellable { tagData.lookup(blacklistTags.toList()) }.getOrDefault(emptyMap())
-        }
-    }
     var usernameInput by rememberSaveable { mutableStateOf("") }
     var apiKeyInput by remember { mutableStateOf("") }
     // 登录成功后清掉输入框里的 API key（凭据只进加密存储）
@@ -1525,7 +1462,7 @@ fun SettingsScreen(
                     "黑名单",
                     detail = "${blacklistTags.size} 个",
                     showTopSeparator = false,
-                    onClick = { blacklistOpen = true },
+                    onClick = onOpenBlacklist,
                 )
             }
             Footer("含黑名单标签的帖子不在列表显示。登录后与账号同步。")
@@ -1581,17 +1518,17 @@ fun SettingsScreen(
             )
 
             Section("崩溃日志") {
-                val crashCount = remember(crashTick) { CrashLog.count(context) }
+                val crashCount = remember { CrashLog.count(context) }
                 GlasmioListRow(
                     "崩溃日志",
                     detail = if (crashCount == 0) "无" else "$crashCount 条",
                     showTopSeparator = false,
-                    onClick = { if (crashCount > 0) logViewer = "crash" },
+                    onClick = { if (crashCount > 0) onOpenLog("crash") },
                 )
             }
 
             Section("闪烁探针") {
-                val probeCount = remember(probeTick) { FlickerProbe.count() }
+                val probeCount = remember { FlickerProbe.count() }
                 var probeEnabled by remember { mutableStateOf(FlickerProbe.enabled) }
                 var probeSavedPath by remember { mutableStateOf<String?>(null) }
                 GlasmioSwitchPreference(
@@ -1601,14 +1538,13 @@ fun SettingsScreen(
                         probeEnabled = enabled
                         Prefs(context).flickerProbeEnabled = enabled
                         FlickerProbe.enabled = enabled
-                        probeTick++
                     },
                     switchContentDescription = "闪烁探针开关",
                 )
                 GlasmioListRow(
                     "切换闪烁记录",
                     detail = if (probeCount == 0 && FlickerProbe.retapCount() == 0 && FlickerProbe.scrollLogCount() == 0) "无" else "$probeCount 条 · 滑动 ${FlickerProbe.scrollLogCount()} 条 · 重按 ${FlickerProbe.retapCount()} 条",
-                    onClick = { logViewer = "probe" },
+                    onClick = { onOpenLog("probe") },
                 )
                 GlasmioListRow(
                     "保存报告到下载目录",
@@ -1645,10 +1581,146 @@ fun SettingsScreen(
             }
         }
 
-        // 黑名单子页：设置内覆盖层，返回落设置（BackHandler 后注册优先于设置页的）
-        BackHandler(enabled = blacklistOpen) { blacklistOpen = false }
-        if (blacklistOpen) {
-            Box(Modifier.fillMaxSize().background(colors.groupedBackground)) {
+    }
+}
+
+
+/** 黑名单子页（Navigation 3 entry，返回落设置）：输入添加、长按 chip 移除。 */
+@Composable
+internal fun BlacklistScreen(
+    blacklistTags: Set<String>,
+    onBlacklistChange: (Set<String>) -> Unit,
+    tagData: TagDataController,
+    onBack: () -> Unit,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+) {
+    val colors = GlasmioTheme.colors
+    val tagState by tagData.state.collectAsStateWithLifecycle()
+    var blacklistInput by rememberSaveable { mutableStateOf("") }
+    var blacklistInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
+    LaunchedEffect(blacklistTags, tagState.readyVersion) {
+        blacklistInfos = if (blacklistTags.isEmpty()) emptyMap() else withContext(Dispatchers.IO) {
+            runCatchingCancellable { tagData.lookup(blacklistTags.toList()) }.getOrDefault(emptyMap())
+        }
+    }
+        Box(Modifier.fillMaxSize().background(colors.groupedBackground)) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlasmioIconButton(onClick = onBack) {
+                    SfIcon("chevron.left", contentDescription = "返回设置")
+                }
+                Spacer(Modifier.size(12.dp))
+                Text(
+                    "黑名单",
+                    style = GlasmioTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Column(
+                Modifier.fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .consumeWindowInsets(WindowInsets.ime)
+                    .padding(horizontal = 16.dp)
+                    .padding(
+                        bottom = contentPadding.calculateBottomPadding(),
+                    ),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlasmioTextField(
+                        value = blacklistInput,
+                        onValueChange = { blacklistInput = it },
+                        placeholder = "输入要屏蔽的标签",
+                        modifier = Modifier.weight(1f),
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = ImeAction.Done,
+                            autoCorrectEnabled = false,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                val tag = normalizeTagInput(blacklistInput)
+                                if (tag.isNotBlank()) {
+                                    onBlacklistChange(blacklistTags + tag)
+                                    blacklistInput = ""
+                                }
+                            },
+                        ),
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    GlasmioButton(
+                        onClick = {
+                            val tag = normalizeTagInput(blacklistInput)
+                            if (tag.isNotBlank()) {
+                                onBlacklistChange(blacklistTags + tag)
+                                blacklistInput = ""
+                            }
+                        },
+                        size = GlasmioButtonSize.Small,
+                    ) { Text("添加") }
+                }
+                Spacer(Modifier.size(8.dp))
+                if (blacklistTags.isEmpty()) {
+                    Text(
+                        "暂无黑名单标签",
+                        color = colors.secondaryContent,
+                        style = GlasmioTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (tag in blacklistTags.sorted()) {
+                            key(tag) {
+                                BlacklistChip(
+                                    label = blacklistInfos[tag]?.zh
+                                        ?.takeIf { it.isNotBlank() && it != tag } ?: tag,
+                                    onDelete = { onBlacklistChange(blacklistTags - tag) },
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                            "含黑名单标签的帖子不在列表显示，长按标签可移除。登录后与账号同步。",
+                            color = colors.secondaryContent,
+                            style = GlasmioTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        )
+            }
+        }
+        ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
+        ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
+        }
+}
+
+/** 日志子页（Navigation 3 entry，崩溃/闪烁共用）：操作固定顶部、逐行虚拟化。 */
+@Composable
+internal fun LogScreen(
+    kind: String,
+    showMessage: (String) -> Unit,
+    onBack: () -> Unit,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+) {
+    val colors = GlasmioTheme.colors
+    val context = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboard.current
+    val ioScope = androidx.compose.runtime.rememberCoroutineScope()
+        val isCrash = kind == "crash"
+        val logText = remember(kind) {
+            if (isCrash) CrashLog.latestText(context).orEmpty() else FlickerProbe.report()
+        }
+        val logLines = remember(logText) { logText.lines() }
+        Box(Modifier.fillMaxSize().background(colors.groupedBackground)) {
             Column(Modifier.fillMaxSize()) {
                 Row(
                     Modifier.fillMaxWidth()
@@ -1656,195 +1728,90 @@ fun SettingsScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    GlasmioIconButton(onClick = { blacklistOpen = false }) {
+                    GlasmioIconButton(onClick = onBack) {
                         SfIcon("chevron.left", contentDescription = "返回设置")
                     }
                     Spacer(Modifier.size(12.dp))
                     Text(
-                        "黑名单",
+                        if (isCrash) "崩溃日志" else "闪烁探针报告",
                         style = GlasmioTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
                 }
-                Column(
-                    Modifier.fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .imePadding()
-                        .consumeWindowInsets(WindowInsets.ime)
-                        .padding(horizontal = 16.dp)
-                        .padding(
-                            bottom = contentPadding.calculateBottomPadding(),
-                        ),
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        GlasmioTextField(
-                            value = blacklistInput,
-                            onValueChange = { blacklistInput = it },
-                            placeholder = "输入要屏蔽的标签",
-                            modifier = Modifier.weight(1f),
-                            keyboardOptions = KeyboardOptions(
-                                imeAction = ImeAction.Done,
-                                autoCorrectEnabled = false,
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onDone = {
-                                    val tag = normalizeTagInput(blacklistInput)
-                                    if (tag.isNotBlank()) {
-                                        onBlacklistChange(blacklistTags + tag)
-                                        blacklistInput = ""
-                                    }
-                                },
-                            ),
-                        )
-                        Spacer(Modifier.size(8.dp))
-                        GlasmioButton(
-                            onClick = {
-                                val tag = normalizeTagInput(blacklistInput)
-                                if (tag.isNotBlank()) {
-                                    onBlacklistChange(blacklistTags + tag)
-                                    blacklistInput = ""
-                                }
-                            },
-                            size = GlasmioButtonSize.Small,
-                        ) { Text("添加") }
-                    }
-                    Spacer(Modifier.size(8.dp))
-                    if (blacklistTags.isEmpty()) {
-                        Text(
-                            "暂无黑名单标签",
-                            color = colors.secondaryContent,
-                            style = GlasmioTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                        )
-                    } else {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            for (tag in blacklistTags.sorted()) {
-                                key(tag) {
-                                    BlacklistChip(
-                                        label = blacklistInfos[tag]?.zh
-                                            ?.takeIf { it.isNotBlank() && it != tag } ?: tag,
-                                        onDelete = { onBlacklistChange(blacklistTags - tag) },
-                                    )
-                                }
+                    GlasmioButton(
+                        onClick = {
+                            ioScope.launch {
+                                copyLogText(
+                                    clipboard,
+                                    context,
+                                    if (isCrash) "nilbooru crash log" else "nilbooru flicker probe",
+                                    logText,
+                                    showMessage,
+                                )
                             }
-                        }
-                    }
-                    Footer("含黑名单标签的帖子不在列表显示，长按标签可移除。登录后与账号同步。")
-                }
-            }
-            ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
-            ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
-            }
-        }
-        // 日志子页（崩溃/闪烁共用）：复制/分享/清空固定顶部不随日志滚动，
-        // 日志 LazyColumn 逐行虚拟化，不全量 Text 渲染
-        BackHandler(enabled = logViewer != null) { logViewer = null }
-        logViewer?.let { kind ->
-            val isCrash = kind == "crash"
-            val logText = remember(kind, crashTick, probeTick) {
-                if (isCrash) CrashLog.latestText(context).orEmpty() else FlickerProbe.report()
-            }
-            val logLines = remember(logText) { logText.lines() }
-            Box(Modifier.fillMaxSize().background(colors.groupedBackground)) {
-                Column(Modifier.fillMaxSize()) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        GlasmioIconButton(onClick = { logViewer = null }) {
-                            SfIcon("chevron.left", contentDescription = "返回设置")
-                        }
-                        Spacer(Modifier.size(12.dp))
-                        Text(
-                            if (isCrash) "崩溃日志" else "闪烁探针报告",
-                            style = GlasmioTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                        },
+                        size = GlasmioButtonSize.Small,
+                    ) { Text("复制全文") }
+                    if (!isCrash) {
                         GlasmioButton(
                             onClick = {
                                 ioScope.launch {
-                                    copyLogText(
-                                        clipboard,
-                                        context,
-                                        if (isCrash) "nilbooru crash log" else "nilbooru flicker probe",
-                                        logText,
-                                        showMessage,
+                                    val path = withContext(Dispatchers.IO) {
+                                        FlickerProbe.saveToDownloads(context)
+                                    }
+                                    showMessage(
+                                        if (path != null) "已保存到 $path" else "保存失败",
                                     )
                                 }
                             },
                             size = GlasmioButtonSize.Small,
-                        ) { Text("复制全文") }
-                        if (!isCrash) {
-                            GlasmioButton(
-                                onClick = {
-                                    ioScope.launch {
-                                        val path = withContext(Dispatchers.IO) {
-                                            FlickerProbe.saveToDownloads(context)
-                                        }
-                                        showMessage(
-                                            if (path != null) "已保存到 $path" else "保存失败",
-                                        )
-                                    }
-                                },
-                                size = GlasmioButtonSize.Small,
-                            ) { Text("保存本地") }
-                        }
-                        GlasmioButton(
-                            onClick = { shareLogText(context, logText, if (isCrash) "分享崩溃日志" else "分享闪烁报告") },
-                            size = GlasmioButtonSize.Small,
-                        ) { Text("分享") }
-                        GlasmioButton(
-                            onClick = {
-                                if (isCrash) { CrashLog.clear(context); crashTick++ }
-                                else { FlickerProbe.clear(); probeTick++ }
-                                logViewer = null
-                            },
-                            size = GlasmioButtonSize.Small,
-                        ) { Text("清空") }
+                        ) { Text("保存本地") }
                     }
-                    Text(
-                        "共 ${logText.length} 字 / ${logLines.size} 行，复制为全文",
-                        color = colors.secondaryContent,
-                        style = GlasmioTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                    )
-                    LazyColumn(
-                        Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 16.dp, end = 16.dp, top = 4.dp,
-                            bottom = contentPadding.calculateBottomPadding(),
-                        ),
-                    ) {
-                        itemsIndexed(
-                            logLines,
-                            key = { index, _ -> index },
-                            contentType = { _, _ -> "log" },
-                        ) { _, line ->
-                            Text(
-                                line.ifEmpty { " " },
-                                color = colors.secondaryContent,
-                                style = GlasmioTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                            )
-                        }
+                    GlasmioButton(
+                        onClick = { shareLogText(context, logText, if (isCrash) "分享崩溃日志" else "分享闪烁报告") },
+                        size = GlasmioButtonSize.Small,
+                    ) { Text("分享") }
+                    GlasmioButton(
+                        onClick = {
+                            if (isCrash) CrashLog.clear(context)
+                            else FlickerProbe.clear()
+                            onBack()
+                        },
+                        size = GlasmioButtonSize.Small,
+                    ) { Text("清空") }
+                }
+                Text(
+                    "共 ${logText.length} 字 / ${logLines.size} 行，复制为全文",
+                    color = colors.secondaryContent,
+                    style = GlasmioTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp, end = 16.dp, top = 4.dp,
+                        bottom = contentPadding.calculateBottomPadding(),
+                    ),
+                ) {
+                    itemsIndexed(
+                        logLines,
+                        key = { index, _ -> index },
+                        contentType = { _, _ -> "log" },
+                    ) { _, line ->
+                        Text(
+                            line.ifEmpty { " " },
+                            color = colors.secondaryContent,
+                            style = GlasmioTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
                     }
                 }
             }
         }
-    }
 }
 
 /**

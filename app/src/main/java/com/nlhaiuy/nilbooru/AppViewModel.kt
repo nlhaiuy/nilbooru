@@ -34,10 +34,11 @@ import kotlinx.coroutines.flow.map
  * 配置变更（深色/字号/语言/旋转）ViewModel 不重建，状态与
  * viewModelScope 里的 FeedPager 分页流、同步、标签数据任务都不丢。
  *
- * 进 SavedStateHandle（进程回收后恢复，官方 saved state 机制）：
- * tab、设置/搜索面板开合、搜索输入与已选标签、筛选/排序、
- * 当前 feed 身份（查询串/标题/是否搜索/标签搜索标签）、
- * 查看器开合与当前页下标/帖 id。保存走官方 saveable 委托
+ * 导航目的地不在这里：Navigation 3 回退栈（rememberNavBackStack）
+ * 是唯一真相，进程回收由它恢复；旧版 tab/设置/搜索面板/查看器
+ * 布尔只作首次升级时播种回退栈的遗留快照（见 initialNavigation），
+ * 之后不再同步。进 SavedStateHandle 的是：搜索输入与已选标签、
+ * 筛选/排序、每 tab feed 身份、查看器当前页下标/帖 id。保存走官方 saveable 委托
  * （每字段一个委托、只写变化字段），不再在 StateFlow 的 CAS
  * transform 里同步写二十来个 key（重跑 transform 会重复副作用）。
  * 网格滚动位置不进这里：只靠界面 SaveableStateHolder 按 feed key
@@ -50,9 +51,6 @@ import kotlinx.coroutines.flow.map
  * 下载本体在 WorkManager）。
  */
 data class AppUiState(
-    val tab: HomeTab = HomeTab.GALLERY,
-    val settingsOpen: Boolean = false,
-    val searchPanelOpen: Boolean = false,
     val searchInput: String = "",
     val searchField: TextFieldValue = TextFieldValue(),
     val searchTags: List<String> = emptyList(),
@@ -78,7 +76,6 @@ data class AppUiState(
     val favGroupsLoadFailed: Boolean = false,
     /** 保存的搜索中文名预载，切收藏页不闪原名。 */
     val savedTagInfos: Map<String, TagInfo> = emptyMap(),
-    val viewerOpen: Boolean = false,
     val viewerIndex: Int = 0,
     val viewerPostId: Long? = null,
     val sharedEnabled: Boolean = true,
@@ -112,6 +109,20 @@ data class AppUiState(
     val groupRenamedId: Long? = null,
     val similarResults: Map<Long, List<Pair<Long, Double>>> = emptyMap(),
     val similarLoadingPostId: Long? = null,
+)
+
+/**
+ * 旧版（compare-203 及以前）导航布尔的恢复快照：只在首次升级、
+ * Navigation 3 回退栈尚无保存值时播种初始栈（rememberNavBackStack
+ * 有保存值时忽略种子）。播种后导航真相只在回退栈，这里不再更新。
+ */
+data class LegacyNavigationSnapshot(
+    val tab: HomeTab,
+    val settingsOpen: Boolean,
+    val searchPanelOpen: Boolean,
+    val viewerOpen: Boolean,
+    val galleryFeedIsSearch: Boolean,
+    val favFeedIsSearch: Boolean,
 )
 
 /** 收藏操作触感种类（界面映射到 AppHaptics）。 */
@@ -161,13 +172,14 @@ class AppViewModel(
     fun feedFor(tab: HomeTab, state: AppUiState = _uiState.value): FeedPager =
         if (tab == HomeTab.FAV) favFeed else galleryFeedFor(state)
 
-    fun activeFeed(state: AppUiState = _uiState.value): FeedPager =
-        feedFor(state.tab, state)
+    /** 查看器是否在栈顶（界面按回退栈同步）：只作自动安装时机门，不是导航状态。 */
+    @Volatile var viewerActive: Boolean = false
+
     val tagData = TagDataController(appContext, viewModelScope)
     val updater = UpdateController(
         appContext,
         viewModelScope,
-        canInstallNow = { !_uiState.value.viewerOpen },
+        canInstallNow = { !viewerActive },
         requestNotificationPermission = { requestNotificationPermission() },
     )
 
@@ -212,15 +224,20 @@ class AppViewModel(
      * StateFlow 仍是界面读模型；[update] 只把变化字段同步进委托，
      * 不再每次全量写二十来个 key。
      */
+    // 旧导航布尔的迁移初值（computeSavedDefaults 读旧 raw key 时填）
+    private var legacyTabName: String = HomeTab.GALLERY.name
+    private var legacySettingsOpen: Boolean = false
+    private var legacySearchPanelOpen: Boolean = false
+    private var legacyViewerOpen: Boolean = false
     private val savedDefaults: AppUiState = computeSavedDefaults()
     private var savedTab by savedStateHandle.saveable("ui_tab") {
-        mutableStateOf(savedDefaults.tab.name)
+        mutableStateOf(legacyTabName)
     }
     private var savedSettingsOpen by savedStateHandle.saveable("ui_settings_open") {
-        mutableStateOf(savedDefaults.settingsOpen)
+        mutableStateOf(legacySettingsOpen)
     }
     private var savedSearchPanelOpen by savedStateHandle.saveable("ui_search_panel_open") {
-        mutableStateOf(savedDefaults.searchPanelOpen)
+        mutableStateOf(legacySearchPanelOpen)
     }
     private var savedSearchInput by savedStateHandle.saveable("ui_search_input") {
         mutableStateOf(savedDefaults.searchInput)
@@ -262,7 +279,7 @@ class AppViewModel(
         mutableStateOf(savedDefaults.favFeedIsSearch)
     }
     private var savedViewerOpen by savedStateHandle.saveable("ui_viewer_open") {
-        mutableStateOf(savedDefaults.viewerOpen)
+        mutableStateOf(legacyViewerOpen)
     }
     private var savedViewerIndex by savedStateHandle.saveable("ui_viewer_index") {
         mutableStateOf(savedDefaults.viewerIndex)
@@ -270,6 +287,10 @@ class AppViewModel(
     private var savedViewerPostId by savedStateHandle.saveable("ui_viewer_post_id") {
         mutableStateOf(savedDefaults.viewerPostId)
     }
+
+    /** 旧导航布尔快照，restoreState 时赋值，界面播种回退栈用。 */
+    lateinit var initialNavigation: LegacyNavigationSnapshot
+        private set
 
     private val _uiState: MutableStateFlow<AppUiState>
     val uiState: StateFlow<AppUiState> get() = _uiState.asStateFlow()
@@ -387,10 +408,11 @@ class AppViewModel(
         } else {
             legacyQuery("fav_feed", HomeTab.FAV, favQuery(loginName))
         }
+        legacyTabName = effectiveTab.name
+        legacySettingsOpen = handle.get<Boolean>(KEY_SETTINGS_OPEN) ?: false
+        legacySearchPanelOpen = handle.get<Boolean>(KEY_SEARCH_PANEL_OPEN) ?: false
+        legacyViewerOpen = handle.get<Boolean>(KEY_VIEWER_OPEN) ?: false
         val defaults = AppUiState(
-            tab = effectiveTab,
-            settingsOpen = handle.get<Boolean>(KEY_SETTINGS_OPEN) ?: false,
-            searchPanelOpen = handle.get<Boolean>(KEY_SEARCH_PANEL_OPEN) ?: false,
             searchInput = handle.get<String>(KEY_SEARCH_INPUT) ?: "",
             searchTags = handle.get<ArrayList<String>>(KEY_SEARCH_TAGS)?.toList() ?: emptyList(),
             filter = filter,
@@ -403,7 +425,6 @@ class AppViewModel(
             favFeedTagsQuery = favInitial.tagsQuery,
             favFeedTitle = favInitial.title,
             favFeedIsSearch = favInitial.isSearch,
-            viewerOpen = handle.get<Boolean>(KEY_VIEWER_OPEN) ?: false,
             viewerIndex = handle.get<Int>(KEY_VIEWER_INDEX) ?: 0,
             viewerPostId = handle.get<Long>(KEY_VIEWER_POST_ID),
             loginName = loginName,
@@ -439,11 +460,8 @@ class AppViewModel(
             FeedQuery(savedFavFeedQuery, savedFavFeedTitle, savedFavFeedIsSearch)
         }
         val restored = AppUiState(
-            tab = effectiveTab,
             favSection = FavSection.entries.firstOrNull { it.name == savedFavSection }
                 ?: FavSection.POSTS,
-            settingsOpen = savedSettingsOpen,
-            searchPanelOpen = savedSearchPanelOpen,
             searchInput = savedSearchInput,
             searchField = TextFieldValue(savedSearchInput),
             searchTags = savedSearchTags.toList(),
@@ -457,15 +475,22 @@ class AppViewModel(
             favFeedTagsQuery = favInitial.tagsQuery,
             favFeedTitle = favInitial.title,
             favFeedIsSearch = favInitial.isSearch,
-            viewerOpen = savedViewerOpen,
             viewerIndex = savedViewerIndex,
             viewerPostId = savedViewerPostId,
             loginName = loginName,
             autoUpdate = prefs.autoUpdate,
             blacklistTags = emptySet(),
         )
-        // 修正（tab/feed 身份）同步回委托，下次恢复直接是修正后值
+        // 修正（feed 身份）同步回委托，下次恢复直接是修正后值
         syncSaved(restored)
+        initialNavigation = LegacyNavigationSnapshot(
+            tab = effectiveTab,
+            settingsOpen = savedSettingsOpen,
+            searchPanelOpen = savedSearchPanelOpen,
+            viewerOpen = savedViewerOpen,
+            galleryFeedIsSearch = galleryInitial.isSearch,
+            favFeedIsSearch = favInitial.isSearch,
+        )
         return restored
     }
 
@@ -489,11 +514,6 @@ class AppViewModel(
 
     /** 只把与委托现值不同的持久字段赋值进委托（赋值即登记保存）。 */
     private fun syncSaved(state: AppUiState) {
-        if (savedTab != state.tab.name) savedTab = state.tab.name
-        if (savedSettingsOpen != state.settingsOpen) savedSettingsOpen = state.settingsOpen
-        if (savedSearchPanelOpen != state.searchPanelOpen) {
-            savedSearchPanelOpen = state.searchPanelOpen
-        }
         if (savedSearchInput != state.searchInput) savedSearchInput = state.searchInput
         if (savedSearchTags != state.searchTags) savedSearchTags = ArrayList(state.searchTags)
         val filterEncoded = state.filter.encode()
@@ -520,7 +540,6 @@ class AppViewModel(
         if (savedFavFeedIsSearch != state.favFeedIsSearch) {
             savedFavFeedIsSearch = state.favFeedIsSearch
         }
-        if (savedViewerOpen != state.viewerOpen) savedViewerOpen = state.viewerOpen
         if (savedViewerIndex != state.viewerIndex) savedViewerIndex = state.viewerIndex
         if (savedViewerPostId != state.viewerPostId) savedViewerPostId = state.viewerPostId
     }
@@ -532,7 +551,7 @@ class AppViewModel(
      * 已加载页原样保留（切回排序/退出搜索回根都是这条路径）；
      * 查询变化（改筛选/新搜索/账号变化）才换内层流。
      */
-    fun loadFeed(query: FeedQuery, owner: HomeTab = _uiState.value.tab) {
+    fun loadFeed(query: FeedQuery, owner: HomeTab) {
         update {
             if (owner == HomeTab.FAV) {
                 it.copy(
@@ -567,10 +586,10 @@ class AppViewModel(
             .load(galleryQuery(sortEntry, _uiState.value.filter))
     }
 
-    fun feedScrollKey(state: AppUiState = _uiState.value): String =
-        "${state.tab.name}\n${state.activeFeedQuery().tagsQuery}"
+    fun feedScrollKey(tab: HomeTab, state: AppUiState = _uiState.value): String =
+        "${tab.name}\n${state.feedQueryFor(tab).tagsQuery}"
 
-    fun scrollFeedToTop(key: String = feedScrollKey(), animate: Boolean = false) {
+    fun scrollFeedToTop(key: String, animate: Boolean = false) {
         FlickerProbe.retap("回顶请求发出 key=$key animate=$animate")
         _scrollTopRequest.value = ScrollTopRequest(key, animate, ++scrollTopNonce)
     }
@@ -1045,5 +1064,5 @@ fun AppUiState.galleryFeedQuery(): FeedQuery =
 fun AppUiState.favFeedQuery(): FeedQuery =
     FeedQuery(favFeedTagsQuery, favFeedTitle, favFeedIsSearch)
 
-fun AppUiState.activeFeedQuery(): FeedQuery =
+fun AppUiState.feedQueryFor(tab: HomeTab): FeedQuery =
     if (tab == HomeTab.FAV) favFeedQuery() else galleryFeedQuery()

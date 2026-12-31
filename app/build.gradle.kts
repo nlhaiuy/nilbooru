@@ -105,6 +105,8 @@ dependencies {
     implementation(libs.media3.datasource)
     implementation(libs.media3.database)
     implementation(libs.metrics.performance)
+    implementation(libs.navigation3.runtime)
+    implementation(libs.navigation3.ui)
     implementation(libs.telephoto.coil3)
     implementation(libs.room3.runtime)
     implementation(libs.lifecycle.viewmodel.compose)
