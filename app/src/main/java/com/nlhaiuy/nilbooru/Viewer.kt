@@ -1653,11 +1653,22 @@ fun formatBytes(bytes: Long): String = when {
     else -> "%.1f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
 }
 
-fun formatCreatedAt(raw: String): String {
-    // 2026-12-29T01:23:45.678+09:00 -> 2026-12-29 01:23
-    if (raw.length < 16) return raw
-    return raw.substring(0, 10) + " " + raw.substring(11, 16)
-}
+/**
+ * 服务端时间（带偏移，如 2026-12-29T01:23:45.678+09:00）转
+ * 本地时区显示 yyyy-MM-dd HH:mm。旧实现直接截字符串显示的是
+ * 服务端 +09:00 墙钟时间，不是本地时间。解析失败原样返回
+ * （显示兜底，不冒充已转换）。
+ */
+fun formatCreatedAt(raw: String): String = runCatching {
+    java.time.OffsetDateTime.parse(raw)
+        .atZoneSameInstant(java.time.ZoneId.systemDefault())
+        .format(
+            java.time.format.DateTimeFormatter.ofPattern(
+                "yyyy-MM-dd HH:mm",
+                java.util.Locale.ROOT,
+            ),
+        )
+}.getOrDefault(raw)
 
 fun openUrl(context: Context, url: String) {
     runCatching {

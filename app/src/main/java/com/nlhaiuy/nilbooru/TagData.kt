@@ -20,8 +20,9 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import okhttp3.Request
 import java.text.Normalizer
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -531,8 +532,9 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
                 updatedAtText = if (updatedAt == null) {
                     "未下载"
                 } else {
-                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT)
-                        .format(Date(updatedAt))
+                    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT)
+                        .withZone(ZoneId.systemDefault())
+                        .format(Instant.ofEpochMilli(updatedAt))
                 },
             )
         }

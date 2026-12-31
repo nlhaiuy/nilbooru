@@ -34,8 +34,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Request
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.decodeFromString
 
 /**
  * ugoira 原图播放：下载 original zip 帧包逐帧播放（原尺寸帧）。
@@ -270,27 +270,31 @@ internal fun parseAnimationJsonDelays(
     return parseAnimationJsonDelays(text)
 }
 
-internal fun parseAnimationJsonDelays(text: String): List<Int>? {
-    val root = runCatching { JSONObject(text) }.getOrNull()
-    val frames: JSONArray = when {
-        root?.optJSONArray("frames") != null -> root.optJSONArray("frames")!!
-        root?.optJSONObject("ugokuIllustData")?.optJSONArray("frames") != null ->
-            root.optJSONObject("ugokuIllustData")!!.optJSONArray("frames")!!
-        else -> runCatching { JSONArray(text) }.getOrNull() ?: return null
-    }
-    val delays = (0 until frames.length()).map { i ->
-        frames.optJSONObject(i)?.optInt("delay", -1) ?: -1
-    }
-    return delays.takeIf { it.isNotEmpty() && it.all { d -> d > 0 } }
+@Serializable
+internal data class AnimationJsonDto(
+    val frames: List<FrameDto>? = null,
+    val ugokuIllustData: UgokuDto? = null,
+) {
+    @Serializable
+    data class FrameDto(val delay: Int)
+
+    @Serializable
+    data class UgokuDto(val frames: List<FrameDto>? = null)
 }
 
-/** media_metadata 响应解析：metadata["Ugoira:FrameDelays"] 毫秒数组。 */
-internal fun parseUgoiraFrameDelays(body: String): List<Int> {
-    val metadata = JSONObject(body)
-        .optJSONObject("media_metadata")
-        ?.optJSONObject("metadata")
-        ?: return emptyList()
-    val array = metadata.optJSONArray("Ugoira:FrameDelays") ?: return emptyList()
-    return (0 until array.length()).map { array.optInt(it, -1) }
-        .takeIf { it.isNotEmpty() && it.all { d -> d > 0 } } ?: emptyList()
+/**
+ * animation.json 帧时序类型化解码：{frames:[{delay}]} /
+ * {ugokuIllustData:{frames:[...]}} / 裸数组三种已知形态。
+ * 解码失败或时序非正数返回 null，调用方回退 webm，不猜帧率
+ * （zip 内文件形态不可控，回退链是既有语义，非静默默认值）。
+ */
+internal fun parseAnimationJsonDelays(text: String): List<Int>? {
+    val frames = runCatching {
+        val dto = AppJson.decodeFromString<AnimationJsonDto>(text)
+        dto.frames ?: dto.ugokuIllustData?.frames
+    }.getOrNull() ?: runCatching {
+        AppJson.decodeFromString<List<AnimationJsonDto.FrameDto>>(text)
+    }.getOrNull() ?: return null
+    val delays = frames.map { it.delay }
+    return delays.takeIf { it.isNotEmpty() && it.all { d -> d > 0 } }
 }

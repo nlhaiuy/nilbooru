@@ -21,7 +21,13 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.File
-import okhttp3.Request
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import okhttp3.ResponseBody
+import retrofit2.Response
+import retrofit2.http.GET
+import retrofit2.http.Header
+import retrofit2.http.Headers
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
@@ -33,7 +39,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.json.JSONObject
 import rikka.shizuku.Shizuku
 
 /** Shizuku UserService 进程（shell/root 身份）里跑 pm install，APK 经 fd 流式传入。 */
@@ -62,6 +67,43 @@ class InstallUserService : IInstallService.Stub() {
 }
 
 private data class ReleaseInfo(val tag: String, val number: Int, val apkUrl: String, val apkSize: Long)
+
+/**
+ * GitHub releases/latest 响应 DTO（字段按旧 org.json 解析对照：
+ * tag_name + assets[].name/browser_download_url/size，size 恒发
+ * 故必填，缺失显式失败不再 optLong 给 -1 冒充大小未知）。
+ */
+@Serializable
+internal data class GithubReleaseDto(
+    @SerialName("tag_name") val tagName: String,
+    val assets: List<AssetDto>,
+) {
+    @Serializable
+    data class AssetDto(
+        val name: String,
+        @SerialName("browser_download_url") val browserDownloadUrl: String,
+        val size: Long,
+    )
+}
+
+/** GitHub API 声明式接口（Retrofit，共享 Http.client）。 */
+internal interface GithubService {
+    @Headers(
+        "Accept: application/vnd.github+json",
+        "User-Agent: nilbooru-updater",
+    )
+    @GET("repos/nlhaiuy/nilbooru/releases/latest")
+    suspend fun latestRelease(
+        @Header("If-None-Match") etag: String?,
+    ): Response<GithubReleaseDto>
+}
+
+/** github.com 重定向探活：派生关重定向 client，只读 Location。 */
+internal interface GithubRedirectService {
+    @Headers("User-Agent: nilbooru-updater")
+    @GET("nlhaiuy/nilbooru/releases/latest")
+    suspend fun latestReleaseRedirect(): Response<ResponseBody>
+}
 
 /**
  * 更新检查缓存（Preferences DataStore）：旧 SharedPreferences
@@ -244,13 +286,10 @@ class UpdateController(
      */
     private suspend fun fetchLatestViaApi(): ReleaseInfo {
         val cache = appContext.updaterDataStore.data.first()
-        val builder = Request.Builder()
-            .url("https://api.github.com/repos/nlhaiuy/nilbooru/releases/latest")
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "nilbooru-updater")
-        cache[KEY_ETAG]?.let { builder.header("If-None-Match", it) }
-        val response = Http.executeText(builder.build())
-        if (response.code == 304) {
+        val service = retrofit("https://api.github.com/")
+            .create(GithubService::class.java)
+        val response = service.latestRelease(cache[KEY_ETAG])
+        if (response.code() == 304) {
             val tag = cache[KEY_TAG]
             val url = cache[KEY_URL]
             val number = tag?.let { parseReleaseNumber(it) }
@@ -259,31 +298,35 @@ class UpdateController(
             }
             throw IllegalStateException("API 304 但本地无缓存")
         }
-        if (response.code != 200) throw IllegalStateException("API HTTP ${response.code}")
-        // JSON 解析切 IO，不跑调用方（主线程）调度器
-        val info = withContext(Dispatchers.IO) {
-            val json = JSONObject(response.body)
-            val tag = json.getString("tag_name")
-            val number = parseReleaseNumber(tag)
-                ?: throw IllegalStateException("无法解析版本标签 $tag")
-            val assets = json.getJSONArray("assets")
-            var fallback: ReleaseInfo? = null
-            for (i in 0 until assets.length()) {
-                val asset = assets.getJSONObject(i)
-                val name = asset.getString("name")
-                if (!name.endsWith(".apk")) continue
-                val candidate = ReleaseInfo(
-                    tag = tag,
-                    number = number,
-                    apkUrl = asset.getString("browser_download_url"),
-                    apkSize = asset.optLong("size", -1),
-                )
-                if (name == "nilbooru.apk") return@withContext candidate
-                if (fallback == null) fallback = candidate
-            }
-            fallback ?: throw IllegalStateException("最新 Release 没有 APK")
+        if (response.code() != 200) {
+            response.errorBody()?.close()
+            throw IllegalStateException("API HTTP ${response.code()}")
         }
-        cacheRelease(response.etag, info)
+        // converter 反序列化在 OkHttp 分发器线程，main-safe；
+        // DTO 缺字段显式抛 SerializationException，由 fetchLatest
+        // 捕获后回退重定向路径，两条原因都带出不吞
+        val dto = response.body()
+            ?: throw IllegalStateException("API 响应为空")
+        val tag = dto.tagName
+        val number = parseReleaseNumber(tag)
+            ?: throw IllegalStateException("无法解析版本标签 $tag")
+        var fallback: ReleaseInfo? = null
+        for (asset in dto.assets) {
+            if (!asset.name.endsWith(".apk")) continue
+            val candidate = ReleaseInfo(
+                tag = tag,
+                number = number,
+                apkUrl = asset.browserDownloadUrl,
+                apkSize = asset.size,
+            )
+            if (asset.name == "nilbooru.apk") {
+                cacheRelease(response.headers()["ETag"], candidate)
+                return candidate
+            }
+            if (fallback == null) fallback = candidate
+        }
+        val info = fallback ?: throw IllegalStateException("最新 Release 没有 APK")
+        cacheRelease(response.headers()["ETag"], info)
         return info
     }
 
@@ -299,14 +342,13 @@ class UpdateController(
     private suspend fun fetchLatestViaRedirect(): ReleaseInfo {
         // 派生客户端只关重定向跟随，连接池/分发器与共享客户端同一份
         val noRedirect = Http.client.newBuilder().followRedirects(false).build()
-        val request = Request.Builder()
-            .url("https://github.com/nlhaiuy/nilbooru/releases/latest")
-            .header("User-Agent", "nilbooru-updater")
-            .build()
-        val location = Http.execute(request, noRedirect).use { response ->
-            response.header("Location")
-                ?: throw IllegalStateException("重定向 HTTP ${response.code} 无 Location")
-        }
+        val service = retrofit("https://github.com/", noRedirect)
+            .create(GithubRedirectService::class.java)
+        val response = service.latestReleaseRedirect()
+        response.body()?.close()
+        response.errorBody()?.close()
+        val location = response.headers()["Location"]
+            ?: throw IllegalStateException("重定向 HTTP ${response.code()} 无 Location")
         val tag = location.substringAfter("/releases/tag/", "")
             .substringBefore('/').substringBefore('?')
         val number = parseReleaseNumber(tag)

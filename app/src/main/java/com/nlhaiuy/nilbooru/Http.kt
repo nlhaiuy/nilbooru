@@ -12,11 +12,15 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
 
 /**
  * 全应用唯一 HTTP 栈（OkHttp）：API、Coil 图片、Media3 视频、下载、
@@ -24,10 +28,13 @@ import okhttp3.Response
  * 不各建一份）。需要不同超时/重定向策略时用 newBuilder 派生，
  * 派生客户端仍共享连接池与分发器。
  *
- * 取消传播：协程取消即 Call.cancel()——请求阶段靠
- * suspendCancellableCoroutine 的 invokeOnCancellation，流式下载
- * 阶段靠 Job 完成回调 + 循环内 ensureActive，取消不留后台请求
- * 继续跑、不用等读超时。
+ * 取消传播：协程取消即 Call.cancel()——Retrofit suspend 接口
+ * 取消协程即取消底层 Call，流式下载阶段靠 Job 完成回调 +
+ * 循环内 ensureActive，取消不留后台请求继续跑、不用等读超时。
+ *
+ * JSON API 一律 Retrofit 声明式接口 + kotlinx.serialization
+ * 类型化反序列化（[AppJson] + [retrofit]）；二进制/CSV/zip
+ * 下载不是 JSON 接口，仍走 [download] 流式循环，同一 client。
  */
 object Http {
     val client: OkHttpClient = OkHttpClient.Builder()
@@ -45,70 +52,6 @@ object Http {
             }
         }
         .build()
-
-    /** 可取消地执行请求，拿到响应头即返回；响应体由调用方关闭。 */
-    suspend fun execute(request: Request, client: OkHttpClient = this.client): Response {
-        val call = client.newCall(request)
-        return suspendCancellableCoroutine { cont ->
-            cont.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (cont.isCancelled) return
-                    cont.resumeWithException(e)
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    if (cont.isCancelled) {
-                        response.close()
-                        return
-                    }
-                    cont.resume(response)
-                }
-            })
-        }
-    }
-
-    data class TextResponse(
-        val code: Int,
-        val body: String,
-        val etag: String?,
-        /** Retry-After 折算秒数（429/503 等）；服务端未给或不可解析为 null。 */
-        val retryAfterSeconds: Long? = null,
-    )
-
-    /**
-     * 可取消地执行并读完整响应体（API/更新检查用）。
-     * main-safe：读 body 在内部切 IO，调用方在主线程调也不阻塞主线程
-     * （官方 main-safe 接法：数据层自己切调度器，不靠调用方记得切）。
-     */
-    suspend fun executeText(
-        request: Request,
-        client: OkHttpClient = this.client,
-    ): TextResponse {
-        val response = execute(request, client)
-        val job = currentCoroutineContext()[kotlinx.coroutines.Job]
-        // 读 body 阶段取消也要断连接，不等读超时
-        val cancelHandle = job?.invokeOnCompletion { cause ->
-            if (cause != null) response.close()
-        }
-        try {
-            return withContext(Dispatchers.IO) {
-                response.use { resp ->
-                    TextResponse(
-                        code = resp.code,
-                        body = resp.body?.string() ?: "",
-                        etag = resp.header("ETag"),
-                        retryAfterSeconds = parseRetryAfterSeconds(
-                            resp.header("Retry-After"),
-                            System.currentTimeMillis(),
-                        ),
-                    )
-                }
-            }
-        } finally {
-            cancelHandle?.dispose()
-        }
-    }
 
     data class DownloadResult(
         val code: Int,
@@ -198,6 +141,27 @@ object Http {
         }
     }
 }
+
+
+/**
+ * 全应用唯一 Json 配置：ignoreUnknownKeys（服务端加字段不打挂
+ * 旧客户端，官方推荐）；其余保持严格默认——缺字段/类型不符
+ * 直接抛 SerializationException 显式失败，不 coerceInputValues、
+ * 不 isLenient，不再有 org.json opt* 的静默默认值。
+ */
+internal val AppJson = Json { ignoreUnknownKeys = true }
+
+/**
+ * Retrofit 统一构造：共享 [Http.client]（连接池/分发器/超时/
+ * User-Agent 同一份），kotlinx.serialization converter。
+ * 需要不同策略（关重定向）时传派生 client，仍共享连接池。
+ */
+internal fun retrofit(baseUrl: String, client: OkHttpClient = Http.client): Retrofit =
+    Retrofit.Builder()
+        .baseUrl(baseUrl)
+        .client(client)
+        .addConverterFactory(AppJson.asConverterFactory("application/json".toMediaType()))
+        .build()
 
 /**
  * Retry-After 头折算秒数（RFC 9110 两种形态：delay-seconds 或

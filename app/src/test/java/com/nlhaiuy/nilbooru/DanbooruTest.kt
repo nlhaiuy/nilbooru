@@ -1,9 +1,11 @@
 package com.nlhaiuy.nilbooru
 
-import org.json.JSONObject
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.decodeFromString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -48,7 +50,7 @@ class DanbooruTest {
 
     @Test
     fun parsePostFields() {
-        val post = parsePost(JSONObject(postJson))
+        val post = parsePost(postJson)
         assertEquals(9123456L, post.id)
         assertEquals("s", post.rating)
         assertEquals(128, post.score)
@@ -71,21 +73,26 @@ class DanbooruTest {
 
     private fun postWithVariants(vararg types: String): Post {
         val variants = types.joinToString(",") { type ->
-            """{"type":"$type","url":"https://cdn.donmai.us/$type/aabb.jpg","width":100,"height":100}"""
+            """{"type":"$type","url":"https://cdn.donmai.us/$type/aabb.jpg","width":100,"height":100,"file_ext":"jpg"}"""
         }
         return parsePost(
-            JSONObject(
-                """{"id":1,"file_ext":"jpg","preview_file_url":"https://cdn.donmai.us/preview.jpg",
-                    "large_file_url":"https://cdn.donmai.us/large.jpg",
-                    "file_url":"https://cdn.donmai.us/file.jpg",
-                    "media_asset":{"variants":[$variants]}}""",
-            ),
+            """{"id":1,"created_at":"2026-12-28T12:34:56.789+09:00","rating":"s",
+                "score":0,"fav_count":0,"image_width":100,"image_height":100,
+                "file_ext":"jpg","file_size":1000,
+                "preview_file_url":"https://cdn.donmai.us/preview.jpg",
+                "large_file_url":"https://cdn.donmai.us/large.jpg",
+                "file_url":"https://cdn.donmai.us/file.jpg","parent_id":null,
+                "has_children":false,"is_deleted":false,"is_banned":false,
+                "tag_string_artist":"","tag_string_copyright":"",
+                "tag_string_character":"","tag_string_general":"1girl",
+                "tag_string_meta":"","pool_string":"",
+                "media_asset":{"variants":[$variants]}}""",
         )
     }
 
     @Test
     fun variantSelection() {
-        val post = parsePost(JSONObject(postJson))
+        val post = parsePost(postJson)
         // 瀑布流与查看器都 sample；占位与网格同图
         assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.gridUrl)
         assertEquals("https://cdn.donmai.us/sample/aa/bb/sample-aabb.jpg", post.viewerUrl)
@@ -129,8 +136,7 @@ class DanbooruTest {
 
     @Test
     fun variantFallbackWithoutMediaAsset() {
-        val json = JSONObject(postJson)
-        json.remove("media_asset")
+        val json = postJson.substringBefore(",\n          \"media_asset\"") + "}"
         val post = parsePost(json)
         assertEquals("https://cdn.donmai.us/180x180/aa/bb/aabb.jpg", post.gridUrl)
         // 无 variant 时查看器直接 original（file_url）
@@ -141,10 +147,14 @@ class DanbooruTest {
     @Test
     fun deletedPostWithoutUrls() {
         val post = parsePost(
-            JSONObject(
-                """{"id":1,"rating":"e","file_ext":"png","is_deleted":true,
-                    "preview_file_url":null,"large_file_url":null,"file_url":null}""",
-            ),
+            """{"id":1,"created_at":"2026-12-28T12:34:56.789+09:00","rating":"e",
+                "score":0,"fav_count":0,"image_width":0,"image_height":0,
+                "file_ext":"png","file_size":0,
+                "preview_file_url":null,"large_file_url":null,"file_url":null,
+                "parent_id":null,"has_children":false,"is_deleted":true,
+                "is_banned":false,"tag_string_artist":"","tag_string_copyright":"",
+                "tag_string_character":"","tag_string_general":"",
+                "tag_string_meta":"","media_asset":null}""",
         )
         assertTrue(post.isDeleted)
         assertNull(post.gridUrl)
@@ -154,12 +164,106 @@ class DanbooruTest {
 
     @Test
     fun mediaTypeDetection() {
-        fun extPost(ext: String) = parsePost(JSONObject("""{"id":1,"file_ext":"$ext"}"""))
+        fun extPost(ext: String) = parsePost(
+            """{"id":1,"created_at":"2026-12-28T12:34:56.789+09:00","rating":"s",
+                "score":0,"fav_count":0,"image_width":100,"image_height":100,
+                "file_ext":"$ext","file_size":1000,"parent_id":null,
+                "has_children":false,"is_deleted":false,"is_banned":false,
+                "tag_string_artist":"","tag_string_copyright":"",
+                "tag_string_character":"","tag_string_general":"",
+                "tag_string_meta":""}""",
+        )
         assertTrue(extPost("mp4").isVideo)
         assertTrue(extPost("webm").isVideo)
         assertTrue(extPost("gif").isGif)
         assertTrue(extPost("zip").isUgoira)
         assertFalse(extPost("jpg").isVideo)
+    }
+
+    @Test
+    fun strictDtoFailure() {
+        // 缺必填字段/类型不符显式失败，不再 opt* 静默给 0/""
+        assertThrows(SerializationException::class.java) {
+            parsePost(postJson.replace("\"score\": 128,", ""))
+        }
+        assertThrows(SerializationException::class.java) {
+            parsePost(postJson.replace("\"id\": 9123456", "\"id\": \"9123456\""))
+        }
+        assertThrows(SerializationException::class.java) {
+            parseAutocomplete("""[{"value":"yuri"}]""")
+        }
+        // 未知字段忽略（服务端加字段不打挂旧客户端）
+        val post = parsePost(postJson.replace("\"id\": 9123456,", "\"id\": 9123456,\"new_field\":123,"))
+        assertEquals(9123456L, post.id)
+    }
+
+    @Test
+    fun postCountParsing() {
+        assertEquals(12345L, parsePostCount("""{"counts":{"posts":12345}}"""))
+        // 计数超时 posts=null 是「未知」，不是 0
+        assertNull(parsePostCount("""{"counts":{"posts":null}}"""))
+    }
+
+    @Test
+    fun accountDtoParsing() {
+        val profile = AppJson.decodeFromString<ProfileDto>(
+            """{"id":42,"name":"some_user","blacklisted_tags":"tag_a\ntag_b",
+                "favorite_tags":"yuri","default_image_size":"sample",
+                "comment_threshold":-1,"level":20}""",
+        )
+        assertEquals(42L, profile.id)
+        assertEquals("some_user", profile.name)
+        val group = AppJson.decodeFromString<FavoriteGroupDto>(
+            """{"id":7,"name":"my_group","post_ids":[1,2,3],"creator_id":42}""",
+        ).toGroup()
+        assertEquals(3, group.postCount)
+        assertEquals(listOf(1L, 2L, 3L), group.postIds)
+        val saved = AppJson.decodeFromString<List<SavedSearchDto>>(
+            """[{"id":1,"query":"yuri rating:g"}]""",
+        )
+        assertEquals("yuri rating:g", saved[0].query)
+        val pool = AppJson.decodeFromString<List<PoolDto>>(
+            """[{"id":9,"name":"pool_name","post_count":12}]""",
+        )
+        assertEquals(12, pool[0].postCount)
+        val comment = AppJson.decodeFromString<List<CommentDto>>(
+            """[{"id":5,"creator_name":null,"body":"hi","score":3,
+                "created_at":"2026-12-28T12:34:56.789+09:00"}]""",
+        )
+        assertNull(comment[0].creatorName)
+        val similar = AppJson.decodeFromString<List<SimilarPostDto>>(
+            """[{"post":{"id":99},"score":87.5}]""",
+        )
+        assertEquals(99L, similar[0].post.id)
+        assertEquals(87.5, similar[0].score, 0.001)
+        val error = AppJson.decodeFromString<DanbooruErrorDto>(
+            """{"success":false,"error":"ActiveRecord::RecordNotFound",
+                "message":"That record was not found."}""",
+        )
+        assertEquals("That record was not found.", error.message)
+        val release = AppJson.decodeFromString<GithubReleaseDto>(
+            """{"tag_name":"compare-195","assets":[
+                {"name":"nilbooru.apk","size":8000000,
+                 "browser_download_url":"https://example.com/nilbooru.apk"}]}""",
+        )
+        assertEquals("compare-195", release.tagName)
+        assertEquals(8000000L, release.assets[0].size)
+    }
+
+    @Test
+    fun createdAtLocalTimezone() {
+        val original = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
+            // +09:00 01:23 转本地 +08:00 为 00:23，不是截字符串的 01:23
+            assertEquals(
+                "2026-12-29 00:23",
+                formatCreatedAt("2026-12-29T01:23:45.678+09:00"),
+            )
+        } finally {
+            java.util.TimeZone.setDefault(original)
+        }
+        assertEquals("garbage", formatCreatedAt("garbage"))
     }
 
     @Test
@@ -314,17 +418,13 @@ class DanbooruTest {
         assertEquals(353827, related[0].postCount)
         assertEquals(0, related[0].category)
 
-        // 变体：[标签对象, 分数] 对与字符串化的 JSON 对象
+        // 旧猜测变体（[对象,分数] 对/字符串化 JSON）已删：形态不符显式失败
         val variant = """
             {"related_tags":[
-              [{"id":1821,"name":"2girls","post_count":1521629,"category":0},0.9],
-              ["{\"id\":13197,\"name\":\"long_hair\",\"post_count\":650000,\"category\":0}",0.7]
+              [{"id":1821,"name":"2girls","post_count":1521629,"category":0},0.9]
             ]}
         """.trimIndent()
-        assertEquals(
-            listOf("2girls", "long_hair"),
-            parseRelatedTags(variant).map { it.name },
-        )
+        assertThrows(SerializationException::class.java) { parseRelatedTags(variant) }
     }
 
     @Test
@@ -339,5 +439,15 @@ class DanbooruTest {
             ),
         )
         assertNull(parseAnimationJsonDelays("{}"))
+        assertEquals(
+            listOf(100, 200),
+            parseAnimationJsonDelays(
+                "{"ugokuIllustData":{"frames":[{"delay":100},{"delay":200}]}}",
+            ),
+        )
+        assertEquals(
+            listOf(50),
+            parseAnimationJsonDelays("[{"file":"000000.png","delay":50}]"),
+        )
     }
 }

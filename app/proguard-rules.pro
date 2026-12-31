@@ -7,3 +7,15 @@
 -keepclasseswithmembernames class * {
     native <methods>;
 }
+
+# kotlinx.serialization 官方 R8 规则：converter 按类型反射找 @Serializable
+# 的 generated serializer，类名/Companion/serializer 方法不能被混淆掉
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.**
+-keepclassmembers @kotlinx.serialization.Serializable class ** {
+    *** Companion;
+}
+-keepclasseswithmembers @kotlinx.serialization.Serializable class ** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class **$$serializer { *; }

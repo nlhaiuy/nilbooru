@@ -4,8 +4,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.provider.MediaStore
 import android.view.Choreographer
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 
@@ -26,6 +27,12 @@ import kotlin.math.abs
  * 轻量写入（状态变化时才写），平时不逐帧采样。结果在设置里看/复制。
  */
 object FlickerProbe {
+    private val TIME_FMT: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
+            .withZone(ZoneId.systemDefault())
+    private val FILE_FMT: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
+            .withZone(ZoneId.systemDefault())
     private const val WINDOW_MS = 1500L
     private const val MAX_EVENTS = 50
     private const val MAX_EVER_SHOWN = 4000
@@ -83,7 +90,7 @@ object FlickerProbe {
     private val scrollLog = ArrayDeque<String>()
     private fun scrollLogLine(message: String) {
         if (!enabled) return
-        val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+        val stamp = TIME_FMT.format(Instant.now())
         synchronized(scrollLog) {
             scrollLog.addLast("[$stamp] $message")
             while (scrollLog.size > 300) scrollLog.removeFirst()
@@ -323,7 +330,7 @@ object FlickerProbe {
 
     fun retap(message: String) {
         if (!enabled) return
-        val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+        val stamp = TIME_FMT.format(Instant.now())
         synchronized(retapLog) {
             retapLog.addLast("[$stamp] $message")
             while (retapLog.size > 100) retapLog.removeFirst()
@@ -342,7 +349,7 @@ object FlickerProbe {
 
     /** 报告保存到下载目录（文件名带时间），返回相对路径，失败 null。 */
     fun saveToDownloads(context: Context): String? {
-        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val stamp = FILE_FMT.format(Instant.now())
         val name = "nilbooru-flicker-$stamp.txt"
         return runCatching {
             val resolver = context.contentResolver
@@ -368,7 +375,7 @@ object FlickerProbe {
         val retaps = synchronized(retapLog) { retapLog.toList() }
         val scrolls = synchronized(scrollLog) { scrollLog.toList() }
         if (snapshot.isEmpty() && retaps.isEmpty() && scrolls.isEmpty()) return "无记录：切 tab/排序/筛选或滑动瀑布流后回来查看。"
-        val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+        val timeFmt = TIME_FMT
         val sb = StringBuilder()
         sb.appendLine("闪烁探针报告（窗口 ${WINDOW_MS}ms/事件，共 ${snapshot.size} 条，只列最近 20 条）")
         sb.appendLine(
@@ -396,7 +403,7 @@ object FlickerProbe {
             }?.atMs
             sb.appendLine()
             sb.appendLine(
-                "[${timeFmt.format(Date(event.wallTimeMs))}] ${event.label} " +
+                "[${timeFmt.format(Instant.ofEpochMilli(event.wallTimeMs))}] ${event.label} " +
                     "切换前条目=${event.beforeCount} 帧数=${frames.size} " +
                     "空帧=$empty 最小条目=$minCount " +
                     "首个非空=${firstNonEmpty?.let { "%.1fms".format(it) } ?: "无"} " +

@@ -9,8 +9,9 @@ import android.provider.MediaStore
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -39,8 +40,9 @@ object CrashLog {
     private fun dir(context: Context): File =
         File(context.filesDir, "crash").apply { mkdirs() }
 
-    private fun header(context: Context, date: Date): String {
-        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(date)
+    private fun header(context: Context, date: Instant): String {
+        val stamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
+            .withZone(ZoneId.systemDefault()).format(date)
         val version = runCatching {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
             "${info.versionName} (${info.longVersionCode})"
@@ -54,8 +56,9 @@ object CrashLog {
     }
 
     /** 私有目录 + 下载目录双写；任一失败不影响另一份。 */
-    private fun save(context: Context, date: Date, text: String) {
-        val fileStamp = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(date)
+    private fun save(context: Context, date: Instant, text: String) {
+        val fileStamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS", Locale.US)
+            .withZone(ZoneId.systemDefault()).format(date)
         runCatching { File(dir(context), "crash-$fileStamp.txt").writeText(text) }
         runCatching { writeToDownloads(context, "nilbooru-crash-$fileStamp.log", text) }
         prune(context)
@@ -77,7 +80,7 @@ object CrashLog {
     }
 
     private fun write(context: Context, thread: Thread, error: Throwable) {
-        val now = Date()
+        val now = Instant.now()
         val stack = StringWriter().also { error.printStackTrace(PrintWriter(it)) }.toString()
         val text = header(context, now) + "thread: ${thread.name}\n\n" + stack
         save(context, now, text)
@@ -121,7 +124,7 @@ object CrashLog {
                     kotlin.math.abs(it - exit.timestamp) < 120_000
                 }
                 if (covered) continue
-                val date = Date(exit.timestamp)
+                val date = Instant.ofEpochMilli(exit.timestamp)
                 val trace = runCatching {
                     exit.traceInputStream?.bufferedReader()?.readText()
                 }.getOrNull()

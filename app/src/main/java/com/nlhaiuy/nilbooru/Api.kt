@@ -1,14 +1,29 @@
 package com.nlhaiuy.nilbooru
 
 import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.decodeFromString
 import okhttp3.Credentials
-import okhttp3.FormBody
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import org.json.JSONArray
-import org.json.JSONObject
+import okhttp3.ResponseBody
+import retrofit2.Response
+import retrofit2.http.FieldMap
+import retrofit2.http.FormUrlEncoded
+import retrofit2.http.GET
+import retrofit2.http.HTTP
+import retrofit2.http.Header
+import retrofit2.http.Headers
+import retrofit2.http.POST
+import retrofit2.http.PUT
+import retrofit2.http.Path
+import retrofit2.http.Query
+import retrofit2.http.QueryMap
 
 const val DANBOORU_BASE = "https://danbooru.donmai.us"
 const val USER_AGENT = "nilbooru/0.2 (Android; Danbooru client)"
@@ -83,77 +98,101 @@ data class Post(
     val originalUrl: String? get() = variantUrl("original") ?: fileUrl
 }
 
-private fun JSONObject.optStringOrNull(key: String): String? {
-    // 只接受真正的字符串：嵌套对象/数组用 optString 会被转成 JSON 文本冒充名字
-    return (opt(key) as? String)?.takeIf { it.isNotBlank() }
-}
-
 private fun splitTags(value: String?): List<String> =
     value?.split(' ')?.filter { it.isNotBlank() } ?: emptyList()
 
-fun parsePost(json: JSONObject): Post {
-    val variants = mutableListOf<Variant>()
-    val mediaAsset = if (json.has("media_asset") && !json.isNull("media_asset")) {
-        json.optJSONObject("media_asset")
-    } else {
-        null
-    }
-    val variantArray = mediaAsset?.optJSONArray("variants")
-    if (variantArray != null) {
-        for (i in 0 until variantArray.length()) {
-            val v = variantArray.optJSONObject(i) ?: continue
-            val url = v.optStringOrNull("url") ?: continue
-            variants.add(
-                Variant(
-                    type = v.optString("type"),
-                    url = url,
-                    width = v.optInt("width"),
-                    height = v.optInt("height"),
-                    fileExt = v.optString("file_ext").lowercase(),
-                ),
+/**
+ * Danbooru 响应 DTO（kotlinx.serialization 类型化反序列化）。
+ * 字段依据 = 旧 org.json 解析逐字段对照 + 真实响应样本单测，
+ * 不猜字段。严格性：服务端恒发的字段无默认值，缺失/类型不符
+ * 直接抛 SerializationException 显式失败，不再 opt* 静默给
+ * 0/""/false；仅已知可空/可缺的字段（封禁帖的 URL、parent_id、
+ * media_asset、pool_string、variant.file_ext）声明可空，
+ * 映射时按语义处理。未知字段由 AppJson.ignoreUnknownKeys 忽略
+ * （服务端加字段不打挂旧客户端）。
+ */
+@Serializable
+internal data class VariantDto(
+    val type: String,
+    val url: String,
+    val width: Int,
+    val height: Int,
+    @SerialName("file_ext") val fileExt: String? = null,
+)
+
+@Serializable
+internal data class MediaAssetDto(val variants: List<VariantDto>)
+
+@Serializable
+internal data class PostDto(
+    val id: Long,
+    @SerialName("created_at") val createdAt: String,
+    val rating: String,
+    val score: Int,
+    @SerialName("fav_count") val favCount: Int,
+    @SerialName("image_width") val imageWidth: Int,
+    @SerialName("image_height") val imageHeight: Int,
+    @SerialName("file_ext") val fileExt: String,
+    @SerialName("file_size") val fileSize: Long,
+    @SerialName("preview_file_url") val previewFileUrl: String? = null,
+    @SerialName("large_file_url") val largeFileUrl: String? = null,
+    @SerialName("file_url") val fileUrl: String? = null,
+    val source: String? = null,
+    @SerialName("parent_id") val parentId: Long? = null,
+    @SerialName("has_children") val hasChildren: Boolean,
+    @SerialName("is_deleted") val isDeleted: Boolean,
+    @SerialName("is_banned") val isBanned: Boolean,
+    @SerialName("tag_string_artist") val tagStringArtist: String,
+    @SerialName("tag_string_copyright") val tagStringCopyright: String,
+    @SerialName("tag_string_character") val tagStringCharacter: String,
+    @SerialName("tag_string_general") val tagStringGeneral: String,
+    @SerialName("tag_string_meta") val tagStringMeta: String,
+    @SerialName("pool_string") val poolString: String? = null,
+    @SerialName("media_asset") val mediaAsset: MediaAssetDto? = null,
+) {
+    fun toPost(): Post = Post(
+        id = id,
+        rating = rating,
+        score = score,
+        favCount = favCount,
+        width = imageWidth,
+        height = imageHeight,
+        fileExt = fileExt.lowercase(),
+        fileSize = fileSize,
+        previewUrl = previewFileUrl?.takeIf { it.isNotBlank() },
+        largeUrl = largeFileUrl?.takeIf { it.isNotBlank() },
+        fileUrl = fileUrl?.takeIf { it.isNotBlank() },
+        source = source?.takeIf { it.isNotBlank() },
+        createdAt = createdAt,
+        parentId = parentId,
+        hasChildren = hasChildren,
+        isDeleted = isDeleted,
+        isBanned = isBanned,
+        artistTags = splitTags(tagStringArtist),
+        copyrightTags = splitTags(tagStringCopyright),
+        characterTags = splitTags(tagStringCharacter),
+        generalTags = splitTags(tagStringGeneral),
+        metaTags = splitTags(tagStringMeta),
+        variants = mediaAsset?.variants?.map { v ->
+            Variant(
+                type = v.type,
+                url = v.url,
+                width = v.width,
+                height = v.height,
+                fileExt = v.fileExt?.lowercase() ?: "",
             )
-        }
-    }
-    return Post(
-        id = json.optLong("id"),
-        rating = json.optString("rating"),
-        score = json.optInt("score"),
-        favCount = json.optInt("fav_count"),
-        width = json.optInt("image_width"),
-        height = json.optInt("image_height"),
-        fileExt = json.optString("file_ext").lowercase(),
-        fileSize = json.optLong("file_size"),
-        previewUrl = json.optStringOrNull("preview_file_url"),
-        largeUrl = json.optStringOrNull("large_file_url"),
-        fileUrl = json.optStringOrNull("file_url"),
-        source = json.optStringOrNull("source"),
-        createdAt = json.optString("created_at"),
-        parentId = if (json.has("parent_id") && !json.isNull("parent_id")) {
-            json.optLong("parent_id")
-        } else {
-            null
-        },
-        hasChildren = json.optBoolean("has_children"),
-        isDeleted = json.optBoolean("is_deleted"),
-        isBanned = json.optBoolean("is_banned"),
-        artistTags = splitTags(json.optStringOrNull("tag_string_artist")),
-        copyrightTags = splitTags(json.optStringOrNull("tag_string_copyright")),
-        characterTags = splitTags(json.optStringOrNull("tag_string_character")),
-        generalTags = splitTags(json.optStringOrNull("tag_string_general")),
-        metaTags = splitTags(json.optStringOrNull("tag_string_meta")),
-        variants = variants,
+        } ?: emptyList(),
         // pool_string 形如 "pool:123 pool:456"，取其中的图集 id
-        poolIds = Regex("\\d+").findAll(json.optString("pool_string"))
+        poolIds = Regex("\\d+").findAll(poolString ?: "")
             .map { it.value.toLong() }.distinct().toList(),
     )
 }
 
-fun parsePosts(body: String): List<Post> {
-    val array = JSONArray(body)
-    return (0 until array.length()).mapNotNull { i ->
-        array.optJSONObject(i)?.let { parsePost(it) }
-    }
-}
+internal fun parsePost(body: String): Post =
+    AppJson.decodeFromString<PostDto>(body).toPost()
+
+internal fun parsePosts(body: String): List<Post> =
+    AppJson.decodeFromString<List<PostDto>>(body).map { it.toPost() }
 
 data class TagSuggestion(
     val value: String,
@@ -206,20 +245,23 @@ fun splitSearchQuery(query: String): List<String> {
     return parts
 }
 
-fun parseAutocomplete(body: String): List<TagSuggestion> {
-    val array = JSONArray(body)
-    return (0 until array.length()).mapNotNull { i ->
-        val item = array.optJSONObject(i) ?: return@mapNotNull null
-        val value = item.optStringOrNull("value")?.let { escapeMetatagValue(it) }
-            ?: return@mapNotNull null
+@Serializable
+internal data class AutocompleteDto(
+    val value: String,
+    val label: String,
+    val category: Int,
+    @SerialName("post_count") val postCount: Int,
+)
+
+internal fun parseAutocomplete(body: String): List<TagSuggestion> =
+    AppJson.decodeFromString<List<AutocompleteDto>>(body).map { item ->
         TagSuggestion(
-            value = value,
-            label = item.optString("label", value),
-            category = item.optInt("category"),
-            postCount = item.optInt("post_count"),
+            value = escapeMetatagValue(item.value),
+            label = item.label,
+            category = item.category,
+            postCount = item.postCount,
         )
     }
-}
 
 /** Danbooru 标签分类：0 general / 1 artist / 3 copyright / 4 character / 5 meta。 */
 fun tagCategoryName(category: Int): String = when (category) {
@@ -392,63 +434,44 @@ fun buildSearchTags(
  * 计数超时（>1s）时 posts 为 null 且服务端缓存该结果 5 分钟——
  * null 是「未知」，绝不能当 0 张显示或缓存为确定结果。
  */
-fun parsePostCount(body: String): Long? {
-    val counts = JSONObject(body).optJSONObject("counts") ?: return null
-    if (!counts.has("posts") || counts.isNull("posts")) return null
-    return counts.optLong("posts")
+@Serializable
+internal data class PostCountDto(val counts: CountsDto) {
+    @Serializable
+    data class CountsDto(val posts: Long?)
 }
+
+internal fun parsePostCount(body: String): Long? =
+    AppJson.decodeFromString<PostCountDto>(body).counts.posts
 
 data class RelatedTag(val name: String, val category: Int, val postCount: Int)
 
 /**
  * /related_tag.json 响应。超时时 related_tags 为空数组且被服务端缓存，
- * 空 = 「未知」，不是「没有相关标签」。实际条目形态是
- * [{id, name, post_count, category, ...}, score] 对（真机截图证实）；
- * 兼容 [name, score] 与裸对象 {name, category, post_count}。
+ * 空 = 「未知」，不是「没有相关标签」。条目形态按 danbooru 源码
+ * RelatedTagQuery#serializable_hash：{tag:{id,name,post_count,
+ * category,...}, cosine_similarity, frequency}。旧 org.json 版的
+ * [对象,分数] 对/字符串化 JSON 等猜测变体已删——字段不猜，
+ * 形态不符显式失败。
  */
-fun parseRelatedTags(body: String): List<RelatedTag> {
-    // 真实结构（danbooru/danbooru 源码 RelatedTagQuery#serializable_hash +
-    // RelatedTagCalculator::RelatedTag#attributes）：
-    // {"query":..., "related_tags":[{"tag":{"id":261,"name":"yuri",
-    //   "post_count":353827,"category":0,...},"cosine_similarity":...,
-    //   "frequency":...}, ...], "wiki_page_tags":[...]}
-    val root = runCatching { JSONObject(body) }.getOrNull()
-    val array = root?.optJSONArray("related_tags")
-        ?: runCatching { JSONArray(body) }.getOrNull()
-        ?: return emptyList()
+@Serializable
+internal data class RelatedTagsDto(
+    @SerialName("related_tags") val relatedTags: List<RelatedEntryDto>,
+) {
+    @Serializable
+    data class RelatedEntryDto(val tag: TagDto)
 
-    fun fromTagObject(item: JSONObject): RelatedTag? {
-        val name = item.optStringOrNull("name") ?: return null
-        return RelatedTag(
-            name = name,
-            category = item.optInt("category"),
-            postCount = item.optInt("post_count"),
-        )
-    }
-
-    // 对结构变体鲁棒：嵌套 tag 对象、[对象,分数] 对、字符串化的 JSON 对象、裸名字
-    fun fromAny(value: Any?): RelatedTag? = when (value) {
-        is JSONObject -> value.optJSONObject("tag")?.let { fromTagObject(it) }
-            ?: fromTagObject(value)
-            ?: fromAny(value.opt("tag"))
-        is JSONArray -> (0 until value.length())
-            .firstNotNullOfOrNull { fromAny(value.opt(it)) }
-        is String -> {
-            val trimmed = value.trim()
-            when {
-                trimmed.isBlank() -> null
-                trimmed.startsWith("{") ->
-                    runCatching { JSONObject(trimmed) }.getOrNull()?.let { fromAny(it) }
-                else -> RelatedTag(trimmed, 0, 0)
-            }
-        }
-        else -> null
-    }
-
-    return (0 until array.length())
-        .mapNotNull { fromAny(array.opt(it)) }
-        .distinctBy { it.name }
+    @Serializable
+    data class TagDto(
+        val name: String,
+        val category: Int,
+        @SerialName("post_count") val postCount: Int,
+    )
 }
+
+internal fun parseRelatedTags(body: String): List<RelatedTag> =
+    AppJson.decodeFromString<RelatedTagsDto>(body).relatedTags
+        .map { RelatedTag(it.tag.name, it.tag.category, it.tag.postCount) }
+        .distinctBy { it.name }
 
 data class UserProfile(
     val id: Long,
@@ -521,79 +544,355 @@ class DanbooruException(
     message: String,
     val httpCode: Int? = null,
     val retryAfterSeconds: Long? = null,
-) : Exception(message)
+    cause: Throwable? = null,
+) : Exception(message, cause)
 
 /**
- * Danbooru API（OkHttp + org.json），由 DataRepository 唯一持有，
- * 界面不直连。全部 suspend：协程取消传播到 OkHttp Call.cancel()，
+ * profile.json DTO：匿名响应形态与登录响应不同（name=Anonymous、
+ * 可能无 id），故字段全可空，登录判定在映射层显式做；
+ * 其余接口 DTO 严格必填（见 PostDto 注释）。
+ */
+@Serializable
+internal data class ProfileDto(
+    val id: Long? = null,
+    val name: String? = null,
+    @SerialName("blacklisted_tags") val blacklistedTags: String? = null,
+    @SerialName("favorite_tags") val favoriteTags: String? = null,
+    @SerialName("default_image_size") val defaultImageSize: String? = null,
+    @SerialName("comment_threshold") val commentThreshold: Int? = null,
+)
+
+@Serializable
+internal data class SavedSearchDto(val id: Long, val query: String)
+
+@Serializable
+internal data class FavoriteGroupDto(
+    val id: Long,
+    val name: String,
+    // Danbooru 分组 JSON 没有 post_count 字段，只有 post_ids 数组，张数数它
+    @SerialName("post_ids") val postIds: List<Long>,
+) {
+    fun toGroup(): FavoriteGroup =
+        FavoriteGroup(id = id, name = name, postCount = postIds.size, postIds = postIds)
+}
+
+@Serializable
+internal data class PoolDto(
+    val id: Long,
+    val name: String,
+    @SerialName("post_count") val postCount: Int,
+)
+
+@Serializable
+internal data class CommentDto(
+    val id: Long,
+    // 创作者已删号时可为 null，显示层语义为「匿名」
+    @SerialName("creator_name") val creatorName: String? = null,
+    val body: String,
+    val score: Int,
+    @SerialName("created_at") val createdAt: String,
+)
+
+@Serializable
+internal data class SimilarPostDto(val post: PostRefDto, val score: Double) {
+    @Serializable
+    data class PostRefDto(val id: Long)
+}
+
+/**
+ * ugoira 帧时序响应：media_metadata.metadata 是异构键值表
+ * （字符串/数字/数组混杂），只取 "Ugoira:FrameDelays" 一项
+ * 类型化解码，其余键以 JsonElement 原样跳过。media_metadata
+ * 可缺/可空 = 接口没给，调用方退 zip 内 animation.json。
+ */
+@Serializable
+internal data class UgoiraMetadataDto(
+    @SerialName("media_metadata") val mediaMetadata: MediaMetadataDto? = null,
+) {
+    @Serializable
+    data class MediaMetadataDto(
+        val metadata: Map<String, JsonElement>? = null,
+    )
+}
+
+internal fun parseUgoiraFrameDelays(body: String): List<Int> {
+    val element = AppJson.decodeFromString<UgoiraMetadataDto>(body)
+        .mediaMetadata?.metadata?.get("Ugoira:FrameDelays") ?: return emptyList()
+    // 帧时序校验：非正数/非整数数组视为接口没给可用时序，
+    // 退 animation.json/webm，不猜帧率（语义校验，非静默默认值）
+    val delays = runCatching {
+        AppJson.decodeFromJsonElement<List<Int>>(element)
+    }.getOrNull() ?: return emptyList()
+    return delays.takeIf { it.isNotEmpty() && it.all { d -> d > 0 } } ?: emptyList()
+}
+
+/** Danbooru 错误体：{"message":...} 或 {"errors":[...]}。 */
+@Serializable
+internal data class DanbooruErrorDto(
+    val message: String? = null,
+    val errors: List<String>? = null,
+)
+
+/**
+ * Danbooru 声明式接口（Retrofit）：路径/方法/参数全在注解里，
+ * 不再手写 method 字符串分发 + 路径拼接。写操作参数与旧实现
+ * 一致走 query + 空表单 body（Rails 同样解析，线上形态不变）。
+ * 鉴权走 HTTP Basic Authorization header（Danbooru 官方
+ * help:api 支持：用户名 + API key 作密码），api_key 不进 URL——
+ * URL 会进代理/服务端日志与异常信息，header 不会。auth 为
+ * null 时 Retrofit 省略该 header（匿名请求）。
+ * 返回 Response<T> 而非裸 T：错误模型需要状态码/Retry-After/
+ * 错误体（第 1 批），由 DanbooruApi.unwrap 统一转 DanbooruException。
+ */
+internal interface DanbooruService {
+    @Headers("Accept: application/json")
+    @GET("posts.json")
+    suspend fun posts(
+        @Query("limit") limit: Int,
+        @Query("page") page: Int,
+        @Query("tags") tags: String,
+        @Header("Authorization") auth: String?,
+    ): Response<List<PostDto>>
+
+    @Headers("Accept: application/json")
+    @GET("counts/posts.json")
+    suspend fun postCount(
+        @Query("tags") tags: String,
+        @Header("Authorization") auth: String?,
+    ): Response<PostCountDto>
+
+    @Headers("Accept: application/json")
+    @GET("posts/{id}.json")
+    suspend fun postMetadata(
+        @Path("id") id: Long,
+        @Query("only") only: String,
+        @Header("Authorization") auth: String?,
+    ): Response<UgoiraMetadataDto>
+
+    @Headers("Accept: application/json")
+    @GET("related_tag.json")
+    suspend fun relatedTags(
+        @Query("query") query: String,
+    ): Response<RelatedTagsDto>
+
+    @Headers("Accept: application/json")
+    @GET("autocomplete.json")
+    suspend fun autocomplete(
+        @Query("search[query]") query: String,
+        @Query("search[type]") type: String,
+    ): Response<List<AutocompleteDto>>
+
+    @Headers("Accept: application/json")
+    @GET("profile.json")
+    suspend fun profile(
+        @Header("Authorization") auth: String?,
+    ): Response<ProfileDto>
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @POST("favorites.json")
+    suspend fun addFavorite(
+        @Query("post_id") postId: Long,
+        @Header("Authorization") auth: String?,
+        @FieldMap fields: Map<String, String>,
+    ): Response<ResponseBody>
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @HTTP(method = "DELETE", path = "favorites/{id}.json", hasBody = true)
+    suspend fun removeFavorite(
+        @Path("id") postId: Long,
+        @Header("Authorization") auth: String?,
+        @FieldMap fields: Map<String, String>,
+    ): Response<ResponseBody>
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @PUT("users/{id}.json")
+    suspend fun updateUser(
+        @Path("id") userId: Long,
+        @QueryMap fields: Map<String, String>,
+        @Header("Authorization") auth: String?,
+        @FieldMap body: Map<String, String>,
+    ): Response<ResponseBody>
+
+    @Headers("Accept: application/json")
+    @GET("saved_searches.json")
+    suspend fun savedSearches(
+        @Query("limit") limit: Int,
+        @Query("page") page: Int,
+        @Header("Authorization") auth: String?,
+    ): Response<List<SavedSearchDto>>
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @POST("saved_searches.json")
+    suspend fun createSavedSearch(
+        @Query("saved_search[query]") query: String,
+        @Header("Authorization") auth: String?,
+        @FieldMap fields: Map<String, String>,
+    ): Response<ResponseBody>
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @HTTP(method = "DELETE", path = "saved_searches/{id}.json", hasBody = true)
+    suspend fun deleteSavedSearch(
+        @Path("id") id: Long,
+        @Header("Authorization") auth: String?,
+        @FieldMap fields: Map<String, String>,
+    ): Response<ResponseBody>
+
+    @Headers("Accept: application/json")
+    @GET("favorite_groups.json")
+    suspend fun favoriteGroups(
+        @Query("search[creator_name]") creatorName: String,
+        @Query("limit") limit: Int,
+        @Query("page") page: Int,
+    ): Response<List<FavoriteGroupDto>>
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @POST("favorite_groups.json")
+    suspend fun createFavoriteGroup(
+        @QueryMap params: Map<String, String>,
+        @Header("Authorization") auth: String?,
+        @FieldMap fields: Map<String, String>,
+    ): Response<FavoriteGroupDto>
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @PUT("favorite_groups/{id}.json")
+    suspend fun renameFavoriteGroup(
+        @Path("id") groupId: Long,
+        @Query("favorite_group[name]") name: String,
+        @Header("Authorization") auth: String?,
+        @FieldMap fields: Map<String, String>,
+    ): Response<ResponseBody>
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @HTTP(method = "DELETE", path = "favorite_groups/{id}.json", hasBody = true)
+    suspend fun deleteFavoriteGroup(
+        @Path("id") groupId: Long,
+        @Header("Authorization") auth: String?,
+        @FieldMap fields: Map<String, String>,
+    ): Response<ResponseBody>
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @PUT("favorite_groups/{id}/add_post.json")
+    suspend fun addPostToFavoriteGroup(
+        @Path("id") groupId: Long,
+        @Query("post_id") postId: Long,
+        @Header("Authorization") auth: String?,
+        @FieldMap fields: Map<String, String>,
+    ): Response<ResponseBody>
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @PUT("favorite_groups/{id}/remove_post.json")
+    suspend fun removePostFromFavoriteGroup(
+        @Path("id") groupId: Long,
+        @Query("post_id") postId: Long,
+        @Header("Authorization") auth: String?,
+        @FieldMap fields: Map<String, String>,
+    ): Response<ResponseBody>
+
+    @Headers("Accept: application/json")
+    @GET("pools.json")
+    suspend fun pools(
+        @Query("search[id]") ids: String,
+        @Query("limit") limit: Int,
+    ): Response<List<PoolDto>>
+
+    @Headers("Accept: application/json")
+    @GET("comments.json")
+    suspend fun comments(
+        @Query("search[post_id]") postId: Long,
+        @Query("limit") limit: Int,
+        @Query("page") page: Int,
+    ): Response<List<CommentDto>>
+
+    @Headers("Accept: application/json")
+    @FormUrlEncoded
+    @POST("comments.json")
+    suspend fun postComment(
+        @Query("comment[post_id]") postId: Long,
+        @Query("comment[body]") body: String,
+        @Header("Authorization") auth: String?,
+        @FieldMap fields: Map<String, String>,
+    ): Response<ResponseBody>
+
+    @Headers("Accept: application/json")
+    @GET("iqdb_queries.json")
+    suspend fun similarPosts(
+        @Query("post_id") postId: Long,
+        @Header("Authorization") auth: String?,
+    ): Response<List<SimilarPostDto>>
+}
+
+/**
+ * Danbooru API 门面（Retrofit + kotlinx.serialization），由
+ * DataRepository 唯一持有，界面不直连。全部 suspend：协程取消
+ * 传播到 OkHttp Call.cancel()（Retrofit suspend 官方语义），
  * 改输入/切页/离开组合时旧请求真取消，不等读超时。
- *
- * 鉴权走 HTTP Basic Authorization header（Danbooru 官方 help:api
- * 支持：用户名 + API key 作密码），api_key 不再拼进 URL——URL 会进
- * 代理/服务端日志与异常信息，header 不会。异常信息只带状态码与
- * 服务端 message，绝不带完整 URL 与凭据。
+ * main-safe：Retrofit 在 OkHttp 分发器线程执行请求与 converter
+ * 反序列化，DTO→领域映射在内部切 IO，调用方调度器不承担解析。
+ * 异常信息只带状态码与服务端 message，绝不带完整 URL 与凭据。
  */
 class DanbooruApi {
+    private val service: DanbooruService =
+        retrofit("$DANBOORU_BASE/").create(DanbooruService::class.java)
+
+    private fun authHeader(auth: Pair<String, String>?): String? =
+        auth?.let { Credentials.basic(it.first, it.second) }
+
     /**
-     * 发请求并解析响应：解析在内部切 IO（main-safe，调用方调度器
-     * 不承担 JSON 解析）。新接口一律走这个入口，不拿 body 回调用方解析。
+     * 统一解包 Response<T>（第 1 批错误模型保留）：非 2xx 转
+     * DanbooruException 带 httpCode + Retry-After + 服务端
+     * message/errors；2xx 无 body 是显式失败，不给空默认值。
+     * 反序列化失败（字段缺失/类型不符）转 DanbooruException
+     * 带 cause，显式失败不静默。网络 IOException 与取消原样传播。
      */
-    private suspend fun <T> request(
-        method: String,
-        path: String,
-        params: Map<String, String> = emptyMap(),
-        auth: Pair<String, String>? = null,
-        parse: (String) -> T,
-    ): T = withContext(Dispatchers.IO) {
-        parse(requestText(method, path, params, auth))
+    private suspend fun <T> unwrap(call: suspend () -> Response<T>): T {
+        val response = try {
+            call()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SerializationException) {
+            throw DanbooruException("服务器响应格式异常", cause = e)
+        }
+        if (response.isSuccessful) {
+            return response.body()
+                ?: throw DanbooruException("服务器响应为空", httpCode = response.code())
+        }
+        // 错误体读取+解析切 IO，不跑调用方调度器
+        val serverMessage = withContext(Dispatchers.IO) {
+            runCatching {
+                val body = response.errorBody()?.string() ?: return@runCatching null
+                val error = AppJson.decodeFromString<DanbooruErrorDto>(body)
+                error.message?.takeIf { it.isNotBlank() }
+                    ?: error.errors?.joinToString("；")?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+        val message = when {
+            response.code() == 429 -> "请求太频繁（HTTP 429），稍后再试"
+            serverMessage != null -> serverMessage
+            else -> "请求失败（HTTP ${response.code()}）"
+        }
+        throw DanbooruException(
+            message,
+            httpCode = response.code(),
+            retryAfterSeconds = parseRetryAfterSeconds(
+                response.headers()["Retry-After"],
+                System.currentTimeMillis(),
+            ),
+        )
     }
 
-    private suspend fun requestText(
-        method: String,
-        path: String,
-        params: Map<String, String> = emptyMap(),
-        auth: Pair<String, String>? = null,
-    ): String {
-        val urlBuilder = (DANBOORU_BASE + path).toHttpUrl().newBuilder()
-        for ((key, value) in params) urlBuilder.addQueryParameter(key, value)
-        val builder = Request.Builder()
-            .url(urlBuilder.build())
-            .header("Accept", "application/json")
-        if (auth != null) {
-            builder.header("Authorization", Credentials.basic(auth.first, auth.second))
-        }
-        when (method) {
-            "GET" -> builder.get()
-            // 参数在 query（与旧实现一致，Rails 同样解析）；body 为空表单
-            "POST" -> builder.post(FormBody.Builder().build())
-            "PUT" -> builder.put(FormBody.Builder().build())
-            "DELETE" -> builder.delete(FormBody.Builder().build())
-            else -> error("未知方法 $method")
-        }
-        val response = Http.executeText(builder.build())
-        if (response.code !in 200..299) {
-            // 错误体解析同样切 IO，不跑调用方调度器
-            val serverMessage = withContext(Dispatchers.IO) {
-                runCatching {
-                    val json = JSONObject(response.body)
-                    json.optString("message").takeIf { it.isNotBlank() }
-                        ?: json.optJSONArray("errors")?.let { arr ->
-                            (0 until arr.length()).joinToString("；") { arr.optString(it) }
-                        }?.takeIf { it.isNotBlank() }
-                }.getOrNull()
-            }
-            val message = when {
-                response.code == 429 -> "请求太频繁（HTTP 429），稍后再试"
-                serverMessage != null -> serverMessage
-                else -> "请求失败（HTTP ${response.code}）"
-            }
-            throw DanbooruException(
-                message,
-                httpCode = response.code,
-                retryAfterSeconds = response.retryAfterSeconds,
-            )
-        }
-        return response.body
+    /** 无响应体语义的写操作：成功即关 body，非 2xx 同 unwrap 抛错。 */
+    private suspend fun unwrapUnit(call: suspend () -> Response<ResponseBody>) {
+        unwrap(call).close()
     }
 
     suspend fun fetchPosts(
@@ -604,25 +903,15 @@ class DanbooruApi {
     ): List<Post> {
         // favgroup:<名字> 按当前登录用户解析分组，私有分组/收藏也要求
         // 请求带 current user；匿名请求查不到，表现为分组里没图
-        return request(
-            "GET",
-            "/posts.json",
-            mapOf(
-                "limit" to limit.toString(),
-                "page" to page.toString(),
-                "tags" to tagsQuery,
-            ),
-            auth,
-        ) { body -> parsePosts(body) }
+        val dtos = unwrap { service.posts(limit, page, tagsQuery, authHeader(auth)) }
+        return withContext(Dispatchers.IO) { dtos.map { it.toPost() } }
     }
 
     /** 结果数预估。null = 未知（计数超时），不是 0。 */
     suspend fun fetchPostCount(
         tagsQuery: String,
         auth: Pair<String, String>? = null,
-    ): Long? = request(
-        "GET", "/counts/posts.json", mapOf("tags" to tagsQuery), auth,
-    ) { body -> parsePostCount(body) }
+    ): Long? = unwrap { service.postCount(tagsQuery, authHeader(auth)) }.counts.posts
 
     /**
      * ugoira 帧时序（毫秒数组）：/posts/<id>.json?only=media_metadata
@@ -633,26 +922,34 @@ class DanbooruApi {
     suspend fun fetchUgoiraFrameDelays(
         postId: Long,
         auth: Pair<String, String>? = null,
-    ): List<Int> = request(
-        "GET", "/posts/$postId.json", mapOf("only" to "media_metadata"), auth,
-    ) { body -> parseUgoiraFrameDelays(body) }
+    ): List<Int> {
+        val dto = unwrap { service.postMetadata(postId, "media_metadata", authHeader(auth)) }
+        val element = dto.mediaMetadata?.metadata?.get("Ugoira:FrameDelays")
+            ?: return emptyList()
+        val delays = runCatching {
+            AppJson.decodeFromJsonElement<List<Int>>(element)
+        }.getOrNull() ?: return emptyList()
+        return delays.takeIf { it.isNotEmpty() && it.all { d -> d > 0 } } ?: emptyList()
+    }
 
     /** 相关标签。空列表 = 未知（超时空结果被服务端缓存），不是没有。 */
     suspend fun fetchRelatedTags(queryTag: String): List<RelatedTag> {
-        return request("GET", "/related_tag.json", mapOf("query" to queryTag)) { body ->
-            parseRelatedTags(body)
-        }
+        val dto = unwrap { service.relatedTags(queryTag) }
+        return dto.relatedTags
+            .map { RelatedTag(it.tag.name, it.tag.category, it.tag.postCount) }
+            .distinctBy { it.name }
     }
 
     suspend fun autocomplete(query: String): List<TagSuggestion> {
-        return request(
-            "GET",
-            "/autocomplete.json",
-            mapOf(
-                "search[query]" to query,
-                "search[type]" to "tag_query",
-            ),
-        ) { body -> parseAutocomplete(body) }
+        val dtos = unwrap { service.autocomplete(query, "tag_query") }
+        return dtos.map { item ->
+            TagSuggestion(
+                value = escapeMetatagValue(item.value),
+                label = item.label,
+                category = item.category,
+                postCount = item.postCount,
+            )
+        }
     }
 
     /**
@@ -660,38 +957,37 @@ class DanbooruApi {
      * 匿名响应（name=Anonymous / 无 id）视为验证失败。
      */
     suspend fun verifyLogin(login: String, apiKey: String): String {
-        return request("GET", "/profile.json", auth = login to apiKey) { body ->
-            val json = JSONObject(body)
-            val name = json.optStringOrNull("name")
-            val hasId = json.has("id") && !json.isNull("id")
-            if (name == null || name == "Anonymous" || !hasId) {
-                throw DanbooruException("登录验证失败：用户名或 API key 不正确")
-            }
-            name
+        val dto = unwrap { service.profile(authHeader(login to apiKey)) }
+        val name = dto.name?.takeIf { it.isNotBlank() }
+        if (name == null || name == "Anonymous" || dto.id == null) {
+            throw DanbooruException("登录验证失败：用户名或 API key 不正确")
         }
+        return name
     }
 
     suspend fun addFavorite(postId: Long, auth: Pair<String, String>) {
-        requestText("POST", "/favorites.json", mapOf("post_id" to postId.toString()), auth)
+        unwrapUnit { service.addFavorite(postId, authHeader(auth), emptyMap()) }
     }
 
     suspend fun removeFavorite(postId: Long, auth: Pair<String, String>) {
-        requestText("DELETE", "/favorites/$postId.json", auth = auth)
+        unwrapUnit { service.removeFavorite(postId, authHeader(auth), emptyMap()) }
     }
 
     suspend fun fetchProfile(auth: Pair<String, String>): UserProfile {
-        return request("GET", "/profile.json", auth = auth) { body ->
-            val json = JSONObject(body)
-            UserProfile(
-                id = json.optLong("id"),
-                name = json.optString("name"),
-                blacklistedTags = json.optString("blacklisted_tags").lines()
-                    .map { it.trim() }.filter { it.isNotEmpty() },
-                favoriteTags = json.optString("favorite_tags"),
-                defaultImageSize = json.optString("default_image_size"),
-                commentThreshold = json.optInt("comment_threshold"),
-            )
-        }
+        val dto = unwrap { service.profile(authHeader(auth)) }
+        // 已登录请求拿到匿名形态 = 凭据失效，显式失败不给 id=0 假资料
+        val id = dto.id ?: throw DanbooruException("登录验证失败：用户名或 API key 不正确")
+        val name = dto.name?.takeIf { it.isNotBlank() }
+            ?: throw DanbooruException("登录验证失败：用户名或 API key 不正确")
+        return UserProfile(
+            id = id,
+            name = name,
+            blacklistedTags = dto.blacklistedTags?.lines()
+                ?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList(),
+            favoriteTags = dto.favoriteTags ?: "",
+            defaultImageSize = dto.defaultImageSize ?: "",
+            commentThreshold = dto.commentThreshold ?: 0,
+        )
     }
 
     suspend fun updateUser(
@@ -699,69 +995,34 @@ class DanbooruApi {
         fields: Map<String, String>,
         auth: Pair<String, String>,
     ) {
-        requestText(
-            "PUT",
-            "/users/$userId.json",
-            fields.mapKeys { "user[${it.key}]" },
-            auth,
-        )
+        unwrapUnit {
+            service.updateUser(
+                userId,
+                fields.mapKeys { "user[${it.key}]" },
+                authHeader(auth),
+                emptyMap(),
+            )
+        }
     }
 
     suspend fun fetchSavedSearches(auth: Pair<String, String>): List<SavedSearch> =
         paginateAll(pageSize = 100) { page ->
-            request(
-                "GET",
-                "/saved_searches.json",
-                mapOf("limit" to "100", "page" to page.toString()),
-                auth,
-            ) { body ->
-                val array = JSONArray(body)
-                (0 until array.length()).map { i ->
-                    val json = array.getJSONObject(i)
-                    SavedSearch(json.optLong("id"), json.optString("query"))
-                }
-            }
+            unwrap { service.savedSearches(100, page, authHeader(auth)) }
+                .map { SavedSearch(it.id, it.query) }
         }
 
     suspend fun createSavedSearch(query: String, auth: Pair<String, String>) {
-        requestText(
-            "POST",
-            "/saved_searches.json",
-            mapOf("saved_search[query]" to query),
-            auth,
-        )
+        unwrapUnit { service.createSavedSearch(query, authHeader(auth), emptyMap()) }
     }
 
     suspend fun deleteSavedSearch(id: Long, auth: Pair<String, String>) {
-        requestText("DELETE", "/saved_searches/$id.json", auth = auth)
+        unwrapUnit { service.deleteSavedSearch(id, authHeader(auth), emptyMap()) }
     }
 
     suspend fun fetchFavoriteGroups(username: String): List<FavoriteGroup> =
         paginateAll(pageSize = 100) { page ->
-            request(
-                "GET",
-                "/favorite_groups.json",
-                mapOf(
-                    "search[creator_name]" to username,
-                    "limit" to "100",
-                    "page" to page.toString(),
-                ),
-            ) { body ->
-                val array = JSONArray(body)
-                (0 until array.length()).map { i ->
-                    val json = array.getJSONObject(i)
-                    val ids = json.optJSONArray("post_ids")
-                    val postIds = if (ids == null) emptyList()
-                        else (0 until ids.length()).map { ids.optLong(it) }
-                    FavoriteGroup(
-                        id = json.optLong("id"),
-                        name = json.optString("name"),
-                        // Danbooru 分组 JSON 没有 post_count 字段，只有 post_ids 数组，张数数它
-                        postCount = postIds.size,
-                        postIds = postIds,
-                    )
-                }
-            }
+            unwrap { service.favoriteGroups(username, 100, page) }
+                .map { it.toGroup() }
         }
 
     /**
@@ -775,13 +1036,9 @@ class DanbooruApi {
     ): FavoriteGroup {
         val params = mutableMapOf("favorite_group[name]" to name)
         if (postId != null) params["favorite_group[post_ids]"] = postId.toString()
-        return request("POST", "/favorite_groups.json", params, auth) { body ->
-            val json = JSONObject(body)
-            val ids = json.optJSONArray("post_ids")
-            val postIds = if (ids == null) emptyList()
-                else (0 until ids.length()).map { ids.optLong(it) }
-            FavoriteGroup(json.optLong("id"), json.optString("name"), postIds.size, postIds)
-        }
+        return unwrap {
+            service.createFavoriteGroup(params, authHeader(auth), emptyMap())
+        }.toGroup()
     }
 
     suspend fun renameFavoriteGroup(
@@ -789,16 +1046,11 @@ class DanbooruApi {
         name: String,
         auth: Pair<String, String>,
     ) {
-        requestText(
-            "PUT",
-            "/favorite_groups/$groupId.json",
-            mapOf("favorite_group[name]" to name),
-            auth,
-        )
+        unwrapUnit { service.renameFavoriteGroup(groupId, name, authHeader(auth), emptyMap()) }
     }
 
     suspend fun deleteFavoriteGroup(groupId: Long, auth: Pair<String, String>) {
-        requestText("DELETE", "/favorite_groups/$groupId.json", auth = auth)
+        unwrapUnit { service.deleteFavoriteGroup(groupId, authHeader(auth), emptyMap()) }
     }
 
     suspend fun addPostToFavoriteGroup(
@@ -806,12 +1058,9 @@ class DanbooruApi {
         postId: Long,
         auth: Pair<String, String>,
     ) {
-        requestText(
-            "PUT",
-            "/favorite_groups/$groupId/add_post.json",
-            mapOf("post_id" to postId.toString()),
-            auth,
-        )
+        unwrapUnit {
+            service.addPostToFavoriteGroup(groupId, postId, authHeader(auth), emptyMap())
+        }
     }
 
     suspend fun removePostFromFavoriteGroup(
@@ -819,29 +1068,17 @@ class DanbooruApi {
         postId: Long,
         auth: Pair<String, String>,
     ) {
-        requestText(
-            "PUT",
-            "/favorite_groups/$groupId/remove_post.json",
-            mapOf("post_id" to postId.toString()),
-            auth,
-        )
+        unwrapUnit {
+            service.removePostFromFavoriteGroup(groupId, postId, authHeader(auth), emptyMap())
+        }
     }
 
     suspend fun fetchPools(poolIds: List<Long>): List<Pool> {
         if (poolIds.isEmpty()) return emptyList()
         // limit=20 是单页上限：id 超过 20 个时分批查，不静默截断
         val pools = poolIds.chunked(20).flatMap { chunk ->
-            request(
-                "GET",
-                "/pools.json",
-                mapOf("search[id]" to chunk.joinToString(","), "limit" to "20"),
-            ) { body ->
-                val array = JSONArray(body)
-                (0 until array.length()).map { i ->
-                    val json = array.getJSONObject(i)
-                    Pool(json.optLong("id"), json.optString("name"), json.optInt("post_count"))
-                }
-            }
+            unwrap { service.pools(chunk.joinToString(","), 20) }
+                .map { Pool(it.id, it.name, it.postCount) }
         }
         // 只保留帖子 pool_string 里声明的图集，防查询参数被忽略时返回无关图集
         return pools.filter { it.id in poolIds }
@@ -850,59 +1087,29 @@ class DanbooruApi {
     suspend fun fetchComments(postId: Long): List<PostComment> =
         // limit=50 是单页上限：评论超过 50 条分页拉全，不静默截断
         paginateAll(pageSize = 50) { page ->
-            request(
-                "GET",
-                "/comments.json",
-                mapOf(
-                    "search[post_id]" to postId.toString(),
-                    "limit" to "50",
-                    "page" to page.toString(),
-                ),
-            ) { body ->
-                val array = JSONArray(body)
-                (0 until array.length()).map { i ->
-                    val json = array.getJSONObject(i)
-                    PostComment(
-                        id = json.optLong("id"),
-                        creatorName = json.optString("creator_name", "匿名"),
-                        body = json.optString("body"),
-                        score = json.optInt("score"),
-                        createdAt = json.optString("created_at"),
-                    )
-                }
+            unwrap { service.comments(postId, 50, page) }.map { dto ->
+                PostComment(
+                    id = dto.id,
+                    creatorName = dto.creatorName?.takeIf { it.isNotBlank() } ?: "匿名",
+                    body = dto.body,
+                    score = dto.score,
+                    createdAt = dto.createdAt,
+                )
             }
         }
 
     suspend fun postComment(postId: Long, text: String, auth: Pair<String, String>) {
-        requestText(
-            "POST",
-            "/comments.json",
-            mapOf(
-                "comment[post_id]" to postId.toString(),
-                "comment[body]" to text,
-            ),
-            auth,
-        )
+        unwrapUnit { service.postComment(postId, text, authHeader(auth), emptyMap()) }
     }
 
     suspend fun fetchSimilarPosts(
         postId: Long,
         auth: Pair<String, String>,
     ): List<Pair<Long, Double>> {
-        return request(
-            "GET",
-            "/iqdb_queries.json",
-            mapOf("post_id" to postId.toString()),
-            auth,
-        ) { body ->
-            val array = JSONArray(body)
-            (0 until array.length()).mapNotNull { i ->
-                val json = array.optJSONObject(i) ?: return@mapNotNull null
-                val post = json.optJSONObject("post") ?: return@mapNotNull null
-                val id = post.optLong("id")
-                if (id == 0L || id == postId) null else id to json.optDouble("score")
+        return unwrap { service.similarPosts(postId, authHeader(auth)) }
+            .mapNotNull { dto ->
+                if (dto.post.id == postId) null else dto.post.id to dto.score
             }
-        }
     }
 
     /** fav:用户 + id:帖子 能查到即已收藏（带鉴权，私有收藏也查得到）。 */
