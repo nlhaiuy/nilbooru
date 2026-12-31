@@ -480,8 +480,6 @@ fun HomeScreen(
                 onInputChange = onSearchInputChange,
                 tags = searchTags,
                 onTagsChange = onSearchTagsChange,
-                filter = filter,
-                sort = sort,
                 onExecute = { finalTags ->
                     onSearchPanelOpenChange(false)
                     onSearch(finalTags)
@@ -667,41 +665,13 @@ private fun SearchPanel(
     onInputChange: (String) -> Unit,
     tags: List<String>,
     onTagsChange: (List<String>) -> Unit,
-    filter: FeedFilter,
-    sort: GallerySort,
     onExecute: (List<String>) -> Unit,
 ) {
     var suggestions by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
     var suggestError by remember { mutableStateOf<String?>(null) }
-    // 结果数预估：null+unknown = 计数超时未知，不是 0 张
-    var postCount by remember { mutableStateOf<Long?>(null) }
-    var countUnknown by remember { mutableStateOf(false) }
-    var countLoading by remember { mutableStateOf(false) }
     // 相关标签：空+unknown = 超时未知，不是没有相关标签
     var relatedTags by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
     var relatedUnknown by remember { mutableStateOf(false) }
-
-    LaunchedEffect(tags, filter, sort) {
-        val query = buildSearchTags(tags, filter, sort)
-        if (query.isBlank()) {
-            postCount = null; countUnknown = false; countLoading = false
-            return@LaunchedEffect
-        }
-        delay(400)
-        countLoading = true
-        try {
-            val count = repository.postCount(query)
-            postCount = count
-            countUnknown = count == null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            postCount = null
-            countUnknown = true
-        } finally {
-            countLoading = false
-        }
-    }
 
     LaunchedEffect(tags) {
         val seed = tags.lastOrNull { !it.contains(':') }
@@ -787,27 +757,6 @@ private fun SearchPanel(
             .padding(horizontal = 16.dp)
             .padding(top = 12.dp, bottom = bottomContentPadding()),
     ) {
-        if (!filter.isDefault) {
-            Text(
-                "已启用 ${filter.activeCount} 项筛选（主页顶栏筛选按钮里改）",
-                color = GlasmioTheme.colors.secondaryContent,
-                style = GlasmioTheme.typography.bodySmall,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-        }
-        if (tags.isNotEmpty() || !filter.isDefault) {
-            Text(
-                when {
-                    countLoading -> "计数中…"
-                    countUnknown -> "结果数未知（计数超时）"
-                    postCount != null -> "约 ${formatCount(postCount!!)} 张"
-                    else -> ""
-                },
-                color = GlasmioTheme.colors.secondaryContent,
-                style = GlasmioTheme.typography.bodySmall,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-        }
         if (input.isBlank() && tags.isNotEmpty() && (relatedTags.isNotEmpty() || relatedUnknown)) {
             Text(
                 "相关标签",

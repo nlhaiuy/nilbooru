@@ -641,9 +641,6 @@ class DataRepository(
 
     // ---- 界面用的一次性查询/操作（凭据内部注入，协程取消直达 OkHttp）----
 
-    suspend fun postCount(tagsQuery: String): Long? =
-        api.fetchPostCount(tagsQuery, credentials())
-
     suspend fun relatedTags(seed: String): List<RelatedTag> = api.fetchRelatedTags(seed)
 
     suspend fun autocomplete(query: String): List<TagSuggestion> = api.autocomplete(query)
