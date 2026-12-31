@@ -9,7 +9,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.decodeFromString
+import kotlinx.serialization.decodeFromString
 import okhttp3.Credentials
 import okhttp3.ResponseBody
 import retrofit2.Response

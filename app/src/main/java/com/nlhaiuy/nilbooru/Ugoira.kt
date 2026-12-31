@@ -35,7 +35,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.decodeFromString
+import kotlinx.serialization.decodeFromString
 
 /**
  * ugoira 原图播放：下载 original zip 帧包逐帧播放（原尺寸帧）。

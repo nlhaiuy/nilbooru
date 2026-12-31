@@ -1,7 +1,7 @@
 package com.nlhaiuy.nilbooru
 
 import kotlinx.serialization.SerializationException
-import kotlinx.serialization.json.decodeFromString
+import kotlinx.serialization.decodeFromString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
