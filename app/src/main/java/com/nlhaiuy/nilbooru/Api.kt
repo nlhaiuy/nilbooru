@@ -590,6 +590,19 @@ class DanbooruApi {
         request("GET", "/counts/posts.json", mapOf("tags" to tagsQuery), auth),
     )
 
+    /**
+     * ugoira 帧时序（毫秒数组）：/posts/<id>.json?only=media_metadata
+     * 的 media_metadata.metadata["Ugoira:FrameDelays"]（Danbooru 源码
+     * VideoComponent#frame_delays 同源）。空 = 接口没给，调用方退
+     * zip 内 animation.json，都没有则回退 webm，不猜帧率。
+     */
+    suspend fun fetchUgoiraFrameDelays(
+        postId: Long,
+        auth: Pair<String, String>? = null,
+    ): List<Int> = parseUgoiraFrameDelays(
+        request("GET", "/posts/$postId.json", mapOf("only" to "media_metadata"), auth),
+    )
+
     /** 相关标签。空列表 = 未知（超时空结果被服务端缓存），不是没有。 */
     suspend fun fetchRelatedTags(queryTag: String): List<RelatedTag> {
         val body = request("GET", "/related_tag.json", mapOf("query" to queryTag))

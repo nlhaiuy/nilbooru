@@ -326,4 +326,18 @@ class DanbooruTest {
             parseRelatedTags(variant).map { it.name },
         )
     }
+
+    @Test
+    fun ugoiraFrameDelaysParsing() {
+        val body = """{"media_metadata":{"metadata":{"Ugoira:FrameDelays":[60,60,30]}}}"""
+        assertEquals(listOf(60, 60, 30), parseUgoiraFrameDelays(body))
+        assertEquals(emptyList<Int>(), parseUgoiraFrameDelays("{}"))
+        assertEquals(
+            listOf(125, 125),
+            parseAnimationJsonDelays(
+                """{"frames":[{"file":"000000.png","delay":125},{"file":"000001.png","delay":125}]}""",
+            ),
+        )
+        assertNull(parseAnimationJsonDelays("{}"))
+    }
 }

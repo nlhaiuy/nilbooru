@@ -662,6 +662,9 @@ class DataRepository(
 
     suspend fun pools(poolIds: List<Long>): List<Pool> = api.fetchPools(poolIds)
 
+    suspend fun ugoiraFrameDelays(postId: Long): List<Int> =
+        api.fetchUgoiraFrameDelays(postId, credentials())
+
     suspend fun comments(postId: Long): List<PostComment> = api.fetchComments(postId)
 
     suspend fun postComment(postId: Long, text: String) {

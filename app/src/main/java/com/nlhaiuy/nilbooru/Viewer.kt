@@ -202,8 +202,6 @@ fun ViewerScreen(
     // 「查看原图」只对当前 settled 页生效；翻页后回到 sample 档
     var originalPostId by rememberSaveable { mutableStateOf<Long?>(null) }
     var originalDisplayed by remember { mutableStateOf(false) }
-    // ugoira 原尺寸显示（1:1 像素）切换，只对当前帖生效
-    var ugoiraOriginalSize by rememberSaveable { mutableStateOf(false) }
 
     val settledPost = pagingItems.peekOrNull(pagerState.settledPage)
 
@@ -383,12 +381,7 @@ fun ViewerScreen(
             // 节点定为图片 fitted 矩形：形变边界即图片边界，不形变全屏容器
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val aspect = post.aspect
-                val density = androidx.compose.ui.platform.LocalDensity.current
-                val fittedW = if (post.isUgoira && ugoiraOriginalSize && page == pagerState.settledPage) {
-                    with(density) { post.width.toDp() }
-                } else {
-                    minOf(maxWidth, maxHeight * aspect)
-                }
+                val fittedW = minOf(maxWidth, maxHeight * aspect)
                 val fittedH = fittedW / aspect
                 var modifier: Modifier = Modifier
                     .align(Alignment.Center)
@@ -430,6 +423,20 @@ fun ViewerScreen(
                             isCurrent = page == pagerState.currentPage,
                             onTap = { chromeVisible = !chromeVisible },
                             onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
+                        )
+                        post.isUgoira && originalPostId == post.id &&
+                            page == pagerState.currentPage -> UgoiraOriginalPage(
+                            post = post,
+                            repository = repository,
+                            isCurrent = page == pagerState.currentPage,
+                            onTap = { chromeVisible = !chromeVisible },
+                            onPlaying = { originalDisplayed = true },
+                            onError = { message ->
+                                // 原图帧包失败回退 webm，不卡在加载页
+                                originalPostId = null
+                                originalDisplayed = false
+                                showMessage("原图加载失败，已回退 webm：$message")
+                            },
                         )
                         post.isUgoira -> VideoPage(
                             post = post,
@@ -527,7 +534,9 @@ fun ViewerScreen(
                 Spacer(Modifier.weight(1f))
                 // 视频控制条锚在屏幕底部（操作胶囊上方），不随 fitted 矩形跑到屏幕中间
                 val controlPlayer = videoControls.player
-                if (settledPost?.let { it.isVideo || it.isUgoira } == true && controlPlayer != null) {
+                if (settledPost?.let {
+                        it.isVideo || (it.isUgoira && originalPostId != it.id)
+                    } == true && controlPlayer != null) {
                     Box(
                         Modifier.fillMaxWidth()
                         .then(
@@ -637,10 +646,24 @@ fun ViewerScreen(
                         )
                     }
                     if (post != null && post.isUgoira) {
+                        val requested = originalPostId == post.id
                         ViewerAction(
                             icon = "arrow.up.left.and.arrow.down.right",
-                            label = if (ugoiraOriginalSize) "适应屏幕" else "原尺寸",
-                            onClick = { ugoiraOriginalSize = !ugoiraOriginalSize },
+                            label = when {
+                                requested && originalDisplayed -> "已加载原图"
+                                requested -> "加载原图中"
+                                else -> "查看原图"
+                            },
+                            tint = if (requested) {
+                                GlasmioTheme.colors.secondaryContent
+                            } else {
+                                GlasmioTheme.colors.content
+                            },
+                            enabled = !requested,
+                            onClick = {
+                                originalDisplayed = false
+                                originalPostId = post.id
+                            },
                         )
                     }
                     ViewerAction(
