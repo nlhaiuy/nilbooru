@@ -1,7 +1,8 @@
 package com.nlhaiuy.nilbooru
 
 import android.content.Context
-import android.icu.text.NumberFormat
+import android.icu.number.Notation
+import android.icu.number.NumberFormatter
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import java.time.Instant
@@ -36,10 +37,10 @@ fun formatElapsed(ms: Long): String =
 
 /** 帖子数等计数紧凑显示（ICU 官方紧凑格式，随 locale）。 */
 fun formatCount(count: Long): String =
-    NumberFormat.getCompactNumberInstance(
-        Locale.getDefault(),
-        NumberFormat.CompactStyle.SHORT,
-    ).format(count)
+    NumberFormatter.withLocale(Locale.getDefault())
+        .notation(Notation.compactShort())
+        .format(count)
+        .toString()
 
 fun formatCount(count: Int): String = formatCount(count.toLong())
 

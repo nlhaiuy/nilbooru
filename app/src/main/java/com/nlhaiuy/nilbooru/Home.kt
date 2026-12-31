@@ -1944,7 +1944,8 @@ suspend fun copyLogText(
                 android.content.ClipData.newPlainText(label, text),
             ),
         )
-        val back = clipboard.getClipEntry()?.readPlainText()
+        val back = clipboard.getClipEntry()?.clipData
+            ?.getItemAt(0)?.coerceToText(context)?.toString()
         back != null && back.length == text.length
     }.getOrDefault(false)
     if (ok) {

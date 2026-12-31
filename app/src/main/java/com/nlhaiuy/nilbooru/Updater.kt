@@ -52,7 +52,7 @@ import rikka.shizuku.Shizuku
  * 误判成功）。纯逻辑，可单测。
  */
 internal fun shizukuInstallSucceeded(result: String): Boolean {
-    val match = Regex("^exit=(-?[0-9]+)\s*(.*)$", RegexOption.DOT_MATCHES_ALL)
+    val match = Regex("^exit=(-?[0-9]+)\\s*(.*)$", RegexOption.DOT_MATCHES_ALL)
         .matchEntire(result.trim()) ?: return false
     if (match.groupValues[1].toIntOrNull() != 0) return false
     return match.groupValues[2].lines().any { it.trim() == "Success" }
