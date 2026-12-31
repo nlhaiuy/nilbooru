@@ -33,8 +33,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -68,6 +68,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -158,9 +159,12 @@ private fun floatingSearchSideMargin(
  * 底边距 = glasmioBottomControlInsets（导航栏/刘海底部与 20dp 取大）与
  * (ime + 8dp) 取并集的 Bottom；左右边距 floatingSearchSideMargin 随键盘
  * 动画插值，另加导航栏横向 inset（demo sidePadding）。
- * 根部 imePadding 已把容器抬高 ime 高度，这里只补 demo 底边距与 ime 的
- * 差值，不双算键盘；insets 对象在根部 imePadding 外捕获（原始值未被消费），
- * 在 layout 阶段读，与 demo 同步键盘动画帧。
+ * 根部不做 imePadding（第5批官方 insets 接法：只有需要让键盘的
+ * 组件自己 imePadding，见搜索面板/设置/黑名单/提示），搜索栏底边距
+ * 直接用 demo 全值 max(静止边距, ime + 8dp)，最终屏幕位置与此前
+ * 「根部抬高 + 补差值」完全一致，demo 位置不破坏（声明）。
+ * insets 对象在根部捕获（原始值未被消费），在 layout 阶段读，
+ * 与 demo 同步键盘动画帧。
  */
 private fun Modifier.floatingSearchPosition(
     ime: WindowInsets,
@@ -177,7 +181,7 @@ private fun Modifier.floatingSearchPosition(
         GlasmioAdaptiveNavigationDefaults.PortraitLayoutSideMargin.roundToPx(),
     )
     val demoBottom = maxOf(restingBottom, if (imeBottom > 0) imeBottom + 8.dp.roundToPx() else 0)
-    val bottomPadding = (demoBottom - imeBottom).coerceAtLeast(0)
+    val bottomPadding = demoBottom
     val sideMargin = floatingSearchSideMargin(
         imeBottom, imeSource.getBottom(this), imeTarget.getBottom(this), style,
     ).roundToPx().coerceAtMost(constraints.maxWidth / 2)
@@ -552,7 +556,13 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         vm.update { it.copy(searchPanelOpen = false) }
     }
 
-    // 键盘高度只在根容器消费一次：页面与底栏一起让位，任何输入法都走同一机制
+    // 键盘三件套不变：enableEdgeToEdge + adjustResize + imePadding；
+    // imePadding 不再挂根容器抬整屏（底栏还要反向抵消，是凑法），
+    // 改官方接法：只给需要让键盘的组件（搜索面板/设置/黑名单
+    // 内容列、轻提示）各自 imePadding + consumeWindowInsets(ime)
+    // 防子级双算；底栏/结果搜索栏只吃 navigationBars insets，
+    // 键盘升起时留在屏幕底被键盘盖住（与此前反向抵消后位置一致，
+    // 与 iOS 键盘升起 tab bar 不跟随一致，声明无观感变化）。
     // 按 Glasmio demo 的两层接法（sample MainActivity）：
     // 页面层：BackdropHost sampledColor=groupedBackground，页面内容在 overlay，
     //   页内玻璃控件（按钮/分段/开关）采样纯色源，与 demo 的 Controls 页一致，
@@ -567,18 +577,42 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     // 不变量：玻璃控件绝不采样包含自身的录制层（递归采样→原生栈溢出，
     // compare-108/110 SIGSEGV）。页内控件采样纯色源、chrome 采样页面录制，
     // 两者都不包含自身。
-    // 搜索栏定位用原始 insets：在根部 imePadding 消费前捕获
+    // 搜索栏定位用原始 insets（未被任何 imePadding 消费）
     val rawIme = WindowInsets.ime
     val rawImeSource = WindowInsets.imeAnimationSource
     val rawImeTarget = WindowInsets.imeAnimationTarget
     val rawNavigationBars = WindowInsets.navigationBars
     val rawDisplayCutout = WindowInsets.displayCutout
-    // 顶栏实测高度（px）：网格顶部留白按它算，不再硬编码 120/68
+    // 顶栏实测高度（px）：全应用只在顶栏处测一次（onSizeChanged），
+    // 模糊带高度与内容顶部留白都读这一份，不再各处测高/估算。
     var topChromeHeightPx by remember { mutableIntStateOf(0) }
+    // 内容留白单一来源（Scaffold contentPadding 机制的等价收口）：
+    // 根部算一份 PaddingValues 传给首页网格/搜索面板/设置消费，
+    // 三处不再各自测高算 padding。未用真 M3 Scaffold 槽位的原因
+    // （声明）：Scaffold 的 topBar/bottomBar 与 content 同在一棵
+    // 组合子树，chrome 的 GlasmioBackdropProvider 会泄漏进页面层，
+    // 页内玻璃控件将采样包含自身的页面录制层（递归采样原生
+    // SIGSEGV，compare-108/110 实证的不变量）；两层 backdrop 分离
+    // 与 Scaffold 槽位结构冲突，故保留 overlay chrome + 单一
+    // PaddingValues 下发，数值与 Scaffold 测量顶/底栏的结果一致：
+    // top = 顶栏实测高 + 12dp 间隔，bottom = 底栏 insets +
+    // surfaceHeight + bottomMargin（bottomContentPadding）。
+    // 首帧未测到时估算兜底一帧（自估：带排序分段 status+120、
+    // 只有标题 status+68），测到后即以实测为准。
+    val showSortChrome = tab != HomeTab.FAV || gallerySearchTags != null
+    val contentPadding = PaddingValues(
+        top = if (topChromeHeightPx > 0) {
+            with(LocalDensity.current) { topChromeHeightPx.toDp() } + 12.dp
+        } else {
+            WindowInsets.statusBars.asPaddingValues().calculateTopPadding() +
+                if (showSortChrome) 120.dp else 68.dp
+        },
+        bottom = bottomContentPadding(),
+    )
     val pageBackdrop = rememberLayerBackdrop()
     val chromeBackdrop = rememberSharedGlassBackdrop(pageBackdrop, pageBackdrop)
     val modalBackdrop = rememberDetachedSharedGlassBackdrop(chromeBackdrop) { true }
-    Box(Modifier.fillMaxSize().imePadding().background(GlasmioTheme.colors.groupedBackground)) {
+    Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
       GlasmioBackdropHost(
         sampledColor = GlasmioTheme.colors.groupedBackground,
         modifier = Modifier.fillMaxSize(),
@@ -661,8 +695,6 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         gridState = gridState,
                         tab = tab,
                         sort = sort,
-                        // 排序分段只在图库/标签搜索显示，收藏页（含分组/保存的搜索）不显示
-                        showSort = tab != HomeTab.FAV || gallerySearchTags != null,
                         sharedScope = sharedScope,
                         animatedScope = animatedScope,
                         sharedTargetPostId = state.viewerPostId,
@@ -735,9 +767,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             )
                         },
                         showMessage = showMessage,
-                        topChromeHeight = with(LocalDensity.current) {
-                            topChromeHeightPx.toDp()
-                        },
+                        contentPadding = contentPadding,
                     )
                     }
                 } else {
@@ -811,6 +841,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     vm.setBlacklist(updated)
                 },
                 scrollState = settingsScrollState,
+                contentPadding = contentPadding,
             )
         }
 
@@ -886,12 +917,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
             visible = !viewerOpen && !searchPanelOpen && !showResultSearchBar,
             enter = fadeIn(tween(150)),
             exit = fadeOut(tween(100)),
-            modifier = Modifier.align(Alignment.BottomCenter)
-                // 键盘升起底栏不抬：根部 imePadding 抬高了整个容器，
-                // 底栏反向平移 ime 高度回到屏幕底（被键盘盖住，
-                // 与 iOS 键盘升起时 tab bar 不跟随一致）；页面内容
-                // 与搜索栏仍按 imePadding/demo 公式让位，不受影响
-                .graphicsLayer { translationY = rawIme.getBottom(this).toFloat() },
+            // 底栏只吃 navigationBars insets（下方 windowInsetsPadding），
+            // 不挂 imePadding：键盘升起时留在屏幕底被键盘盖住，
+            // 与此前根部抬高+反向抵消的位置一致（声明）
+            modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             GlasmioNavigationBarWithTrailingItem(
                 items = listOf(
@@ -1000,8 +1029,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
             visible = showResultSearchBar,
             enter = fadeIn(tween(150)),
             exit = fadeOut(tween(100)),
-            modifier = Modifier.align(Alignment.BottomCenter)
-                .graphicsLayer { translationY = rawIme.getBottom(this).toFloat() },
+            modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             val resultTags = gallerySearchTags.orEmpty()
             // inactive 搜索栏组件只画半透明轨道、无关闭钮（active 才玻璃
@@ -1138,7 +1166,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
             GlasmioToast(
                 message = toastMessage,
                 modifier = Modifier.align(Alignment.BottomCenter)
-                    .padding(bottom = bottomContentPadding() + 8.dp),
+                    // 轻提示自己 imePadding 让键盘（此前靠根部抬高），
+                    // 位置与此前一致
+                    .imePadding()
+                    .padding(bottom = contentPadding.calculateBottomPadding() + 8.dp),
             )
         }
         }

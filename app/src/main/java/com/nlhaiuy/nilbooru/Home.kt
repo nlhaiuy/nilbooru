@@ -26,17 +26,18 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -192,7 +193,6 @@ fun HomeScreen(
     gridState: LazyStaggeredGridState,
     tab: HomeTab,
     sort: GallerySort,
-    showSort: Boolean,
     sharedScope: SharedTransitionScope,
     animatedScope: AnimatedVisibilityScope,
     sharedTargetPostId: Long?,
@@ -232,8 +232,8 @@ fun HomeScreen(
     onBrowseGroup: (Long, String) -> Unit = { _, _ -> },
     onOpenSavedSearch: (String) -> Unit = {},
     showMessage: (String) -> Unit = {},
-    /** 顶栏实测高度；0 = 尚未测到，用估算兜底一帧。 */
-    topChromeHeight: androidx.compose.ui.unit.Dp = 0.dp,
+    /** 根部单一内容留白（顶栏实测高+间隔 / 底栏公式），网格与搜索面板共用。 */
+    contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val isSearch = feed.query.isSearch
 
@@ -264,16 +264,10 @@ fun HomeScreen(
     // 内容层登记为玻璃采样源，顶/底 chrome 与搜索面板在层外采样折射。
     Box {
     Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
-        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        // 网格顶部留白 = 顶栏实测高度 + 间隔；未测到时估算兜底
-        // （估算值自估：带排序分段约 status+120、只有标题约 status+68）
-        val gridTopPadding = if (topChromeHeight > 0.dp) {
-            topChromeHeight + 12.dp
-        } else {
-            statusTop + if (showSort) 120.dp else 68.dp
-        }
-        // 网格底部留白按 demo：底栏 insets + surfaceHeight + bottomMargin
-        val gridBottomPadding = bottomContentPadding()
+        // 网格顶/底留白只读根部下发的单一 contentPadding，
+        // 不再在本处测高/估算（第5批收口，数值不变）
+        val gridTopPadding = contentPadding.calculateTopPadding()
+        val gridBottomPadding = contentPadding.calculateBottomPadding()
 
         Box(Modifier.fillMaxSize()) {
           // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退），如重试按钮走实色
@@ -490,6 +484,7 @@ fun HomeScreen(
                     onSearchPanelOpenChange(false)
                     onSearch(finalTags)
                 },
+                contentPadding = contentPadding,
             )
         }
 
@@ -685,6 +680,7 @@ private fun SearchPanel(
     tags: List<String>,
     onTagsChange: (List<String>) -> Unit,
     onExecute: (List<String>) -> Unit,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     var suggestions by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
     var suggestError by remember { mutableStateOf<String?>(null) }
@@ -773,8 +769,12 @@ private fun SearchPanel(
             .windowInsetsPadding(
                 WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
             )
+            // 搜索面板内容自己让键盘（官方接法），consume 防子级双算；
+            // 底部留白仍是底栏公式，浮动搜索栏 demo 位置不变
+            .imePadding()
+            .consumeWindowInsets(WindowInsets.ime)
             .padding(horizontal = 16.dp)
-            .padding(top = 12.dp, bottom = bottomContentPadding()),
+            .padding(top = 12.dp, bottom = contentPadding.calculateBottomPadding()),
     ) {
         if (input.isBlank() && tags.isNotEmpty() && (relatedTags.isNotEmpty() || relatedUnknown)) {
             Text(
@@ -939,6 +939,7 @@ fun SettingsScreen(
     // 设置页滚动状态由根层 rememberScrollState 持有（可恢复），
     // 重按设置 tab 回顶也由根层执行
     scrollState: ScrollState,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val context = LocalContext.current
     // 登录验证状态在 ViewModel：关设置页不取消在途验证
@@ -984,26 +985,41 @@ fun SettingsScreen(
         )
     }
 
-    // 标题行实测高度：内容顶部留白按它算，不再硬编码 status+68
-    var titleHeightPx by remember { mutableIntStateOf(0) }
-    val density = androidx.compose.ui.platform.LocalDensity.current
     Box(
         Modifier.fillMaxSize().background(colors.groupedBackground)
             .windowInsetsPadding(
                 WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
             ),
     ) {
+        // 设置标题改流式布局（与黑名单/日志子页同款）：标题在内容
+        // 之上自然占位，不再 overlay 测高算内容顶部留白（第5批收口）。
+        // 观感变化声明：内容不再滚到标题行之下，标题恒在顶部；
+        // 内容区上/下沿滚动渐隐保留。
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // iOS 26 标题是纯文字，不套胶囊（层内玻璃只会退成假灰）
+                Text(
+                    "设置",
+                    style = GlasmioTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
+                )
+            }
+            Box(Modifier.weight(1f)) {
         Column(
             Modifier.fillMaxSize()
                 .verticalScroll(scrollState)
+                // 设置内容自己让键盘（登录/黑名单输入框），consume 防双算
+                .imePadding()
+                .consumeWindowInsets(WindowInsets.ime)
                 .padding(
-                    top = if (titleHeightPx > 0) {
-                        with(density) { titleHeightPx.toDp() } + 16.dp
-                    } else {
-                        WindowInsets.statusBars.asPaddingValues()
-                            .calculateTopPadding() + 68.dp
-                    },
-                    bottom = bottomContentPadding(),
+                    top = 8.dp,
+                    bottom = contentPadding.calculateBottomPadding(),
                 ),
         ) {
             Section("Danbooru 账号") {
@@ -1156,25 +1172,10 @@ fun SettingsScreen(
                 )
             }
         }
-
-        // 与首页一致的滚动边缘渐隐（标题行之下、内容之上）
+        // 内容区滚动边缘渐隐（上沿在标题之下、下沿在底栏之上）
         ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
         ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
-        Row(
-            Modifier.align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .onSizeChanged { titleHeightPx = it.height },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // iOS 26 标题是纯文字，不套胶囊（层内玻璃只会退成假灰）
-            Text(
-                "设置",
-                style = GlasmioTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
-            )
+            }
         }
 
         // 黑名单子页：设置内覆盖层，返回落设置（BackHandler 后注册优先于设置页的）
@@ -1201,9 +1202,11 @@ fun SettingsScreen(
                 Column(
                     Modifier.fillMaxSize()
                         .verticalScroll(rememberScrollState())
+                        .imePadding()
+                        .consumeWindowInsets(WindowInsets.ime)
                         .padding(horizontal = 16.dp)
                         .padding(
-                            bottom = bottomContentPadding(),
+                            bottom = contentPadding.calculateBottomPadding(),
                         ),
                 ) {
                     Row(
@@ -1335,7 +1338,7 @@ fun SettingsScreen(
                         Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
                             start = 16.dp, end = 16.dp, top = 4.dp,
-                            bottom = bottomContentPadding(),
+                            bottom = contentPadding.calculateBottomPadding(),
                         ),
                     ) {
                         items(logLines) { line ->
