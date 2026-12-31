@@ -8,6 +8,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
@@ -269,7 +271,23 @@ private fun queryForTab(
 @Composable
 private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     val state by vm.uiState.collectAsStateWithLifecycle()
+    // 组合层 scope 只做界面动画（设置页回顶滚动），业务操作全在
+    // ViewModel 的 viewModelScope，关页不取消
     val scope = rememberCoroutineScope()
+    // 设置页滚动：rememberScrollState 官方可恢复接法（配置变更/
+    // 进程回收都恢复），不再由 ViewModel 持裸 ScrollState(0)
+    val settingsScrollState = rememberScrollState()
+    // 收藏操作触感：结果可能在查看器已关时到达，根层常驻消费
+    val haptics = rememberHaptics()
+    LaunchedEffect(state.favHaptic) {
+        when (state.favHaptic) {
+            FavHaptic.CONFIRM -> haptics.confirm()
+            FavHaptic.TICK -> haptics.tick()
+            FavHaptic.REJECT -> haptics.reject()
+            null -> return@LaunchedEffect
+        }
+        vm.consumeFavHaptic()
+    }
     val prefs = vm.prefs
     val repository = vm.repository
     val updater = vm.updater
@@ -345,11 +363,26 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         )
     }
 
-    // 每 feed 独立滚动状态：SaveableStateHolder 按 feed key 保存/恢复
-    // rememberLazyStaggeredGridState（官方状态保存接法），切页恢复各自位置；
-    // 位置同时写 ViewModel 的 SavedState，进程回收后作初始值恢复。
+    // 每 feed 独立滚动状态：只靠 SaveableStateHolder 按 feed key
+    // 保存/恢复 rememberLazyStaggeredGridState（官方状态保存接法），
+    // 切页恢复各自位置，进程回收靠 holder 的 saved state 恢复；
+    // 不再 snapshotFlow 每帧再写一份进 ViewModel SavedState。
     val feedScrollKey = vm.feedScrollKey(state)
     val gridStateHolder = rememberSaveableStateHolder()
+    // 滚动 key 上限（自选 16 个 feed）：每条搜索/分组一个 key，
+    // 无上限会让 saved state Bundle 随浏览无限涨；超限淘汰最久
+    // 未访问的非当前 feed 位置（回到它时从顶部开始，声明）。
+    // LRU 列表本身也 saveable：进程回收恢复后上限对旧 key 同样生效
+    var gridScrollKeys by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(feedScrollKey) {
+        val keys = (gridScrollKeys - feedScrollKey + feedScrollKey).toMutableList()
+        while (keys.size > 16) {
+            val oldest = keys.firstOrNull { it != feedScrollKey } ?: break
+            keys.remove(oldest)
+            gridStateHolder.removeState(oldest)
+        }
+        gridScrollKeys = keys
+    }
     val scrollTopRequest by vm.scrollTopRequest.collectAsStateWithLifecycle()
 
     // 非冷启动回到前台也检查更新/标签数据，每次都查
@@ -569,11 +602,11 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 val animatedScope = this
                 if (!isOpen) {
                     gridStateHolder.SaveableStateProvider(feedScrollKey) {
-                    val savedScroll = vm.savedGridScroll(feedScrollKey)
-                    val gridState = rememberLazyStaggeredGridState(
-                        initialFirstVisibleItemIndex = savedScroll.first,
-                        initialFirstVisibleItemScrollOffset = savedScroll.second,
-                    )
+                    // 初始位置由 holder 恢复的 saved state 决定（无保存
+                    // 值即顶部）；不再传 ViewModel 另存的初始 index/offset
+                    val gridState = rememberLazyStaggeredGridState()
+                    // 探针滚动采样（关探针零记录）；滚动位置本身只靠
+                    // holder 保存，不再每帧写 SavedState
                     LaunchedEffect(gridState, feedScrollKey) {
                         snapshotFlow {
                             Triple(
@@ -582,7 +615,6 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                                 gridState.isScrollInProgress,
                             )
                         }.collect { (index, offset, scrolling) ->
-                            vm.saveGridScroll(feedScrollKey, index, offset)
                             FlickerProbe.scrolling = scrolling
                             FlickerProbe.scroll(index, offset)
                         }
@@ -666,6 +698,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         onRetryFavGroups = { vm.refreshFavGroups(force = true) },
                         savedTagInfos = state.savedTagInfos,
                         repository = repository,
+                        vm = vm,
                         onSaveSearch = { saved ->
                             if (saved !in savedSearches) vm.addSavedSearch(saved)
                         },
@@ -740,6 +773,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         showMessage = showMessage,
                         tagData = tagData,
                         repository = repository,
+                        vm = vm,
                     )
                 }
             }
@@ -747,14 +781,13 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
 
         if (settingsOpen) {
             SettingsScreen(
-                repository = repository,
+                vm = vm,
                 loginName = loginName,
                 autoUpdate = state.autoUpdate,
                 onAutoUpdateChange = { enabled ->
                     prefs.autoUpdate = enabled
                     vm.update { it.copy(autoUpdate = enabled) }
                 },
-                onLogin = { name, key -> vm.onLogin(name, key) },
                 onLogout = {
                     // VM 内：收藏流清内存、图库换匿名 cacheKey 重拉
                     vm.onLogout()
@@ -777,7 +810,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     // 黑名单在分页查询层过滤，Room 自动失效分页源重查
                     vm.setBlacklist(updated)
                 },
-                scrollState = vm.settingsScrollState,
+                scrollState = settingsScrollState,
             )
         }
 
@@ -921,7 +954,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             FlickerProbe.mark("切tab 设置")
                             if (settingsOpen) {
                                 FlickerProbe.retap("设置页回顶请求")
-                                scope.launch { vm.settingsScrollState.animateScrollTo(0) }
+                                scope.launch { settingsScrollState.animateScrollTo(0) }
                             } else {
                                 vm.update { it.copy(settingsOpen = true) }
                             }
@@ -945,7 +978,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             else vm.scrollFeedToTop(animate = true)
                         "settings" -> {
                             FlickerProbe.retap("设置页回顶请求")
-                            scope.launch { vm.settingsScrollState.animateScrollTo(0) }
+                            scope.launch { settingsScrollState.animateScrollTo(0) }
                         }
                     }
                 },

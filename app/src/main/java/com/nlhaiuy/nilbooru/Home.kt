@@ -59,9 +59,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,7 +101,6 @@ import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import io.github.neoruaa.glasmio.ui.GlasmioTextField
 import io.github.neoruaa.glasmio.preference.GlasmioPreferenceGroupTitle
 import io.github.neoruaa.glasmio.preference.GlasmioSwitchPreference
-import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -228,6 +227,7 @@ fun HomeScreen(
     onRetryFavGroups: () -> Unit = {},
     savedTagInfos: Map<String, TagInfo> = emptyMap(),
     repository: DataRepository,
+    vm: AppViewModel,
     loginName: String? = null,
     onBrowseGroup: (Long, String) -> Unit = { _, _ -> },
     onOpenSavedSearch: (String) -> Unit = {},
@@ -322,10 +322,9 @@ fun HomeScreen(
                                 )
                             }) {
                             FavoriteGroupManageSection(
-                                repository,
+                                vm,
                                 loginName!!,
                                 onBrowseGroup,
-                                showMessage,
                                 groups = favGroups,
                                 loaded = favGroupsLoaded,
                                 loadFailed = favGroupsLoadFailed,
@@ -924,11 +923,10 @@ fun formatCount(count: Long): String = when {
 
 @Composable
 fun SettingsScreen(
-    repository: DataRepository,
+    vm: AppViewModel,
     loginName: String?,
     autoUpdate: Boolean,
     onAutoUpdateChange: (Boolean) -> Unit,
-    onLogin: (String, String) -> Unit,
     onLogout: () -> Unit,
     updater: UpdateController,
     tagData: TagDataController,
@@ -938,11 +936,15 @@ fun SettingsScreen(
     showMessage: (String) -> Unit,
     blacklistTags: Set<String> = emptySet(),
     onBlacklistChange: (Set<String>) -> Unit = {},
-    // 设置页滚动状态由 ViewModel 持有：配置变更保留、重按设置 tab 回顶
-    scrollState: ScrollState = ScrollState(0),
+    // 设置页滚动状态由根层 rememberScrollState 持有（可恢复），
+    // 重按设置 tab 回顶也由根层执行
+    scrollState: ScrollState,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    // 登录验证状态在 ViewModel：关设置页不取消在途验证
+    val vmState by vm.uiState.collectAsStateWithLifecycle()
+    val verifying = vmState.loginVerifying
+    val loginError = vmState.loginError
     var blacklistInput by rememberSaveable { mutableStateOf("") }
     var blacklistOpen by rememberSaveable { mutableStateOf(false) }
     // 日志子页：crash/probe，操作按钮固定顶部、日志逐行虚拟化，不内联展开
@@ -957,8 +959,10 @@ fun SettingsScreen(
     }
     var usernameInput by rememberSaveable { mutableStateOf("") }
     var apiKeyInput by remember { mutableStateOf("") }
-    var verifying by remember { mutableStateOf(false) }
-    var loginError by remember { mutableStateOf<String?>(null) }
+    // 登录成功后清掉输入框里的 API key（凭据只进加密存储）
+    LaunchedEffect(loginName) {
+        if (loginName != null) apiKeyInput = ""
+    }
     val colors = GlasmioTheme.colors
 
     @Composable
@@ -1025,31 +1029,9 @@ fun SettingsScreen(
                     GlasmioListRow(
                         if (verifying) "验证中…" else "登录",
                         titleColor = colors.accent,
-                        onClick = {
-                            if (verifying) return@GlasmioListRow
-                            val name = usernameInput.trim()
-                            val key = apiKeyInput.trim()
-                            if (name.isEmpty() || key.isEmpty()) {
-                                loginError = "用户名和 API key 都要填"
-                                return@GlasmioListRow
-                            }
-                            verifying = true
-                            loginError = null
-                            scope.launch {
-                                try {
-                                    val verifiedName = repository.verifyLogin(name, key)
-                                    apiKeyInput = ""
-                                    onLogin(verifiedName, key)
-                                    showMessage("已登录：$verifiedName")
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    loginError = e.message ?: e.javaClass.simpleName
-                                } finally {
-                                    verifying = false
-                                }
-                            }
-                        },
+                        // 事件进 ViewModel：验证在 viewModelScope 执行，
+                        // 关设置页不取消，结果进状态（错误行/已登录态）
+                        onClick = { vm.login(usernameInput, apiKeyInput) },
                     )
                 }
             }
@@ -1074,19 +1056,7 @@ fun SettingsScreen(
                     "清除图片缓存",
                     titleColor = colors.accent,
                     showTopSeparator = false,
-                    onClick = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                val loader = SingletonImageLoader.get(context)
-                                loader.memoryCache?.clear()
-                                loader.diskCache?.clear()
-                                // 登记表指向已清的内存条目，同步清掉，
-                                // 不留陈旧占位键
-                                GridImageCacheKeys.clear()
-                            }
-                            showMessage("图片缓存已清除")
-                        }
-                    },
+                    onClick = { vm.clearImageCache() },
                 )
             }
 
@@ -1506,10 +1476,9 @@ private fun SavedSearchSection(
 
 @Composable
 private fun FavoriteGroupManageSection(
-    repository: DataRepository,
+    vm: AppViewModel,
     loginName: String,
     onBrowseGroup: (Long, String) -> Unit,
-    showMessage: (String) -> Unit,
     // 分组由 ViewModel 预载/保留（Room 观察 + 过期刷新都在 VM），
     // 切 tab 首帧即有分组，不再每次进收藏页从「加载中」重建
     groups: List<FavoriteGroup> = emptyList(),
@@ -1517,9 +1486,15 @@ private fun FavoriteGroupManageSection(
     loadFailed: Boolean = false,
     onRetry: () -> Unit = {},
 ) {
-    val scope = rememberCoroutineScope()
     var renamingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var renameInput by rememberSaveable { mutableStateOf("") }
+    // 改名在 ViewModel 执行；成功信号回来退出改名态，切页不丢
+    val vmState by vm.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(vmState.groupRenamedId) {
+        val renamedId = vmState.groupRenamedId ?: return@LaunchedEffect
+        if (renamingId == renamedId) renamingId = null
+        vm.consumeGroupRenamed(renamedId)
+    }
     Column {
         GlasmioPreferenceGroupTitle("收藏分组")
         GlasmioGroupedList {
@@ -1551,16 +1526,7 @@ private fun FavoriteGroupManageSection(
                                 onClick = {
                                     val name = renameInput.trim()
                                     if (name.isEmpty()) return@GlasmioButton
-                                    scope.launch {
-                                        repository.renameGroup(loginName, group.id, name)
-                                            .onSuccess {
-                                                renamingId = null
-                                                showMessage("已改名")
-                                            }
-                                            .onFailure {
-                                                showMessage("改名失败：${it.message ?: it.javaClass.simpleName}")
-                                            }
-                                    }
+                                    vm.renameGroup(group.id, name)
                                 },
                                 size = GlasmioButtonSize.Small,
                             ) { Text("保存") }
@@ -1587,15 +1553,7 @@ private fun FavoriteGroupManageSection(
                                     ) { Text("改名") }
                                     Spacer(Modifier.size(6.dp))
                                     GlasmioButton(
-                                        onClick = {
-                                            scope.launch {
-                                                repository.deleteGroup(loginName, group.id)
-                                                    .onSuccess { showMessage("已删除分组「${group.name}」") }
-                                                    .onFailure {
-                                                        showMessage("删除失败：${it.message ?: it.javaClass.simpleName}")
-                                                    }
-                                            }
-                                        },
+                                        onClick = { vm.deleteGroup(group) },
                                         size = GlasmioButtonSize.Small,
                                         destructive = true,
                                     ) { Text("删除") }

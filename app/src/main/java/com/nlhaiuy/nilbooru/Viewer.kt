@@ -71,8 +71,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -180,10 +180,12 @@ fun ViewerScreen(
     showMessage: (String) -> Unit,
     tagData: TagDataController,
     repository: DataRepository,
+    vm: AppViewModel,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val haptics = rememberHaptics()
+    // 收藏状态在 ViewModel：关查看器不取消在途收藏、结果不丢
+    val vmState by vm.uiState.collectAsStateWithLifecycle()
+    val favStates = vmState.favStates
     // 与网格同一份 LazyPagingItems：读 pagingItems[page] 即 Paging 官方
     // 预取（翻近尾部自动 APPEND），peek 只读已加载项不触发加载。
     val pagerState = rememberPagerState(
@@ -196,10 +198,8 @@ fun ViewerScreen(
     var videoFullscreen by remember { mutableStateOf(false) }
     var detailOpen by rememberSaveable { mutableStateOf(false) }
     var pagerScrollEnabled by remember { mutableStateOf(true) }
-    var favStates by remember { mutableStateOf<Map<Long, Boolean>>(emptyMap()) }
     // 详情译名预查缓存：翻页停稳就查好，打开详情已有中文，动画中途不整表重排
     var tagInfoCache by remember { mutableStateOf<Map<Long, Map<String, TagInfo>>>(emptyMap()) }
-    var favBusy by remember { mutableStateOf(false) }
     // 「查看原图」只对当前 settled 页生效；翻页后回到 sample 档
     var originalPostId by rememberSaveable { mutableStateOf<Long?>(null) }
     var originalDisplayed by remember { mutableStateOf(false) }
@@ -256,19 +256,10 @@ fun ViewerScreen(
         }
         tagInfoCache = tagInfoCache + (post.id to infos)
     }
-    // 当前帖收藏状态（登录后查一次，缓存到本地 map）
+    // 当前帖收藏状态：事件进 ViewModel 查并缓存进状态
     LaunchedEffect(settledPost?.id, loginName) {
         val post = settledPost ?: return@LaunchedEffect
-        if (loginName == null) return@LaunchedEffect
-        if (favStates.containsKey(post.id)) return@LaunchedEffect
-        val fav = try {
-            repository.isFavorited(post.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            null
-        }
-        if (fav != null) favStates = favStates + (post.id to fav)
+        if (loginName != null) vm.loadFavoriteState(post.id)
     }
 
     fun setVideoFullscreen(fullscreen: Boolean) {
@@ -318,24 +309,8 @@ fun ViewerScreen(
             onNeedLogin()
             return
         }
-        if (favBusy) return
-        val current = favStates[post.id] ?: false
-        favBusy = true
-        scope.launch {
-            try {
-                repository.setFavorite(post.id, favorite = !current)
-                favStates = favStates + (post.id to !current)
-                if (!current) haptics.confirm() else haptics.tick()
-                showMessage(if (!current) "已收藏" else "已取消收藏")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                haptics.reject()
-                showMessage("收藏操作失败：${e.message ?: e.javaClass.simpleName}")
-            } finally {
-                favBusy = false
-            }
-        }
+        // 事件进 ViewModel：viewModelScope 执行，关查看器不取消
+        vm.toggleFavorite(post.id)
     }
 
     // iOS 26：图片全屏铺到悬浮玻璃控件下面，pager 层登记为玻璃采样源；
@@ -702,16 +677,9 @@ fun ViewerScreen(
                         onClick = {
                             if (post != null) {
                                 DownloadNotify.requestPermission(context)
-                                // 下载在前台服务里跑，离开应用不中断；按本次 runId
-                                // 等结果，旧完成态不冒充本次（重复点复用进行中任务）
-                                val runId = DownloadService.startOriginal(context, post)
-                                scope.launch {
-                                    val finished = DownloadTasks.awaitFinished(
-                                        DownloadService.originalKey(post.id),
-                                        runId,
-                                    )
-                                    showMessage(finished.message ?: "下载完成")
-                                }
+                                // 下载在前台服务里跑；等结果提示在
+                                // ViewModel，关查看器不丢提示
+                                vm.downloadOriginal(post)
                             }
                         },
                     )
@@ -737,6 +705,7 @@ fun ViewerScreen(
         settledPost?.let { post ->
             DetailContent(
                 post = post,
+                vm = vm,
                 tagData = tagData,
                 // lambda 延迟读缓存：只有标签区读这个状态，重组范围不扩散到整表
                 tagInfos = { tagInfoCache[post.id] ?: emptyMap() },
@@ -1187,6 +1156,7 @@ private fun formatVideoTime(ms: Long): String {
 @Composable
 private fun DetailContent(
     post: Post,
+    vm: AppViewModel,
     tagData: TagDataController,
     tagInfos: () -> Map<String, TagInfo>,
     loginName: String?,
@@ -1301,7 +1271,7 @@ private fun DetailContent(
             Column {
                 Spacer(Modifier.size(20.dp))
                 GlasmioDivider()
-                FavoriteGroupSection(post, repository, loginName, showMessage)
+                FavoriteGroupSection(post, vm, repository, loginName)
             }
         }
         item(key = "pools") {
@@ -1310,13 +1280,13 @@ private fun DetailContent(
         item(key = "comments") {
             Column {
                 GlasmioDivider()
-                CommentSection(post, repository, loginName, showMessage)
+                CommentSection(post, vm, repository, loginName)
             }
         }
         item(key = "similar") {
             Column {
                 GlasmioDivider()
-                SimilarSection(post, repository, loginName, showMessage, onTagSearch)
+                SimilarSection(post, vm, onTagSearch)
             }
         }
         item(key = "links") {
@@ -1539,17 +1509,24 @@ private fun DetailDisclosureRow(
 @Composable
 private fun FavoriteGroupSection(
     post: Post,
+    vm: AppViewModel,
     repository: DataRepository,
     loginName: String?,
-    showMessage: (String) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     var expanded by rememberSaveable(post.id) { mutableStateOf(false) }
     var groups by remember(post.id) { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
     var loaded by remember(post.id) { mutableStateOf(false) }
     var loadFailed by remember(post.id) { mutableStateOf(false) }
     var reloadKey by remember(post.id) { mutableStateOf(0) }
     var newName by rememberSaveable(post.id) { mutableStateOf("") }
+    // 新建分组在 ViewModel 执行；成功信号回来清输入框，关详情不丢
+    val vmState by vm.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(vmState.groupCreatedPostId) {
+        if (vmState.groupCreatedPostId == post.id) {
+            newName = ""
+            vm.consumeGroupCreated(post.id)
+        }
+    }
     // 分组读 Room 本地，展开时过期才刷新；打开详情不发请求
     LaunchedEffect(loginName) {
         val owner = loginName ?: return@LaunchedEffect
@@ -1610,15 +1587,7 @@ private fun FavoriteGroupSection(
                         Text("${group.postCount} 张", color = GlasmioTheme.colors.secondaryContent, fontSize = 13.sp)
                         Spacer(Modifier.size(8.dp))
                         GlasmioButton(onClick = {
-                            scope.launch {
-                                repository.toggleGroupPost(loginName, group.id, post.id, joined)
-                                    .onSuccess {
-                                        showMessage(if (joined) "已移出分组「${group.name}」" else "已加入分组「${group.name}」")
-                                    }
-                                    .onFailure {
-                                        showMessage("操作失败：${it.message ?: it.javaClass.simpleName}")
-                                    }
-                            }
+                            vm.toggleGroupPost(group, post.id, joined)
                         }, size = GlasmioButtonSize.Small) {
                             Text(if (joined) "已加入 · 移出" else "加入")
                         }
@@ -1639,16 +1608,7 @@ private fun FavoriteGroupSection(
                 GlasmioButton(onClick = {
                     val name = newName.trim()
                     if (name.isEmpty()) return@GlasmioButton
-                    scope.launch {
-                        repository.createGroupAndAdd(loginName, name, post.id)
-                            .onSuccess {
-                                newName = ""
-                                showMessage("已新建分组「$name」并加入")
-                            }
-                            .onFailure {
-                                showMessage("新建失败：${it.message ?: it.javaClass.simpleName}")
-                            }
-                    }
+                    vm.createGroupAndAdd(name, post.id)
                 }, size = GlasmioButtonSize.Small) { Text("新建并加入") }
             }
         }
@@ -1704,17 +1664,25 @@ private fun PoolSection(post: Post, repository: DataRepository, onTagSearch: (St
 @Composable
 private fun CommentSection(
     post: Post,
+    vm: AppViewModel,
     repository: DataRepository,
     loginName: String?,
-    showMessage: (String) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     var expanded by rememberSaveable(post.id) { mutableStateOf(false) }
     var comments by remember(post.id) { mutableStateOf<List<PostComment>>(emptyList()) }
     var loaded by remember(post.id) { mutableStateOf(false) }
     var loadFailed by remember(post.id) { mutableStateOf(false) }
     var draft by rememberSaveable(post.id) { mutableStateOf("") }
     var refreshKey by remember(post.id) { mutableStateOf(0) }
+    // 发评论在 ViewModel 执行；成功信号回来清草稿并刷新，关详情不丢
+    val vmState by vm.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(vmState.commentSentPostId) {
+        if (vmState.commentSentPostId == post.id) {
+            draft = ""
+            refreshKey++
+            vm.consumeCommentSent(post.id)
+        }
+    }
     // 展开才加载评论，打开详情不发这个请求
     LaunchedEffect(expanded, post.id, refreshKey) {
         if (!expanded) return@LaunchedEffect
@@ -1786,18 +1754,7 @@ private fun CommentSection(
                     GlasmioButton(onClick = {
                         val text = draft.trim()
                         if (text.isEmpty()) return@GlasmioButton
-                        scope.launch {
-                            try {
-                                repository.postComment(post.id, text)
-                                draft = ""
-                                refreshKey++
-                                showMessage("评论已发送")
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                showMessage("发送失败：${e.message ?: e.javaClass.simpleName}")
-                            }
-                        }
+                        vm.postComment(post.id, text)
                     }, size = GlasmioButtonSize.Small) { Text("发送") }
                 }
             }
@@ -1808,36 +1765,20 @@ private fun CommentSection(
 @Composable
 private fun SimilarSection(
     post: Post,
-    repository: DataRepository,
-    loginName: String?,
-    showMessage: (String) -> Unit,
+    vm: AppViewModel,
     onTagSearch: (String) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    var results by remember(post.id) { mutableStateOf<List<Pair<Long, Double>>?>(null) }
-    var loading by remember(post.id) { mutableStateOf(false) }
+    // 查询在 ViewModel 执行、结果进状态，关详情再开还在
+    val vmState by vm.uiState.collectAsStateWithLifecycle()
+    val results = vmState.similarResults[post.id]
+    val loading = vmState.similarLoadingPostId == post.id
     Row(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("相似图", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         GlasmioButton(onClick = {
-            if (loginName == null) {
-                showMessage("登录后可使用以图搜图")
-                return@GlasmioButton
-            }
-            loading = true
-            scope.launch {
-                try {
-                    results = repository.similarPosts(post.id)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    showMessage("查询失败：${e.message ?: e.javaClass.simpleName}")
-                } finally {
-                    loading = false
-                }
-            }
+            vm.loadSimilar(post.id)
         }, size = GlasmioButtonSize.Small) { Text(if (loading) "查询中…" else "以图搜图") }
     }
     val list = results
