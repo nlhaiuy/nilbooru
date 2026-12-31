@@ -570,12 +570,24 @@ private fun PostCard(
             .aspectRatio(post.aspect.coerceIn(0.4f, 2.2f))
             .onSizeChanged { FlickerProbe.cardHeight(post.id, it.height) }
             .onGloballyPositioned { coords ->
+                if (!FlickerProbe.enabled) return@onGloballyPositioned
                 val bounds = coords.boundsInWindow()
                 val visible = bounds.bottom > 0f &&
                     bounds.top < probeScreenHeightPx && bounds.right > 0f
                 if (visible != probeVisible) {
                     probeVisible = visible
                     FlickerProbe.cardVisible(post.id, visible)
+                }
+                if (visible) {
+                    // 列号由 x 推导：网格左内边距 8dp、列间距 8dp，
+                    // 卡宽 bounds.width，列 = (x-8dp)/(卡宽+8dp) 取整
+                    val padPx = with(probeDensity) { 8.dp.toPx() }
+                    val column = ((bounds.left - padPx) / (bounds.width + padPx))
+                        .let { kotlin.math.round(it).toInt() }.coerceAtLeast(0)
+                    FlickerProbe.cardPosition(
+                        post.id, column,
+                        bounds.left.toInt(), bounds.top.toInt(),
+                    )
                 }
             },
     ) {

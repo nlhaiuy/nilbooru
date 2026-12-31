@@ -108,6 +108,9 @@ object FlickerProbe {
         var state: ImgState,
         var visible: Boolean = false,
         var heightPx: Int = 0,
+        var column: Int = -1,
+        var xPx: Int = 0,
+        var yPx: Int = 0,
     )
 
     private val cards = HashMap<Long, Card>()
@@ -146,6 +149,25 @@ object FlickerProbe {
         if (!enabled) return
         synchronized(cards) {
             cards.getOrPut(postId) { Card(ImgState.LOADING) }.visible = visible
+        }
+    }
+
+    /** 可见卡位置（onGloballyPositioned）：列号/x/y 静默更新，
+     *  同一帖列号变化记换列事件进滑动时间轴，与条目数/append/
+     *  高度变化同刻对照。不可见时不记，避免滚出回收误判换列。 */
+    fun cardPosition(postId: Long, column: Int, xPx: Int, yPx: Int) {
+        if (!enabled) return
+        synchronized(cards) {
+            val card = cards.getOrPut(postId) { Card(ImgState.LOADING) }
+            if (card.visible && card.column >= 0 && column >= 0 && card.column != column) {
+                scrollLogLine(
+                    "换列 post=$postId 列${card.column}->列$column " +
+                        "x=${card.xPx}->${xPx}px y=${yPx}px index=$scrollIndex 条目=$itemCount",
+                )
+            }
+            card.column = column
+            card.xPx = xPx
+            card.yPx = yPx
         }
     }
 
@@ -429,8 +451,20 @@ object FlickerProbe {
         if (scrolls.isNotEmpty()) {
             sb.appendLine()
             sb.appendLine("滑动记录（原始事件同一时间轴，共 ${scrolls.size} 条，只列最近 150 条）：")
-            sb.appendLine("判读：跳位时刻若同刻有条目数变化/append 完成=新页插入重排；同刻有卡片高度变化=高度跳；两者都无=index/offset 本身被改（滚动状态恢复/回顶请求）。快速滑动 index 大步变化是正常，不算跳位。")
+            sb.appendLine("判读：跳位时刻若同刻有条目数变化/append 完成=新页插入重排；同刻有卡片高度变化=高度跳；有换列=瀑布流列分配重算；都无=index/offset 本身被改（滚动状态恢复/回顶请求）。快速滑动 index 大步变化是正常，不算跳位。")
             scrolls.takeLast(150).forEach { sb.appendLine(it) }
+        }
+        val visibleCards = synchronized(cards) {
+            cards.entries.filter { it.value.visible && it.value.column >= 0 }
+                .map { Triple(it.key, it.value.column, it.value.xPx to it.value.yPx) }
+                .sortedWith(compareBy({ it.second }, { it.third.second }))
+        }
+        if (visibleCards.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("当前可见卡（post/列/x/y，报告生成时刻）：")
+            visibleCards.forEach { (postId, column, xy) ->
+                sb.appendLine("  post=$postId 列=$column x=${xy.first}px y=${xy.second}px")
+            }
         }
         if (retaps.isNotEmpty()) {
             sb.appendLine()
