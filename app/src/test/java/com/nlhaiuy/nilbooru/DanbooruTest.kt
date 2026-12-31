@@ -442,12 +442,12 @@ class DanbooruTest {
         assertEquals(
             listOf(100, 200),
             parseAnimationJsonDelays(
-                "{"ugokuIllustData":{"frames":[{"delay":100},{"delay":200}]}}",
+                """{"ugokuIllustData":{"frames":[{"delay":100},{"delay":200}]}}""",
             ),
         )
         assertEquals(
             listOf(50),
-            parseAnimationJsonDelays("[{"file":"000000.png","delay":50}]"),
+            parseAnimationJsonDelays("""[{"file":"000000.png","delay":50}]"""),
         )
     }
 }
