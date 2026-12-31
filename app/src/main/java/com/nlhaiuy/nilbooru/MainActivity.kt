@@ -320,6 +320,24 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
 
     val showMessage: (String) -> Unit = { vm.showToast(it) }
 
+    /**
+     * 条件切换（排序/筛选/执行搜索）加载新 feed 并回顶。
+     * 必须先清掉该 feed key 在 SaveableStateHolder 里的旧滚动状态：
+     * 切回曾看过的条件时，rememberSaveable 恢复值会覆盖
+     * rememberLazyStaggeredGridState 的初始值（已清零的 SavedState），
+     * 旧位置与回顶请求反复拉扯，卡片进出组合致图片重载闪烁
+     * （探针实测：顶部切排序 index 跳变 6-9 次、窗口末非顶部）。
+     * 清状态后新滚动状态以 0 创建，首帧即顶部，无拉扯。
+     * 加载中切换同理：flatMapLatest 作废旧流，旧数据不回写。
+     */
+    fun loadFeedAtTop(query: FeedQuery, owner: HomeTab) {
+        val key = "${owner.name}\n${query.tagsQuery}"
+        gridStateHolder.removeState(key)
+        vm.saveGridScroll(key, 0, 0)
+        vm.loadFeed(query, owner = owner)
+        vm.scrollFeedToTop(key)
+    }
+
     fun openPost(index: Int) {
         vm.update {
             it.copy(
@@ -362,9 +380,8 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 favSearchTags = if (tab == HomeTab.FAV) tags else it.favSearchTags,
             )
         }
-        vm.loadFeed(query, owner = tab)
         // 执行新搜索回顶（该 feed 之前的位置不带过来）
-        vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
+        loadFeedAtTop(query, owner = tab)
     }
 
     /** 改筛选：存 Prefs，并按新筛选刷新当前图库/搜索 feed 回顶；收藏页不动。 */
@@ -377,13 +394,11 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         when {
             searchTagsNow != null -> {
                 val query = searchQuery(searchTagsNow, updated, sort)
-                vm.loadFeed(query, owner = tab)
-                vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
+                loadFeedAtTop(query, owner = tab)
             }
             tab != HomeTab.FAV && !feed.query.isSearch -> {
                 val query = queryForTab(tab, loginName, updated, sort)
-                vm.loadFeed(query, owner = HomeTab.GALLERY)
-                vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
+                loadFeedAtTop(query, owner = HomeTab.GALLERY)
             }
             // 收藏页（分组/保存的搜索/我的收藏）不生效，不刷新
         }
@@ -399,13 +414,11 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         when {
             searchTagsNow != null -> {
                 val query = searchQuery(searchTagsNow, filter, updated)
-                vm.loadFeed(query, owner = tab)
-                vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
+                loadFeedAtTop(query, owner = tab)
             }
             tab != HomeTab.FAV && !feed.query.isSearch -> {
                 val query = queryForTab(tab, loginName, filter, updated)
-                vm.loadFeed(query, owner = HomeTab.GALLERY)
-                vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
+                loadFeedAtTop(query, owner = HomeTab.GALLERY)
             }
         }
     }
@@ -533,7 +546,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         }
                     }
                     // 回顶请求（新搜索/改排序筛选/重按 tab）：只执行当前 feed 的
-                    LaunchedEffect(scrollTopRequest) {
+                    LaunchedEffect(scrollTopRequest, feedScrollKey, gridState) {
                         val request = scrollTopRequest ?: return@LaunchedEffect
                         if (request.key == feedScrollKey) {
                             if (request.animate) {
