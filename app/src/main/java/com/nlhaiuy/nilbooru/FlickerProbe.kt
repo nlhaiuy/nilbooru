@@ -341,10 +341,29 @@ object FlickerProbe {
 
     fun retapCount(): Int = synchronized(retapLog) { retapLog.size }
 
+    // 收藏页掉帧记录：切到收藏页/切收藏分段的帧间隔已由事件窗口
+    // （mark + JankStats）记录；这里补组合相关原始事件——哪一页
+    // 何时组合/离开组合、组合耗时近似、分组/保存搜索/收藏帖条目数，
+    // 与事件窗口同时间轴对照，改前改后可比（改前三段同屏组合，
+    // 改后只组合当前页）。只记原始事件，不下卡顿结论。
+    private val favLog = ArrayDeque<String>()
+
+    fun fav(message: String) {
+        if (!enabled) return
+        val stamp = TIME_FMT.format(Instant.now())
+        synchronized(favLog) {
+            favLog.addLast("[$stamp] $message")
+            while (favLog.size > 200) favLog.removeFirst()
+        }
+    }
+
+    fun favCount(): Int = synchronized(favLog) { favLog.size }
+
     fun clear() {
         synchronized(events) { events.clear() }
         synchronized(retapLog) { retapLog.clear() }
         synchronized(scrollLog) { scrollLog.clear() }
+        synchronized(favLog) { favLog.clear() }
     }
 
     fun count(): Int = synchronized(events) { events.size }
@@ -367,7 +386,8 @@ object FlickerProbe {
         val snapshot = synchronized(events) { events.toList() }
         val retaps = synchronized(retapLog) { retapLog.toList() }
         val scrolls = synchronized(scrollLog) { scrollLog.toList() }
-        if (snapshot.isEmpty() && retaps.isEmpty() && scrolls.isEmpty()) return "无记录：切 tab/排序/筛选或滑动瀑布流后回来查看。"
+        val favs = synchronized(favLog) { favLog.toList() }
+        if (snapshot.isEmpty() && retaps.isEmpty() && scrolls.isEmpty() && favs.isEmpty()) return "无记录：切 tab/排序/筛选或滑动瀑布流后回来查看。"
         val timeFmt = TIME_FMT
         val sb = StringBuilder()
         sb.appendLine("闪烁探针报告（窗口 ${WINDOW_MS}ms/事件，共 ${snapshot.size} 条，只列最近 20 条）")
@@ -454,6 +474,16 @@ object FlickerProbe {
             sb.appendLine("滑动记录（原始事件同一时间轴，共 ${scrolls.size} 条，只列最近 150 条）：")
             sb.appendLine("判读：跳位时刻若同刻有条目数变化/append 完成=新页插入重排；同刻有卡片高度变化=高度跳；有换列=瀑布流列分配重算；都无=index/offset 本身被改（滚动状态恢复/回顶请求）。快速滑动 index 大步变化是正常，不算跳位。")
             scrolls.takeLast(150).forEach { sb.appendLine(it) }
+        }
+        if (favs.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("收藏页记录（组合原始事件同一时间轴，共 ${favs.size} 条，只列最近 100 条）：")
+            sb.appendLine(
+                "判读：与上方「切tab 收藏/切收藏分段」事件的 jank帧/最大帧时长/>34ms/>50ms 对照改前改后；" +
+                    "组合耗时=页面 remember 到首个 SideEffect 的近似（只含组合，不含布局/绘制）；" +
+                    "条目数=该页组合时分组/保存搜索/收藏帖数。滑页时相邻页组合/离开组合是正常事件，看是否与掉帧同刻。",
+            )
+            favs.takeLast(100).forEach { sb.appendLine(it) }
         }
         val visibleCards = synchronized(cards) {
             cards.entries.filter { it.value.visible && it.value.column >= 0 }

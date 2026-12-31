@@ -7,12 +7,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -429,14 +427,31 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     // 未访问的非当前 feed 位置（回到它时从顶部开始，声明）。
     // LRU 列表本身也 saveable：进程回收恢复后上限对旧 key 同样生效
     var gridScrollKeys by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(feedScrollKey) {
-        val keys = (gridScrollKeys - feedScrollKey + feedScrollKey).toMutableList()
-        while (keys.size > 16) {
-            val oldest = keys.firstOrNull { it != feedScrollKey } ?: break
-            keys.remove(oldest)
+    // 当前 pager 各页 key 受保护不淘汰（相邻页滑入组合中被
+    // removeState 会丢其滚动状态）：图库四排序页 + 收藏三页
+    val protectedScrollKeys = buildSet {
+        add(feedScrollKey)
+        if (tab == HomeTab.GALLERY && !feed.query.isSearch) {
+            GallerySort.entries.forEach {
+                add("${HomeTab.GALLERY.name}\n${galleryQuery(it, filter).tagsQuery}")
+            }
+        }
+        if (tab == HomeTab.FAV && !feed.query.isSearch) {
+            add("${HomeTab.FAV.name}\n${favQuery(loginName ?: "").tagsQuery}")
+            add("${HomeTab.FAV.name}\ngroups")
+            add("${HomeTab.FAV.name}\nsaved")
+        }
+    }
+    LaunchedEffect(protectedScrollKeys) {
+        var keys = gridScrollKeys
+        for (key in protectedScrollKeys) keys = keys - key + key
+        val mutable = keys.toMutableList()
+        while (mutable.size > 16) {
+            val oldest = mutable.firstOrNull { it !in protectedScrollKeys } ?: break
+            mutable.remove(oldest)
             gridStateHolder.removeState(oldest)
         }
-        gridScrollKeys = keys
+        gridScrollKeys = mutable
     }
     val scrollTopRequest by vm.scrollTopRequest.collectAsStateWithLifecycle()
 
@@ -595,6 +610,27 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         vm.loadFeed(queryForTab(tab, loginName, filter, sort), owner = tab)
     }
 
+    /** 切收藏分段（分段点按与左右滑停稳共用）：探针标记 + 状态回写。 */
+    fun applyFavSection(section: FavSection) {
+        if (section == state.favSection) return
+        FlickerProbe.mark("切收藏分段 ${state.favSection.label}->${section.label}")
+        FlickerProbe.fav(
+            "切收藏分段 ${state.favSection.label}->${section.label} " +
+                "收藏帖=${favItems.itemCount} 分组=${state.favGroups.size} " +
+                "保存搜索=${savedSearches.size}",
+        )
+        vm.update { it.copy(favSection = section) }
+    }
+
+    /** 重按收藏 tab：分组/保存搜索页先回收藏图片页，已在图片页回顶。 */
+    fun retapFavorites() {
+        when {
+            feed.query.isSearch -> exitSearch()
+            state.favSection != FavSection.POSTS -> applyFavSection(FavSection.POSTS)
+            else -> vm.scrollFeedToTop(animate = true)
+        }
+    }
+
     BackHandler(enabled = settingsOpen) { vm.update { it.copy(settingsOpen = false) } }
     BackHandler(enabled = !viewerOpen && !settingsOpen && feed.query.isSearch) { exitSearch() }
     // 搜索面板打开时返回先关面板（后注册优先于退出搜索）；面板与设置互斥打开
@@ -645,7 +681,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     // surfaceHeight + bottomMargin（bottomContentPadding）。
     // 首帧未测到时估算兜底一帧（自估：带排序分段 status+120、
     // 只有标题 status+68），测到后即以实测为准。
-    val showSortChrome = tab != HomeTab.FAV || gallerySearchTags != null
+    // 顶栏分段行：图库排序/收藏三段/标签搜索排序都有，只有收藏内
+    // 打开分组/保存的搜索（feed 是搜索）时没有
+    val showSortChrome = tab != HomeTab.FAV || !feed.query.isSearch ||
+        gallerySearchTags != null
     val contentPadding = PaddingValues(
         top = if (topChromeHeightPx > 0) {
             with(LocalDensity.current) { topChromeHeightPx.toDp() } + 12.dp
@@ -681,75 +720,29 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
             ) { isOpen ->
                 val animatedScope = this
                 if (!isOpen) {
-                    gridStateHolder.SaveableStateProvider(feedScrollKey) {
-                    // 初始位置由 holder 恢复的 saved state 决定（无保存
-                    // 值即顶部）；不再传 ViewModel 另存的初始 index/offset
-                    val gridState = rememberLazyStaggeredGridState()
-                    // 探针滚动采样（关探针零记录）；滚动位置本身只靠
-                    // holder 保存，不再每帧写 SavedState
-                    LaunchedEffect(gridState, feedScrollKey) {
-                        snapshotFlow {
-                            Triple(
-                                gridState.firstVisibleItemIndex,
-                                gridState.firstVisibleItemScrollOffset,
-                                gridState.isScrollInProgress,
-                            )
-                        }.collect { (index, offset, scrolling) ->
-                            FlickerProbe.scrolling = scrolling
-                            FlickerProbe.scroll(index, offset)
-                        }
-                    }
-                    // 回顶请求只剩重按当前 tab（已在根动画回顶）：只执行
-                    // 当前 feed 的请求。切排序/改筛选/新搜索都不发回顶
-                    // ——保留场景恢复原位置，新条件场景滚动 key 变化
-                    // 本身从顶部开始。
-                    LaunchedEffect(scrollTopRequest, feedScrollKey, gridState) {
-                        val request = scrollTopRequest ?: return@LaunchedEffect
-                        if (request.key == feedScrollKey) {
-                            FlickerProbe.retap("回顶执行 key=${request.key} animate=${request.animate}")
-                            if (request.animate) {
-                                gridState.animateScrollToItem(0)
-                            } else {
-                                gridState.scrollToItem(0)
-                            }
-                            vm.consumeScrollTopRequest(request)
-                        }
-                    }
-                    // 查看器远距离关闭落点：首页可见后滚动到该帖
-                    LaunchedEffect(state.pendingGridScroll, pagingItems.itemCount) {
-                        val target = state.pendingGridScroll
-                        if (target != null && pagingItems.itemCount > 0) {
-                            val headerOffset = if (tab == HomeTab.FAV && !feed.query.isSearch) {
-                                (if (loginName != null) 1 else 0) +
-                                    (if (savedSearches.isNotEmpty()) 1 else 0)
-                            } else {
-                                0
-                            }
-                            val gridIndex = if (target == 0) 0 else target + headerOffset
-                            gridState.scrollToItem(
-                                gridIndex.coerceIn(
-                                    0,
-                                    pagingItems.itemCount - 1 + headerOffset,
-                                ),
-                            )
-                            vm.update { it.copy(pendingGridScroll = null) }
-                        }
-                    }
                     HomeScreen(
                         feed = feed,
-                        pagingItems = pagingItems,
-                        gridState = gridState,
+                        gallerySortItems = gallerySortItems,
+                        gallerySearchItems = gallerySearchItems,
+                        favItems = favItems,
+                        gridStateHolder = gridStateHolder,
+                        scrollTopRequest = scrollTopRequest,
+                        onConsumeScrollTopRequest = { vm.consumeScrollTopRequest(it) },
+                        pendingGridScroll = state.pendingGridScroll,
+                        onPendingGridScrollDone = {
+                            vm.update { it.copy(pendingGridScroll = null) }
+                        },
                         tab = tab,
                         sort = sort,
+                        onSortChange = { applySort(it) },
+                        onEnsureSortLoaded = { vm.ensureGallerySortLoaded(it) },
+                        favSection = state.favSection,
+                        onFavSectionChange = { applyFavSection(it) },
                         sharedScope = sharedScope,
                         animatedScope = animatedScope,
-                        sharedTargetPostId = state.viewerPostId,
                         transitionRunning = transition.isRunning,
                         onPostClick = { index -> openPost(index) },
-                        onExitSearch = { exitSearch() },
                         onSearch = { tags -> startSearch(tags) },
-                        onOpenSettings = { vm.update { it.copy(settingsOpen = true) } },
-                        onOpenFavorites = { openFavorites() },
                         searchPanelOpen = searchPanelOpen,
                         onSearchPanelOpenChange = { open -> vm.update { it.copy(searchPanelOpen = open) } },
                         searchInput = searchInput,
@@ -783,7 +776,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         onDeleteSavedSearch = { saved -> vm.deleteSavedSearch(saved) },
                         loginName = loginName,
                         onBrowseGroup = { groupId, name ->
-                            // 分组在收藏页内打开，返回落点仍是收藏；
+                            // 分组在收藏页内打开，返回落点仍是收藏分组页；
                             // 用 favgroup:<id> 查，不靠名字解析
                             vm.update { it.copy(tab = HomeTab.FAV, favSearchTags = null) }
                             // 分组 feed 独立滚动状态，再次打开恢复上次位置
@@ -797,7 +790,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             )
                         },
                         onOpenSavedSearch = { saved ->
-                            // 保存的搜索在收藏页内打开，返回落点仍是收藏
+                            // 保存的搜索在收藏页内打开，返回落点仍是保存的搜索页
                             vm.update {
                                 it.copy(
                                     tab = HomeTab.FAV,
@@ -812,10 +805,8 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                                 owner = HomeTab.FAV,
                             )
                         },
-                        showMessage = showMessage,
                         contentPadding = contentPadding,
                     )
-                    }
                 } else {
                     ViewerScreen(
                         pagingItems = pagingItems,
@@ -945,6 +936,8 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 showFilter = tab != HomeTab.FAV || gallerySearchTags != null,
                 filterActiveCount = filter.activeCount,
                 onOpenFilter = { vm.update { it.copy(filterSheetOpen = true) } },
+                favSection = state.favSection,
+                onFavSectionChange = { applyFavSection(it) },
             )
                 }
             }
@@ -1013,14 +1006,15 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         }
                         "favorites" -> {
                             FlickerProbe.mark("切tab 收藏")
+                            FlickerProbe.fav(
+                                "切tab 收藏 分段=${state.favSection.label} " +
+                                    "收藏帖=${favItems.itemCount} 分组=${state.favGroups.size} " +
+                                    "保存搜索=${savedSearches.size}",
+                            )
                             val wasSettings = settingsOpen
                             if (tab == HomeTab.FAV && !wasSettings) {
                                 vm.update { it.copy(searchPanelOpen = false) }
-                                if (feed.query.isSearch) {
-                                    exitSearch()
-                                } else {
-                                    vm.scrollFeedToTop(animate = true)
-                                }
+                                retapFavorites()
                             } else {
                                 openFavorites()
                             }
@@ -1049,8 +1043,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     when (key) {
                         "gallery" -> if (feed.query.isSearch) exitSearch()
                             else vm.scrollFeedToTop(animate = true)
-                        "favorites" -> if (feed.query.isSearch) exitSearch()
-                            else vm.scrollFeedToTop(animate = true)
+                        "favorites" -> retapFavorites()
                         "settings" -> {
                             FlickerProbe.retap("设置页回顶请求")
                             scope.launch { settingsScrollState.animateScrollTo(0) }

@@ -64,6 +64,8 @@ data class AppUiState(
     // 每 tab 独立 feed 身份（多栈保留）：切 tab 不换流、不丢各自
     // 搜索/分组场景，回来首帧即原列表（探针实测单流切 tab 首帧
     // 是上一 tab 的条目数、收藏未就绪、回图库 n=1 持续约 80ms）
+    /** 收藏页当前分段（收藏图片/收藏分组/保存的搜索），左右滑与分段同步。 */
+    val favSection: FavSection = FavSection.POSTS,
     val galleryFeedTagsQuery: String = "",
     val galleryFeedTitle: String = "",
     val galleryFeedIsSearch: Boolean = false,
@@ -231,6 +233,9 @@ class AppViewModel(
     }
     private var savedSort by savedStateHandle.saveable("ui_sort") {
         mutableStateOf(savedDefaults.sort.name)
+    }
+    private var savedFavSection by savedStateHandle.saveable("ui_fav_section") {
+        mutableStateOf(savedDefaults.favSection.name)
     }
     private var savedGallerySearchTags by savedStateHandle.saveable("ui_gallery_search_tags") {
         mutableStateOf(savedDefaults.gallerySearchTags?.let { ArrayList(it) })
@@ -435,6 +440,8 @@ class AppViewModel(
         }
         val restored = AppUiState(
             tab = effectiveTab,
+            favSection = FavSection.entries.firstOrNull { it.name == savedFavSection }
+                ?: FavSection.POSTS,
             settingsOpen = savedSettingsOpen,
             searchPanelOpen = savedSearchPanelOpen,
             searchInput = savedSearchInput,
@@ -492,6 +499,7 @@ class AppViewModel(
         val filterEncoded = state.filter.encode()
         if (savedFilter != filterEncoded) savedFilter = filterEncoded
         if (savedSort != state.sort.name) savedSort = state.sort.name
+        if (savedFavSection != state.favSection.name) savedFavSection = state.favSection.name
         if (savedGallerySearchTags != state.gallerySearchTags) {
             savedGallerySearchTags = state.gallerySearchTags?.let { ArrayList(it) }
         }
@@ -546,6 +554,17 @@ class AppViewModel(
             else -> gallerySortFeeds.getValue(_uiState.value.sort)
         }
         pager.load(query)
+    }
+
+    /**
+     * 图库左右滑时预载目标排序流（当前筛选条件）：只 load 该排序
+     * 的保留流，不改当前 feed 身份——滑到一半退回不算切排序，
+     * 身份/排序状态等停稳后 applySort 才切。同一查询 FeedPager
+     * 去重不重发；筛选变了查询串变化，滑到时换新条件流。
+     */
+    fun ensureGallerySortLoaded(sortEntry: GallerySort) {
+        gallerySortFeeds.getValue(sortEntry)
+            .load(galleryQuery(sortEntry, _uiState.value.filter))
     }
 
     fun feedScrollKey(state: AppUiState = _uiState.value): String =

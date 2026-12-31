@@ -40,7 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
@@ -197,23 +197,47 @@ enum class HomeTab(val label: String) {
     FAV("我的收藏"),
 }
 
+/** 收藏页三段：收藏图片/收藏分组/保存的搜索，各自一页左右滑。 */
+enum class FavSection(val label: String) {
+    POSTS("收藏图片"),
+    GROUPS("收藏分组"),
+    SAVED("保存的搜索"),
+}
+
+/**
+ * 首页：图库根 = 四排序 HorizontalPager 左右滑（顶栏分段同步）；
+ * 收藏根 = 收藏图片/收藏分组/保存的搜索三页 HorizontalPager
+ * （顶栏分段同步），只组合当前页（beyondViewportPageCount=0，
+ * 相邻页滑入时才组合），切到收藏页不再三段同屏全组合；
+ * 标签搜索/分组/保存的搜索打开时是单 feed 网格（无左右滑，
+ * 排序分段点按仍是新条件）。Pager 官方接法：rememberPagerState
+ * 为页状态单一真相，分段点按 animateScrollToPage，滑动停稳
+ * settledPage 回写排序/分段状态；每页网格滚动状态经根层
+ * SaveableStateHolder 按 feed key 保存/恢复，各页位置保留。
+ */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun HomeScreen(
     feed: FeedPager,
-    pagingItems: LazyPagingItems<Post>,
-    gridState: LazyStaggeredGridState,
+    gallerySortItems: Map<GallerySort, LazyPagingItems<Post>>,
+    gallerySearchItems: LazyPagingItems<Post>,
+    favItems: LazyPagingItems<Post>,
+    gridStateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
+    scrollTopRequest: AppViewModel.ScrollTopRequest?,
+    onConsumeScrollTopRequest: (AppViewModel.ScrollTopRequest) -> Unit,
+    pendingGridScroll: Int?,
+    onPendingGridScrollDone: () -> Unit,
     tab: HomeTab,
     sort: GallerySort,
+    onSortChange: (GallerySort) -> Unit,
+    onEnsureSortLoaded: (GallerySort) -> Unit,
+    favSection: FavSection,
+    onFavSectionChange: (FavSection) -> Unit,
     sharedScope: SharedTransitionScope,
     animatedScope: AnimatedVisibilityScope,
-    sharedTargetPostId: Long?,
     transitionRunning: Boolean,
     onPostClick: (Int) -> Unit,
-    onExitSearch: () -> Unit,
     onSearch: (List<String>) -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenFavorites: () -> Boolean,
     searchPanelOpen: Boolean,
     onSearchPanelOpenChange: (Boolean) -> Unit,
     searchInput: String,
@@ -232,7 +256,6 @@ fun HomeScreen(
     savedNewLowerBounds: Map<String, Boolean> = emptyMap(),
     savedLatestIds: Map<String, Long> = emptyMap(),
     onCheckBadges: () -> Unit = {},
-    // 收藏表头数据由 ViewModel 预载/保留，切 tab 首帧即有，不在组合里现查
     favGroups: List<FavoriteGroup> = emptyList(),
     favGroupsLoaded: Boolean = false,
     favGroupsLoadFailed: Boolean = false,
@@ -243,22 +266,11 @@ fun HomeScreen(
     loginName: String? = null,
     onBrowseGroup: (Long, String) -> Unit = { _, _ -> },
     onOpenSavedSearch: (String) -> Unit = {},
-    showMessage: (String) -> Unit = {},
-    /** 根部单一内容留白（顶栏实测高+间隔 / 底栏公式），网格与搜索面板共用。 */
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val isSearch = feed.query.isSearch
-
-    LaunchedEffect(gridState) {
-        snapshotFlow {
-            val visible = gridState.layoutInfo.visibleItemsInfo
-            val first = visible.firstOrNull()?.index ?: 0
-            val last = visible.lastOrNull()?.index ?: 0
-            first to last
-        }.collect { (first, last) ->
-            onVisibleRangeChange(first..last)
-        }
-    }
+    val gridTopPadding = contentPadding.calculateTopPadding()
+    val gridBottomPadding = contentPadding.calculateBottomPadding()
 
     // 首页顶/底栏与查看器栏同款：overlay 层级在飞行图片上层，animateEnterExit 管淡入淡出
     val chromeModifier = with(sharedScope) {
@@ -272,206 +284,88 @@ fun HomeScreen(
         }
     }
 
-    // iOS 26 布局：瀑布流全屏铺到悬浮玻璃 chrome 下面，
-    // 内容层登记为玻璃采样源，顶/底 chrome 与搜索面板在层外采样折射。
     Box {
     Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
-        // 网格顶/底留白只读根部下发的单一 contentPadding，
-        // 不再在本处测高/估算（第5批收口，数值不变）
-        val gridTopPadding = contentPadding.calculateTopPadding()
-        val gridBottomPadding = contentPadding.calculateBottomPadding()
-
         Box(Modifier.fillMaxSize()) {
-          // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退），如重试按钮走实色
-          Box {
-            GlasmioPullToRefreshBox(
-                isRefreshing = pagingItems.loadState.refresh is LoadState.Loading &&
-                    pagingItems.itemCount > 0,
-                onRefresh = { pagingItems.refresh() },
-                modifier = Modifier.fillMaxSize(),
-                indicatorPadding = PaddingValues(top = gridTopPadding + 6.dp),
-            ) {
-                // 收藏页：收藏分组作瀑布流整行表头随列表滚走（设置里不再放）；
-                // 收藏为空/加载中/失败时分组照常显示，不被空状态吞掉
-                val showGroups = tab == HomeTab.FAV && !isSearch && loginName != null
-                // 保存的搜索在收藏页（分组之下、图片流之上），未登录本地也照常显示
-                val showSaved = tab == HomeTab.FAV && !isSearch && savedSearches.isNotEmpty()
-                LazyVerticalStaggeredGrid(
-                    // 列数自适应：最小格宽 160dp（自估，竖屏手机 2 列、
-                    // 横屏/平板自动增列），不再写死 2 列
-                    columns = StaggeredGridCells.Adaptive(160.dp),
-                    state = gridState,
-                    contentPadding = PaddingValues(
-                        start = 8.dp,
-                        end = 8.dp,
-                        top = gridTopPadding,
-                        bottom = gridBottomPadding,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalItemSpacing = 8.dp,
-                    // 横屏刘海在侧边：网格横向让 cutout
-                    modifier = Modifier.fillMaxSize()
-                        .windowInsetsPadding(
-                            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
-                        ),
-                ) {
-                    if (showGroups) {
-                        item(span = StaggeredGridItemSpan.FullLine, key = "favgroups") {
-                            // 探针表头层：分组表头高度/组数逐帧采样
-                            DisposableEffect(Unit) {
-                                onDispose { FlickerProbe.headerGone("favgroups") }
-                            }
-                            Box(Modifier.onSizeChanged {
-                                FlickerProbe.header(
-                                    "favgroups", it.height,
-                                    if (favGroupsLoaded) favGroups.size else -1,
-                                )
-                            }) {
-                            FavoriteGroupManageSection(
-                                vm,
-                                loginName!!,
-                                onBrowseGroup,
-                                groups = favGroups,
-                                loaded = favGroupsLoaded,
-                                loadFailed = favGroupsLoadFailed,
-                                onRetry = onRetryFavGroups,
-                            )
-                            }
-                        }
-                    }
-                    if (showSaved) {
-                        item(span = StaggeredGridItemSpan.FullLine, key = "savedsearches") {
-                            DisposableEffect(Unit) {
-                                onDispose { FlickerProbe.headerGone("savedsearches") }
-                            }
-                            Box(Modifier.onSizeChanged {
-                                FlickerProbe.header("savedsearches", it.height, savedSearches.size)
-                            }) {
-                            SavedSearchSection(
-                                tagData = tagData,
-                                savedSearches = savedSearches,
-                                savedSearchSeen = savedSearchSeen,
-                                onMarkSavedSeen = onMarkSavedSeen,
-                                savedNewCounts = savedNewCounts,
-                                savedNewLowerBounds = savedNewLowerBounds,
-                                savedLatestIds = savedLatestIds,
-                                onCheckBadges = onCheckBadges,
-                                onOpenSavedSearch = onOpenSavedSearch,
-                                onDeleteSavedSearch = onDeleteSavedSearch,
-                                loginName = loginName,
-                                tagInfos = savedTagInfos,
-                            )
-                            }
-                        }
-                    }
-                    if (pagingItems.itemCount == 0) {
-                        item(span = StaggeredGridItemSpan.FullLine, key = "state") {
-                            Box(
-                                Modifier.fillMaxWidth()
-                                    .heightIn(min = if (showGroups || showSaved) 280.dp else 560.dp)
-                                    .padding(horizontal = 24.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                val refreshState = pagingItems.loadState.refresh
-                                when {
-                                    refreshState is LoadState.Loading ->
-                                        GlasmioProgressIndicator()
-                                    refreshState is LoadState.Error -> Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        Text("加载失败", style = GlasmioTheme.typography.headlineSmall)
-                                        Spacer(Modifier.size(8.dp))
-                                        Text(
-                                            refreshState.error.message
-                                                ?: refreshState.error.javaClass.simpleName,
-                                            color = GlasmioTheme.colors.secondaryContent,
-                                            style = GlasmioTheme.typography.bodyMedium,
-                                        )
-                                        Spacer(Modifier.size(16.dp))
-                                        GlasmioButton(onClick = { pagingItems.retry() }) { Text("重试") }
-                                    }
-                                    else -> Text("没有结果", color = GlasmioTheme.colors.secondaryContent)
-                                }
-                            }
-                        }
-                    }
-                    // Paging 官方 itemKey/itemContentType：真实项以 post.id
-                    // 为稳定键，占位项（null）由官方工厂生成占位键，
-                    // 不再手写 "ph-$index"——手写下标键在占位转真实项时
-                    // 换键，卡片组合被销毁重建，是换列/闪烁的温床。
-                    items(
-                        count = pagingItems.itemCount,
-                        key = pagingItems.itemKey { it.id },
-                        contentType = pagingItems.itemContentType { "post" },
-                    ) { index ->
-                        // 读 pagingItems[index] 即触发 Paging 预取下一页
-                        val post = pagingItems[index]
-                        if (post != null) {
-                            PostCard(
-                                post = post,
-                                sharedScope = sharedScope,
-                                animatedScope = animatedScope,
-                                onClick = {
-                                    if (!transitionRunning) onPostClick(index)
-                                },
-                            )
-                        }
-                    }
-                    if (pagingItems.itemCount > 0) {
-                        item(span = StaggeredGridItemSpan.FullLine, key = "footer") {
-                            Box(
-                                Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                val appendState = pagingItems.loadState.append
-                                val refreshState = pagingItems.loadState.refresh
-                                when {
-                                    appendState is LoadState.Loading ->
-                                        GlasmioProgressIndicator()
-                                    appendState is LoadState.Error -> Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        Text(
-                                            "加载更多失败：" +
-                                                (appendState.error.message
-                                                    ?: appendState.error.javaClass.simpleName),
-                                            color = GlasmioTheme.colors.destructive,
-                                            style = GlasmioTheme.typography.bodySmall,
-                                        )
-                                        GlasmioButton(
-                                            onClick = { pagingItems.retry() },
-                                            size = GlasmioButtonSize.Small,
-                                        ) { Text("重试") }
-                                    }
-                                    // 有缓存时刷新失败：保留列表，底部提示可重试
-                                    refreshState is LoadState.Error -> Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        Text(
-                                            "刷新失败：" +
-                                                (refreshState.error.message
-                                                    ?: refreshState.error.javaClass.simpleName),
-                                            color = GlasmioTheme.colors.destructive,
-                                            style = GlasmioTheme.typography.bodySmall,
-                                        )
-                                        GlasmioButton(
-                                            onClick = { pagingItems.retry() },
-                                            size = GlasmioButtonSize.Small,
-                                        ) { Text("重试") }
-                                    }
-                                    appendState is LoadState.NotLoading &&
-                                        appendState.endOfPaginationReached -> Text(
-                                        "到底了",
-                                        color = GlasmioTheme.colors.secondaryContent,
-                                        style = GlasmioTheme.typography.bodySmall,
-                                    )
-                                }
-                            }
-                        }
-                    }
+            when {
+                tab == HomeTab.GALLERY && !isSearch -> GallerySortPager(
+                    gallerySortItems = gallerySortItems,
+                    gridStateHolder = gridStateHolder,
+                    scrollTopRequest = scrollTopRequest,
+                    onConsumeScrollTopRequest = onConsumeScrollTopRequest,
+                    pendingGridScroll = pendingGridScroll,
+                    onPendingGridScrollDone = onPendingGridScrollDone,
+                    sort = sort,
+                    onSortChange = onSortChange,
+                    onEnsureSortLoaded = onEnsureSortLoaded,
+                    filter = filter,
+                    sharedScope = sharedScope,
+                    animatedScope = animatedScope,
+                    transitionRunning = transitionRunning,
+                    onPostClick = onPostClick,
+                    onVisibleRangeChange = onVisibleRangeChange,
+                    gridTopPadding = gridTopPadding,
+                    gridBottomPadding = gridBottomPadding,
+                )
+                tab == HomeTab.FAV && !isSearch -> FavSectionPager(
+                    favItems = favItems,
+                    gridStateHolder = gridStateHolder,
+                    scrollTopRequest = scrollTopRequest,
+                    onConsumeScrollTopRequest = onConsumeScrollTopRequest,
+                    pendingGridScroll = pendingGridScroll,
+                    onPendingGridScrollDone = onPendingGridScrollDone,
+                    favSection = favSection,
+                    onFavSectionChange = onFavSectionChange,
+                    sharedScope = sharedScope,
+                    animatedScope = animatedScope,
+                    transitionRunning = transitionRunning,
+                    onPostClick = onPostClick,
+                    onVisibleRangeChange = onVisibleRangeChange,
+                    tagData = tagData,
+                    savedSearches = savedSearches,
+                    onDeleteSavedSearch = onDeleteSavedSearch,
+                    savedSearchSeen = savedSearchSeen,
+                    onMarkSavedSeen = onMarkSavedSeen,
+                    savedNewCounts = savedNewCounts,
+                    savedNewLowerBounds = savedNewLowerBounds,
+                    savedLatestIds = savedLatestIds,
+                    onCheckBadges = onCheckBadges,
+                    favGroups = favGroups,
+                    favGroupsLoaded = favGroupsLoaded,
+                    favGroupsLoadFailed = favGroupsLoadFailed,
+                    onRetryFavGroups = onRetryFavGroups,
+                    savedTagInfos = savedTagInfos,
+                    vm = vm,
+                    loginName = loginName,
+                    onBrowseGroup = onBrowseGroup,
+                    onOpenSavedSearch = onOpenSavedSearch,
+                    gridTopPadding = gridTopPadding,
+                    gridBottomPadding = gridBottomPadding,
+                )
+                else -> {
+                    // 搜索/分组/保存的搜索单 feed：无左右滑，滚动 key
+                    // 与根层 feedScrollKey 同公式，回顶/落点请求照常执行
+                    val items = if (tab == HomeTab.FAV) favItems else gallerySearchItems
+                    FeedGridPage(
+                        scrollKey = "${tab.name}\n${feed.query.tagsQuery}",
+                        pagingItems = items,
+                        gridStateHolder = gridStateHolder,
+                        isActive = true,
+                        sharedEnabled = true,
+                        scrollTopRequest = scrollTopRequest,
+                        onConsumeScrollTopRequest = onConsumeScrollTopRequest,
+                        pendingGridScroll = pendingGridScroll,
+                        onPendingGridScrollDone = onPendingGridScrollDone,
+                        sharedScope = sharedScope,
+                        animatedScope = animatedScope,
+                        transitionRunning = transitionRunning,
+                        onPostClick = onPostClick,
+                        onVisibleRangeChange = onVisibleRangeChange,
+                        gridTopPadding = gridTopPadding,
+                        gridBottomPadding = gridBottomPadding,
+                    )
                 }
             }
-          }
         }
 
         ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
@@ -501,6 +395,503 @@ fun HomeScreen(
         }
 
     }
+    }
+}
+
+/**
+ * 图库四排序左右滑：HorizontalPager 官方接法。pagerState 是页
+ * 状态真相：顶栏分段点按改 sort 状态，这里 animateScrollToPage
+ * 跟随；手指滑动停稳 settledPage 回写 sort（applySort 存
+ * Prefs + 切保留流身份）。滑向未访问排序先预载其保留流
+ * （currentPage 变化即 ensure，不等停稳才请求）。
+ * beyondViewportPageCount=0：只组合当前页，相邻页滑入才组合
+ * （数据已在保留流里，首帧即有）；同时避免多页同帖卡片
+ * sharedElement key 重复——只有停稳页卡片挂共享节点。
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun GallerySortPager(
+    gallerySortItems: Map<GallerySort, LazyPagingItems<Post>>,
+    gridStateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
+    scrollTopRequest: AppViewModel.ScrollTopRequest?,
+    onConsumeScrollTopRequest: (AppViewModel.ScrollTopRequest) -> Unit,
+    pendingGridScroll: Int?,
+    onPendingGridScrollDone: () -> Unit,
+    sort: GallerySort,
+    onSortChange: (GallerySort) -> Unit,
+    onEnsureSortLoaded: (GallerySort) -> Unit,
+    filter: FeedFilter,
+    sharedScope: SharedTransitionScope,
+    animatedScope: AnimatedVisibilityScope,
+    transitionRunning: Boolean,
+    onPostClick: (Int) -> Unit,
+    onVisibleRangeChange: (IntRange) -> Unit,
+    gridTopPadding: androidx.compose.ui.unit.Dp,
+    gridBottomPadding: androidx.compose.ui.unit.Dp,
+) {
+    val pagerState = androidx.compose.foundation.pager.rememberPagerState(
+        initialPage = sort.ordinal,
+        pageCount = { GallerySort.entries.size },
+    )
+    val currentSort by androidx.compose.runtime.rememberUpdatedState(sort)
+    // 分段点按（sort 外部变化）-> pager 动画跟随；滑动停稳回写
+    // sort 时 pager 已在该页，不重复动画
+    LaunchedEffect(sort) {
+        if (pagerState.currentPage != sort.ordinal && !pagerState.isScrollInProgress) {
+            pagerState.animateScrollToPage(sort.ordinal)
+        }
+    }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            val settled = GallerySort.entries[page]
+            if (settled != currentSort) onSortChange(settled)
+        }
+    }
+    // 滑向哪页预载哪页（当前筛选条件），停稳时数据已就绪
+    LaunchedEffect(pagerState.currentPage, filter) {
+        onEnsureSortLoaded(GallerySort.entries[pagerState.currentPage])
+    }
+    androidx.compose.foundation.pager.HorizontalPager(
+        state = pagerState,
+        beyondViewportPageCount = 0,
+        key = { GallerySort.entries[it].name },
+        modifier = Modifier.fillMaxSize(),
+    ) { page ->
+        val pageSort = GallerySort.entries[page]
+        FeedGridPage(
+            scrollKey = "${HomeTab.GALLERY.name}\n${galleryQuery(pageSort, filter).tagsQuery}",
+            pagingItems = gallerySortItems.getValue(pageSort),
+            gridStateHolder = gridStateHolder,
+            // 停稳且排序状态已回写才算活动页：查看器读的活动
+            // feed 与本页一致，点开不开错帖
+            isActive = page == pagerState.settledPage && pageSort == sort,
+            sharedEnabled = page == pagerState.settledPage && pageSort == sort,
+            scrollTopRequest = scrollTopRequest,
+            onConsumeScrollTopRequest = onConsumeScrollTopRequest,
+            pendingGridScroll = pendingGridScroll,
+            onPendingGridScrollDone = onPendingGridScrollDone,
+            sharedScope = sharedScope,
+            animatedScope = animatedScope,
+            transitionRunning = transitionRunning,
+            onPostClick = onPostClick,
+            onVisibleRangeChange = onVisibleRangeChange,
+            gridTopPadding = gridTopPadding,
+            gridBottomPadding = gridBottomPadding,
+        )
+    }
+}
+
+/**
+ * 收藏三页左右滑：收藏图片（瀑布流）/收藏分组/保存的搜索，
+ * 顶栏分段同步。只组合当前页（beyondViewportPageCount=0），
+ * 切到收藏页只组合收藏图片网格，分组/保存搜索列表滑到才
+ * 组合——此前三段同屏全组合是切换卡顿来源。各页滚动状态经
+ * SaveableStateHolder 按页 key 保留。
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun FavSectionPager(
+    favItems: LazyPagingItems<Post>,
+    gridStateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
+    scrollTopRequest: AppViewModel.ScrollTopRequest?,
+    onConsumeScrollTopRequest: (AppViewModel.ScrollTopRequest) -> Unit,
+    pendingGridScroll: Int?,
+    onPendingGridScrollDone: () -> Unit,
+    favSection: FavSection,
+    onFavSectionChange: (FavSection) -> Unit,
+    sharedScope: SharedTransitionScope,
+    animatedScope: AnimatedVisibilityScope,
+    transitionRunning: Boolean,
+    onPostClick: (Int) -> Unit,
+    onVisibleRangeChange: (IntRange) -> Unit,
+    tagData: TagDataController,
+    savedSearches: List<String>,
+    onDeleteSavedSearch: (String) -> Unit,
+    savedSearchSeen: Map<String, Long>,
+    onMarkSavedSeen: (String, Long) -> Unit,
+    savedNewCounts: Map<String, Int>,
+    savedNewLowerBounds: Map<String, Boolean>,
+    savedLatestIds: Map<String, Long>,
+    onCheckBadges: () -> Unit,
+    favGroups: List<FavoriteGroup>,
+    favGroupsLoaded: Boolean,
+    favGroupsLoadFailed: Boolean,
+    onRetryFavGroups: () -> Unit,
+    savedTagInfos: Map<String, TagInfo>,
+    vm: AppViewModel,
+    loginName: String?,
+    onBrowseGroup: (Long, String) -> Unit,
+    onOpenSavedSearch: (String) -> Unit,
+    gridTopPadding: androidx.compose.ui.unit.Dp,
+    gridBottomPadding: androidx.compose.ui.unit.Dp,
+) {
+    val pagerState = androidx.compose.foundation.pager.rememberPagerState(
+        initialPage = favSection.ordinal,
+        pageCount = { FavSection.entries.size },
+    )
+    val currentSection by androidx.compose.runtime.rememberUpdatedState(favSection)
+    LaunchedEffect(favSection) {
+        if (pagerState.currentPage != favSection.ordinal && !pagerState.isScrollInProgress) {
+            pagerState.animateScrollToPage(favSection.ordinal)
+        }
+    }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            val settled = FavSection.entries[page]
+            if (settled != currentSection) onFavSectionChange(settled)
+        }
+    }
+    androidx.compose.foundation.pager.HorizontalPager(
+        state = pagerState,
+        beyondViewportPageCount = 0,
+        key = { FavSection.entries[it].name },
+        modifier = Modifier.fillMaxSize(),
+    ) { page ->
+        when (FavSection.entries[page]) {
+            FavSection.POSTS -> {
+                ProbeFavComposition(
+                    "收藏图片页",
+                    "收藏帖=${favItems.itemCount} 分组=${favGroups.size} 保存搜索=${savedSearches.size}",
+                )
+                FeedGridPage(
+                    scrollKey = "${HomeTab.FAV.name}\n${favQuery(loginName ?: "").tagsQuery}",
+                    pagingItems = favItems,
+                    gridStateHolder = gridStateHolder,
+                    isActive = page == pagerState.settledPage,
+                    sharedEnabled = page == pagerState.settledPage,
+                    scrollTopRequest = scrollTopRequest,
+                    onConsumeScrollTopRequest = onConsumeScrollTopRequest,
+                    pendingGridScroll = pendingGridScroll,
+                    onPendingGridScrollDone = onPendingGridScrollDone,
+                    sharedScope = sharedScope,
+                    animatedScope = animatedScope,
+                    transitionRunning = transitionRunning,
+                    onPostClick = onPostClick,
+                    onVisibleRangeChange = onVisibleRangeChange,
+                    gridTopPadding = gridTopPadding,
+                    gridBottomPadding = gridBottomPadding,
+                )
+            }
+            FavSection.GROUPS -> {
+                ProbeFavComposition(
+                    "收藏分组页",
+                    "分组=${favGroups.size} 已加载=$favGroupsLoaded",
+                )
+                FavListPage(
+                    scrollKey = "${HomeTab.FAV.name}\ngroups",
+                    gridStateHolder = gridStateHolder,
+                    gridTopPadding = gridTopPadding,
+                    gridBottomPadding = gridBottomPadding,
+                ) {
+                    if (loginName != null) {
+                        FavoriteGroupManageSection(
+                            vm,
+                            loginName,
+                            onBrowseGroup,
+                            groups = favGroups,
+                            loaded = favGroupsLoaded,
+                            loadFailed = favGroupsLoadFailed,
+                            onRetry = onRetryFavGroups,
+                        )
+                    } else {
+                        Text(
+                            "先登录 Danbooru 账号再看收藏分组",
+                            color = GlasmioTheme.colors.secondaryContent,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
+                        )
+                    }
+                }
+            }
+            FavSection.SAVED -> {
+                ProbeFavComposition(
+                    "保存的搜索页",
+                    "保存搜索=${savedSearches.size}",
+                )
+                FavListPage(
+                    scrollKey = "${HomeTab.FAV.name}\nsaved",
+                    gridStateHolder = gridStateHolder,
+                    gridTopPadding = gridTopPadding,
+                    gridBottomPadding = gridBottomPadding,
+                ) {
+                    if (savedSearches.isNotEmpty()) {
+                        SavedSearchSection(
+                            tagData = tagData,
+                            savedSearches = savedSearches,
+                            savedSearchSeen = savedSearchSeen,
+                            onMarkSavedSeen = onMarkSavedSeen,
+                            savedNewCounts = savedNewCounts,
+                            savedNewLowerBounds = savedNewLowerBounds,
+                            savedLatestIds = savedLatestIds,
+                            onCheckBadges = onCheckBadges,
+                            onOpenSavedSearch = onOpenSavedSearch,
+                            onDeleteSavedSearch = onDeleteSavedSearch,
+                            loginName = loginName,
+                            tagInfos = savedTagInfos,
+                        )
+                    } else {
+                        Text(
+                            "暂无保存的搜索，在搜索页保存",
+                            color = GlasmioTheme.colors.secondaryContent,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 探针收藏页组合记录：页面 remember 到首个 SideEffect 的耗时
+ * 近似（只含组合，不含布局/绘制）+ 条目数，离开组合也记。
+ * 探针关时零记录（只剩 remember 时间戳）。
+ */
+@Composable
+private fun ProbeFavComposition(name: String, detail: String) {
+    val startNs = remember { System.nanoTime() }
+    var logged by remember { mutableStateOf(false) }
+    androidx.compose.runtime.SideEffect {
+        if (!logged) {
+            logged = true
+            val ms = (System.nanoTime() - startNs) / 1_000_000.0
+            FlickerProbe.fav("组合 $name $detail 组合耗时≈${"%.1f".format(ms)}ms")
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { FlickerProbe.fav("离开组合 $name") }
+    }
+}
+
+/** 收藏分组/保存的搜索列表页：纵向滚动，位置经 holder 按页保留。 */
+@Composable
+private fun FavListPage(
+    scrollKey: String,
+    gridStateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
+    gridTopPadding: androidx.compose.ui.unit.Dp,
+    gridBottomPadding: androidx.compose.ui.unit.Dp,
+    content: @Composable () -> Unit,
+) {
+    gridStateHolder.SaveableStateProvider(scrollKey) {
+        val scrollState = rememberScrollState()
+        Column(
+            Modifier.fillMaxSize()
+                .verticalScroll(scrollState)
+                .windowInsetsPadding(
+                    WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+                )
+                .padding(horizontal = 8.dp)
+                .padding(top = gridTopPadding, bottom = gridBottomPadding),
+        ) {
+            content()
+        }
+    }
+}
+
+/**
+ * 单个 feed 瀑布流页（图库排序页/收藏图片页/搜索单 feed 共用）：
+ * 网格滚动状态经 SaveableStateHolder 按 scrollKey 保存/恢复；
+ * 只有停稳的活动页上报可见范围、执行回顶/查看器落点请求、
+ * 卡片挂 sharedElement（相邻页同帖不重复挂共享 key）。
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun FeedGridPage(
+    scrollKey: String,
+    pagingItems: LazyPagingItems<Post>,
+    gridStateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
+    isActive: Boolean,
+    sharedEnabled: Boolean,
+    scrollTopRequest: AppViewModel.ScrollTopRequest?,
+    onConsumeScrollTopRequest: (AppViewModel.ScrollTopRequest) -> Unit,
+    pendingGridScroll: Int?,
+    onPendingGridScrollDone: () -> Unit,
+    sharedScope: SharedTransitionScope,
+    animatedScope: AnimatedVisibilityScope,
+    transitionRunning: Boolean,
+    onPostClick: (Int) -> Unit,
+    onVisibleRangeChange: (IntRange) -> Unit,
+    gridTopPadding: androidx.compose.ui.unit.Dp,
+    gridBottomPadding: androidx.compose.ui.unit.Dp,
+) {
+    gridStateHolder.SaveableStateProvider(scrollKey) {
+        val gridState = rememberLazyStaggeredGridState()
+        // 探针滚动采样 + 可见范围上报：只有活动页，避免相邻页
+        // 滑入组合时覆盖活动页的滚动/可见记录
+        LaunchedEffect(gridState, isActive) {
+            if (!isActive) return@LaunchedEffect
+            snapshotFlow {
+                val visible = gridState.layoutInfo.visibleItemsInfo
+                val first = visible.firstOrNull()?.index ?: 0
+                val last = visible.lastOrNull()?.index ?: 0
+                Triple(first, last, gridState.isScrollInProgress)
+            }.collect { (first, last, scrolling) ->
+                FlickerProbe.scrolling = scrolling
+                FlickerProbe.scroll(
+                    gridState.firstVisibleItemIndex,
+                    gridState.firstVisibleItemScrollOffset,
+                )
+                onVisibleRangeChange(first..last)
+            }
+        }
+        // 回顶请求只剩重按当前 tab（已在根动画回顶）：只执行
+        // 本页 key 的请求。切排序/改筛选/新搜索都不发回顶。
+        LaunchedEffect(scrollTopRequest, scrollKey, gridState, isActive) {
+            val request = scrollTopRequest ?: return@LaunchedEffect
+            if (isActive && request.key == scrollKey) {
+                FlickerProbe.retap("回顶执行 key=${request.key} animate=${request.animate}")
+                if (request.animate) {
+                    gridState.animateScrollToItem(0)
+                } else {
+                    gridState.scrollToItem(0)
+                }
+                onConsumeScrollTopRequest(request)
+            }
+        }
+        // 查看器远距离关闭落点：活动页可见后滚动到该帖
+        // （收藏表头已拆页，网格无表头偏移，下标即帖下标）
+        LaunchedEffect(pendingGridScroll, pagingItems.itemCount, isActive) {
+            val target = pendingGridScroll
+            if (isActive && target != null && pagingItems.itemCount > 0) {
+                gridState.scrollToItem(
+                    target.coerceIn(0, pagingItems.itemCount - 1),
+                )
+                onPendingGridScrollDone()
+            }
+        }
+        GlasmioPullToRefreshBox(
+            isRefreshing = pagingItems.loadState.refresh is LoadState.Loading &&
+                pagingItems.itemCount > 0,
+            onRefresh = { pagingItems.refresh() },
+            modifier = Modifier.fillMaxSize(),
+            indicatorPadding = PaddingValues(top = gridTopPadding + 6.dp),
+        ) {
+            LazyVerticalStaggeredGrid(
+                // 列数自适应：最小格宽 160dp（自估，竖屏手机 2 列、
+                // 横屏/平板自动增列），不再写死 2 列
+                columns = StaggeredGridCells.Adaptive(160.dp),
+                state = gridState,
+                contentPadding = PaddingValues(
+                    start = 8.dp,
+                    end = 8.dp,
+                    top = gridTopPadding,
+                    bottom = gridBottomPadding,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalItemSpacing = 8.dp,
+                // 横屏刘海在侧边：网格横向让 cutout
+                modifier = Modifier.fillMaxSize()
+                    .windowInsetsPadding(
+                        WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+                    ),
+            ) {
+                if (pagingItems.itemCount == 0) {
+                    item(span = StaggeredGridItemSpan.FullLine, key = "state") {
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .heightIn(min = 560.dp)
+                                .padding(horizontal = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val refreshState = pagingItems.loadState.refresh
+                            when {
+                                refreshState is LoadState.Loading ->
+                                    GlasmioProgressIndicator()
+                                refreshState is LoadState.Error -> Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text("加载失败", style = GlasmioTheme.typography.headlineSmall)
+                                    Spacer(Modifier.size(8.dp))
+                                    Text(
+                                        refreshState.error.message
+                                            ?: refreshState.error.javaClass.simpleName,
+                                        color = GlasmioTheme.colors.secondaryContent,
+                                        style = GlasmioTheme.typography.bodyMedium,
+                                    )
+                                    Spacer(Modifier.size(16.dp))
+                                    GlasmioButton(onClick = { pagingItems.retry() }) { Text("重试") }
+                                }
+                                else -> Text("没有结果", color = GlasmioTheme.colors.secondaryContent)
+                            }
+                        }
+                    }
+                }
+                // Paging 官方 itemKey/itemContentType：真实项以 post.id
+                // 为稳定键，占位项（null）由官方工厂生成占位键
+                items(
+                    count = pagingItems.itemCount,
+                    key = pagingItems.itemKey { it.id },
+                    contentType = pagingItems.itemContentType { "post" },
+                ) { index ->
+                    // 读 pagingItems[index] 即触发 Paging 预取下一页
+                    val post = pagingItems[index]
+                    if (post != null) {
+                        PostCard(
+                            post = post,
+                            sharedScope = sharedScope,
+                            animatedScope = animatedScope,
+                            sharedEnabled = sharedEnabled,
+                            onClick = {
+                                // 只停稳活动页可点开：滑页途中点相邻页
+                                // 下标与活动 feed 不一致，不开错帖
+                                if (!transitionRunning && isActive) onPostClick(index)
+                            },
+                        )
+                    }
+                }
+                if (pagingItems.itemCount > 0) {
+                    item(span = StaggeredGridItemSpan.FullLine, key = "footer") {
+                        Box(
+                            Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val appendState = pagingItems.loadState.append
+                            val refreshState = pagingItems.loadState.refresh
+                            when {
+                                appendState is LoadState.Loading ->
+                                    GlasmioProgressIndicator()
+                                appendState is LoadState.Error -> Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        "加载更多失败：" +
+                                            (appendState.error.message
+                                                ?: appendState.error.javaClass.simpleName),
+                                        color = GlasmioTheme.colors.destructive,
+                                        style = GlasmioTheme.typography.bodySmall,
+                                    )
+                                    GlasmioButton(
+                                        onClick = { pagingItems.retry() },
+                                        size = GlasmioButtonSize.Small,
+                                    ) { Text("重试") }
+                                }
+                                // 有缓存时刷新失败：保留列表，底部提示可重试
+                                refreshState is LoadState.Error -> Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        "刷新失败：" +
+                                            (refreshState.error.message
+                                                ?: refreshState.error.javaClass.simpleName),
+                                        color = GlasmioTheme.colors.destructive,
+                                        style = GlasmioTheme.typography.bodySmall,
+                                    )
+                                    GlasmioButton(
+                                        onClick = { pagingItems.retry() },
+                                        size = GlasmioButtonSize.Small,
+                                    ) { Text("重试") }
+                                }
+                                appendState is LoadState.NotLoading &&
+                                    appendState.endOfPaginationReached -> Text(
+                                    "到底了",
+                                    color = GlasmioTheme.colors.secondaryContent,
+                                    style = GlasmioTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -536,26 +927,33 @@ private fun PostCard(
     post: Post,
     sharedScope: SharedTransitionScope,
     animatedScope: AnimatedVisibilityScope,
+    // 左右滑相邻页同帖卡片不挂共享节点，避免 sharedElement
+    // key 在两页重复；只有停稳活动页挂（点开转场源端就绪）
+    sharedEnabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    // 每张卡片常驻注册 sharedElement：点击时才给目标卡片挂共享节点，
-    // 转场首帧源端未就绪，图片会先闪一下再展开。
     val sharedModifier = with(sharedScope) {
         Modifier
             .fillMaxWidth()
             // 官方做法：真实宽高比，不钳制（原 0.4..2.2 手写钳制已删）
             .aspectRatio(post.aspect)
-            .sharedElement(
-                rememberSharedContentState("post-${post.id}"),
-                animatedVisibilityScope = animatedScope,
-                boundsTransform = { initial, target ->
-                    tween(
-                        if (target.width * target.height > initial.width * initial.height) {
-                            240
-                        } else {
-                            200
+            .then(
+                if (sharedEnabled) {
+                    Modifier.sharedElement(
+                        rememberSharedContentState("post-${post.id}"),
+                        animatedVisibilityScope = animatedScope,
+                        boundsTransform = { initial, target ->
+                            tween(
+                                if (target.width * target.height > initial.width * initial.height) {
+                                    240
+                                } else {
+                                    200
+                                },
+                            )
                         },
                     )
+                } else {
+                    Modifier
                 },
             )
             .clip(RoundedCornerShape(18.dp))
@@ -1531,7 +1929,7 @@ private fun SavedSearchSection(
         if (savedSearches.isNotEmpty()) onCheckBadges()
     }
     Column {
-        GlasmioPreferenceGroupTitle("保存的搜索")
+        // 页标题由顶栏分段承担，不再重复区块标题
         GlasmioGroupedList {
             for ((index, saved) in savedSearches.withIndex()) {
               key(saved) {
@@ -1600,7 +1998,7 @@ private fun FavoriteGroupManageSection(
         vm.consumeGroupRenamed(renamedId)
     }
     Column {
-        GlasmioPreferenceGroupTitle("收藏分组")
+        // 页标题由顶栏分段承担，不再重复区块标题
         GlasmioGroupedList {
             if (!loaded) {
                 GlasmioListRow("加载中…", showTopSeparator = false, showDisclosure = false)
@@ -1702,6 +2100,9 @@ fun HomeTopChrome(
     showFilter: Boolean,
     filterActiveCount: Int,
     onOpenFilter: () -> Unit,
+    // 收藏根三段分段（收藏图片/收藏分组/保存的搜索），与左右滑同步
+    favSection: FavSection = FavSection.POSTS,
+    onFavSectionChange: (FavSection) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1751,6 +2152,16 @@ fun HomeTopChrome(
             if (tab != HomeTab.FAV) {
                 Spacer(Modifier.size(6.dp))
                 SortSegmented(sort, onSortChange)
+            } else {
+                Spacer(Modifier.size(6.dp))
+                GlasmioSegmentedControl(
+                    items = FavSection.entries.map { it to it.label },
+                    selected = favSection,
+                    onSelected = onFavSectionChange,
+                    backdrop = GlasmioLocalBackdrop.current,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 38.dp,
+                )
             }
         }
     }
