@@ -33,7 +33,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -97,6 +99,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioSheetToolbarButton
 import io.github.neoruaa.glasmio.ui.GlasmioSheetTopToolbar
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
+import io.github.neoruaa.glasmio.ui.glasmioGroupedListRowBackground
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.ui.LocalGlasmioSheetContentPadding
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
@@ -530,65 +533,41 @@ private fun FavSectionPager(
                     "收藏分组页",
                     "分组=${favGroups.size} 已加载=$favGroupsLoaded",
                 )
-                FavListPage(
-                    scrollKey = "${HomeTab.FAV.name}\ngroups",
+                FavoriteGroupManageSection(
+                    vm,
+                    loginName,
+                    onBrowseGroup,
+                    groups = favGroups,
+                    loaded = favGroupsLoaded,
+                    loadFailed = favGroupsLoadFailed,
+                    onRetry = onRetryFavGroups,
                     gridStateHolder = gridStateHolder,
                     gridTopPadding = gridTopPadding,
                     gridBottomPadding = gridBottomPadding,
-                ) {
-                    if (loginName != null) {
-                        FavoriteGroupManageSection(
-                            vm,
-                            loginName,
-                            onBrowseGroup,
-                            groups = favGroups,
-                            loaded = favGroupsLoaded,
-                            loadFailed = favGroupsLoadFailed,
-                            onRetry = onRetryFavGroups,
-                        )
-                    } else {
-                        Text(
-                            "先登录 Danbooru 账号再看收藏分组",
-                            color = GlasmioTheme.colors.secondaryContent,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
-                        )
-                    }
-                }
+                )
             }
             FavSection.SAVED -> {
                 ProbeFavComposition(
                     "保存的搜索页",
                     "保存搜索=${savedSearches.size}",
                 )
-                FavListPage(
-                    scrollKey = "${HomeTab.FAV.name}\nsaved",
+                SavedSearchSection(
+                    tagData = tagData,
+                    savedSearches = savedSearches,
+                    savedSearchSeen = savedSearchSeen,
+                    onMarkSavedSeen = onMarkSavedSeen,
+                    savedNewCounts = savedNewCounts,
+                    savedNewLowerBounds = savedNewLowerBounds,
+                    savedLatestIds = savedLatestIds,
+                    onCheckBadges = onCheckBadges,
+                    onOpenSavedSearch = onOpenSavedSearch,
+                    onDeleteSavedSearch = onDeleteSavedSearch,
+                    loginName = loginName,
+                    tagInfos = savedTagInfos,
                     gridStateHolder = gridStateHolder,
                     gridTopPadding = gridTopPadding,
                     gridBottomPadding = gridBottomPadding,
-                ) {
-                    if (savedSearches.isNotEmpty()) {
-                        SavedSearchSection(
-                            tagData = tagData,
-                            savedSearches = savedSearches,
-                            savedSearchSeen = savedSearchSeen,
-                            onMarkSavedSeen = onMarkSavedSeen,
-                            savedNewCounts = savedNewCounts,
-                            savedNewLowerBounds = savedNewLowerBounds,
-                            savedLatestIds = savedLatestIds,
-                            onCheckBadges = onCheckBadges,
-                            onOpenSavedSearch = onOpenSavedSearch,
-                            onDeleteSavedSearch = onDeleteSavedSearch,
-                            loginName = loginName,
-                            tagInfos = savedTagInfos,
-                        )
-                    } else {
-                        Text(
-                            "暂无保存的搜索，在搜索页保存",
-                            color = GlasmioTheme.colors.secondaryContent,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
-                        )
-                    }
-                }
+                )
             }
         }
     }
@@ -615,28 +594,40 @@ private fun ProbeFavComposition(name: String, detail: String) {
     }
 }
 
-/** 收藏分组/保存的搜索列表页：纵向滚动，位置经 holder 按页保留。 */
+/**
+ * 收藏分组/保存的搜索列表页：官方 LazyColumn 只组合可见行
+ * （此前 Column+verticalScroll 全量组合，30 条保存搜索组合
+ * 25.7ms 掉帧，探针实证）；滚动状态 rememberLazyListState
+ * 经 SaveableStateHolder 按页 key 保存/恢复（与 feed 网格同
+ * 官方接法），切页/进程回收恢复各自位置。
+ * key 带 -lazy 后缀：旧版同 key 存的是 ScrollState 像素值，
+ * 与 LazyListState 保存类型不同，换 key 避免旧值恢复进新
+ * 状态（升级后这两页位置重置一次，声明）。
+ */
 @Composable
-private fun FavListPage(
+private fun FavLazyListPage(
     scrollKey: String,
     gridStateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
     gridTopPadding: androidx.compose.ui.unit.Dp,
     gridBottomPadding: androidx.compose.ui.unit.Dp,
-    content: @Composable () -> Unit,
+    content: LazyListScope.() -> Unit,
 ) {
     gridStateHolder.SaveableStateProvider(scrollKey) {
-        val scrollState = rememberScrollState()
-        Column(
-            Modifier.fillMaxSize()
-                .verticalScroll(scrollState)
+        val listState = rememberLazyListState()
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize()
                 .windowInsetsPadding(
                     WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
-                )
-                .padding(horizontal = 8.dp)
-                .padding(top = gridTopPadding, bottom = gridBottomPadding),
-        ) {
-            content()
-        }
+                ),
+            contentPadding = PaddingValues(
+                start = 8.dp,
+                end = 8.dp,
+                top = gridTopPadding,
+                bottom = gridBottomPadding,
+            ),
+            content = content,
+        )
     }
 }
 
@@ -1871,9 +1862,13 @@ internal fun displayQueryZh(query: String, infos: Map<String, TagInfo>): String 
     }
 
 /**
- * 保存的搜索（收藏页，分组卡片之下）：与分组同款 grouped list，
- * 红色「N 新」角标，进收藏页时逐条查最新帖与上次看到的 id 比较；
- * 点按执行搜索并标记已看清角标，删除走账号同步删除。
+ * 保存的搜索（收藏页一页）：官方 LazyColumn + itemsIndexed
+ * (key, contentType) 只组合可见行；分组卡外观由 Glasmio
+ * 虚拟行背景 glasmioGroupedListRowBackground(first, last)
+ * 逐行承担（库为虚拟化行提供的同款 grouped 材质与首/末
+ * 行圆角），不再 GlasmioGroupedList 容器 Column 全量组合。
+ * 红色「N 新」角标，进收藏页时逐条查最新帖与上次看到的
+ * id 比较；点按执行搜索并标记已看清角标，删除走账号同步。
  */
 @Composable
 private fun SavedSearchSection(
@@ -1890,18 +1885,40 @@ private fun SavedSearchSection(
     loginName: String?,
     // 中文名由 ViewModel 预载保留：切 tab 不再原名->中文闪一下
     tagInfos: Map<String, TagInfo> = emptyMap(),
+    gridStateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
+    gridTopPadding: androidx.compose.ui.unit.Dp,
+    gridBottomPadding: androidx.compose.ui.unit.Dp,
 ) {
     // 角标读 Room，检查限频 5 分钟（repository 内），进收藏页不反复请求
     LaunchedEffect(savedSearches, loginName) {
         if (savedSearches.isNotEmpty()) onCheckBadges()
     }
-    Column {
-        // 页标题由顶栏分段承担，不再重复区块标题
-        GlasmioGroupedList {
-            for ((index, saved) in savedSearches.withIndex()) {
-              key(saved) {
+    FavLazyListPage(
+        scrollKey = "${HomeTab.FAV.name}\nsaved-lazy",
+        gridStateHolder = gridStateHolder,
+        gridTopPadding = gridTopPadding,
+        gridBottomPadding = gridBottomPadding,
+    ) {
+        if (savedSearches.isEmpty()) {
+            item(key = "saved-empty", contentType = "status") {
+                Text(
+                    "暂无保存的搜索，在搜索页保存",
+                    color = GlasmioTheme.colors.secondaryContent,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
+                )
+            }
+        } else {
+            itemsIndexed(
+                savedSearches,
+                key = { _, saved -> "saved-$saved" },
+                contentType = { _, _ -> "saved-search" },
+            ) { index, saved ->
                 GlasmioListRow(
                     title = displayQueryZh(saved, tagInfos),
+                    modifier = Modifier.glasmioGroupedListRowBackground(
+                        first = index == 0,
+                        last = index == savedSearches.lastIndex,
+                    ),
                     showTopSeparator = index > 0,
                     onClick = {
                         savedLatestIds[saved]?.let { onMarkSavedSeen(saved, it) }
@@ -1937,16 +1954,21 @@ private fun SavedSearchSection(
                         }
                     },
                 )
-              }
             }
         }
     }
 }
 
+/**
+ * 收藏分组（收藏页一页）：与保存的搜索同官方接法——
+ * LazyColumn + itemsIndexed(key, contentType) 只组合可见
+ * 行，虚拟行背景承担 grouped 卡外观；改名状态在组合层
+ * 持有（rememberSaveable），行滑出组合不丢。
+ */
 @Composable
 private fun FavoriteGroupManageSection(
     vm: AppViewModel,
-    loginName: String,
+    loginName: String?,
     onBrowseGroup: (Long, String) -> Unit,
     // 分组由 ViewModel 预载/保留（Room 观察 + 过期刷新都在 VM），
     // 切 tab 首帧即有分组，不再每次进收藏页从「加载中」重建
@@ -1954,6 +1976,9 @@ private fun FavoriteGroupManageSection(
     loaded: Boolean = false,
     loadFailed: Boolean = false,
     onRetry: () -> Unit = {},
+    gridStateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
+    gridTopPadding: androidx.compose.ui.unit.Dp,
+    gridBottomPadding: androidx.compose.ui.unit.Dp,
 ) {
     var renamingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var renameInput by rememberSaveable { mutableStateOf("") }
@@ -1964,85 +1989,119 @@ private fun FavoriteGroupManageSection(
         if (renamingId == renamedId) renamingId = null
         vm.consumeGroupRenamed(renamedId)
     }
-    Column {
-        // 页标题由顶栏分段承担，不再重复区块标题
-        GlasmioGroupedList {
-            if (!loaded) {
-                GlasmioListRow("加载中…", showTopSeparator = false, showDisclosure = false)
-            } else if (loadFailed) {
+    FavLazyListPage(
+        scrollKey = "${HomeTab.FAV.name}\ngroups-lazy",
+        gridStateHolder = gridStateHolder,
+        gridTopPadding = gridTopPadding,
+        gridBottomPadding = gridBottomPadding,
+    ) {
+        when {
+            loginName == null -> item(key = "groups-login", contentType = "status") {
+                Text(
+                    "先登录 Danbooru 账号再看收藏分组",
+                    color = GlasmioTheme.colors.secondaryContent,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
+                )
+            }
+            !loaded -> item(key = "groups-loading", contentType = "status") {
+                GlasmioListRow(
+                    "加载中…",
+                    modifier = Modifier.glasmioGroupedListRowBackground(first = true, last = true),
+                    showTopSeparator = false,
+                    showDisclosure = false,
+                )
+            }
+            loadFailed -> item(key = "groups-error", contentType = "status") {
                 GlasmioListRow(
                     "加载失败，点按重试",
+                    modifier = Modifier.glasmioGroupedListRowBackground(first = true, last = true),
                     titleColor = GlasmioTheme.colors.destructive,
                     showTopSeparator = false,
                     onClick = onRetry,
                 )
-            } else if (groups.isEmpty()) {
-                GlasmioListRow("暂无分组，在详情里新建", showTopSeparator = false, showDisclosure = false)
-            } else {
-                for ((index, group) in groups.withIndex()) {
-                  key(group.id) {
-                    if (renamingId == group.id) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            GlasmioTextField(
-                                value = renameInput,
-                                onValueChange = { renameInput = it },
-                                placeholder = "分组名",
-                                modifier = Modifier.weight(1f),
-                                keyboardOptions = KeyboardOptions(
-                                    imeAction = ImeAction.Done,
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onDone = {
-                                        val name = renameInput.trim()
-                                        if (name.isNotEmpty()) {
-                                            vm.renameGroup(group.id, name)
-                                        }
-                                    },
-                                ),
-                            )
-                            GlasmioButton(
-                                onClick = {
-                                    val name = renameInput.trim()
-                                    if (name.isEmpty()) return@GlasmioButton
-                                    vm.renameGroup(group.id, name)
-                                },
-                                size = GlasmioButtonSize.Small,
-                            ) { Text("保存") }
-                            Spacer(Modifier.size(6.dp))
-                            GlasmioButton(
-                                onClick = { renamingId = null },
-                                size = GlasmioButtonSize.Small,
-                            ) { Text("取消") }
-                        }
-                    } else {
-                        GlasmioListRow(
-                            title = group.name,
-                            detail = "${group.postCount} 张",
-                            showTopSeparator = index > 0,
-                            onClick = { onBrowseGroup(group.id, group.name) },
-                            trailing = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    GlasmioButton(
-                                        onClick = {
-                                            renamingId = group.id
-                                            renameInput = group.name
-                                        },
-                                        size = GlasmioButtonSize.Small,
-                                    ) { Text("改名") }
-                                    Spacer(Modifier.size(6.dp))
-                                    GlasmioButton(
-                                        onClick = { vm.deleteGroup(group) },
-                                        size = GlasmioButtonSize.Small,
-                                        destructive = true,
-                                    ) { Text("删除") }
-                                }
-                            },
+            }
+            groups.isEmpty() -> item(key = "groups-empty", contentType = "status") {
+                GlasmioListRow(
+                    "暂无分组，在详情里新建",
+                    modifier = Modifier.glasmioGroupedListRowBackground(first = true, last = true),
+                    showTopSeparator = false,
+                    showDisclosure = false,
+                )
+            }
+            else -> itemsIndexed(
+                groups,
+                key = { _, group -> "fav-group-${group.id}" },
+                contentType = { _, _ -> "fav-group" },
+            ) { index, group ->
+                if (renamingId == group.id) {
+                    Row(
+                        Modifier.glasmioGroupedListRowBackground(
+                            first = index == 0,
+                            last = index == groups.lastIndex,
                         )
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlasmioTextField(
+                            value = renameInput,
+                            onValueChange = { renameInput = it },
+                            placeholder = "分组名",
+                            modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    val name = renameInput.trim()
+                                    if (name.isNotEmpty()) {
+                                        vm.renameGroup(group.id, name)
+                                    }
+                                },
+                            ),
+                        )
+                        GlasmioButton(
+                            onClick = {
+                                val name = renameInput.trim()
+                                if (name.isEmpty()) return@GlasmioButton
+                                vm.renameGroup(group.id, name)
+                            },
+                            size = GlasmioButtonSize.Small,
+                        ) { Text("保存") }
+                        Spacer(Modifier.size(6.dp))
+                        GlasmioButton(
+                            onClick = { renamingId = null },
+                            size = GlasmioButtonSize.Small,
+                        ) { Text("取消") }
                     }
-                  }
+                } else {
+                    GlasmioListRow(
+                        title = group.name,
+                        modifier = Modifier.glasmioGroupedListRowBackground(
+                            first = index == 0,
+                            last = index == groups.lastIndex,
+                        ),
+                        detail = "${group.postCount} 张",
+                        showTopSeparator = index > 0,
+                        onClick = { onBrowseGroup(group.id, group.name) },
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                GlasmioButton(
+                                    onClick = {
+                                        renamingId = group.id
+                                        renameInput = group.name
+                                    },
+                                    size = GlasmioButtonSize.Small,
+                                ) { Text("改名") }
+                                Spacer(Modifier.size(6.dp))
+                                GlasmioButton(
+                                    onClick = { vm.deleteGroup(group) },
+                                    size = GlasmioButtonSize.Small,
+                                    destructive = true,
+                                ) { Text("删除") }
+                            }
+                        },
+                    )
                 }
             }
         }

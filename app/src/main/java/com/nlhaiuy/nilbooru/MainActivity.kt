@@ -456,8 +456,8 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         }
         if (tab == HomeTab.FAV) {
             add("${HomeTab.FAV.name}\n${favQuery(loginName ?: "").tagsQuery}")
-            add("${HomeTab.FAV.name}\ngroups")
-            add("${HomeTab.FAV.name}\nsaved")
+            add("${HomeTab.FAV.name}\ngroups-lazy")
+            add("${HomeTab.FAV.name}\nsaved-lazy")
         }
     }
     LaunchedEffect(protectedScrollKeys) {
