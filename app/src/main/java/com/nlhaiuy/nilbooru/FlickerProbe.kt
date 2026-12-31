@@ -247,7 +247,25 @@ object FlickerProbe {
         }
     }
 
-    fun clear() = synchronized(events) { events.clear() }
+    // 重按测试：底栏 onSelected 回调/回顶请求/执行逐条记录，
+    // 判读重按已选 tab 时回调是否触发、请求是否发出并执行。
+    private val retapLog = ArrayDeque<String>()
+
+    fun retap(message: String) {
+        if (!enabled) return
+        val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+        synchronized(retapLog) {
+            retapLog.addLast("[$stamp] $message")
+            while (retapLog.size > 100) retapLog.removeFirst()
+        }
+    }
+
+    fun retapCount(): Int = synchronized(retapLog) { retapLog.size }
+
+    fun clear() {
+        synchronized(events) { events.clear() }
+        synchronized(retapLog) { retapLog.clear() }
+    }
 
     fun count(): Int = synchronized(events) { events.size }
 
@@ -276,7 +294,8 @@ object FlickerProbe {
 
     fun report(): String {
         val snapshot = synchronized(events) { events.toList() }
-        if (snapshot.isEmpty()) return "无记录：切 tab/排序/筛选后回来查看。"
+        val retaps = synchronized(retapLog) { retapLog.toList() }
+        if (snapshot.isEmpty() && retaps.isEmpty()) return "无记录：切 tab/排序/筛选后回来查看。"
         val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
         val sb = StringBuilder()
         sb.appendLine("闪烁探针报告（窗口 ${WINDOW_MS}ms/事件，共 ${snapshot.size} 条，只列最近 20 条）")
@@ -360,6 +379,12 @@ object FlickerProbe {
                     )
                 },
             )
+        }
+        if (retaps.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("重按测试记录（底栏回调/回顶请求/执行，共 ${retaps.size} 条）：")
+            sb.appendLine("判读：重按已选 tab 无 onSelected 行=底栏组件不触发回调；有回调无回顶请求=应用逻辑问题；有请求无执行=滚动状态未接上。")
+            retaps.forEach { sb.appendLine(it) }
         }
         return sb.toString()
     }

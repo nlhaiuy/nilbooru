@@ -1135,7 +1135,7 @@ fun SettingsScreen(
                 )
                 GlasmioListRow(
                     "切换闪烁记录",
-                    detail = if (probeCount == 0) "无" else "$probeCount 条",
+                    detail = if (probeCount == 0 && FlickerProbe.retapCount() == 0) "无" else "$probeCount 条 · 重按 ${FlickerProbe.retapCount()} 条",
                     onClick = { logViewer = "probe" },
                 )
                 GlasmioListRow(
@@ -1150,7 +1150,7 @@ fun SettingsScreen(
                     },
                 )
             }
-            Footer("切 tab/排序/筛选时自动逐帧记录 1.5 秒：空帧、掉帧、图片占位/重载、高度跳、收藏表头。关开关零记录。切完回这里复制或保存报告。")
+            Footer("切 tab/排序/筛选时自动逐帧记录 1.5 秒：空帧、掉帧、图片占位/重载、高度跳、收藏表头。重按测试：底栏回调/回顶请求/执行一并记录在报告里，重按当前 tab 后回这里复制或保存。关开关零记录。")
 
             Section("关于") {
                 Text(
@@ -1402,7 +1402,7 @@ internal fun queryTagNames(query: String): List<String> =
     }
 
 /** 查询串显示用中文：逐 token 译标签，-/~/metatag 保留原样，查不到保留原名。 */
-private fun displayQueryZh(query: String, infos: Map<String, TagInfo>): String =
+internal fun displayQueryZh(query: String, infos: Map<String, TagInfo>): String =
     splitSearchQuery(query).joinToString(" ") { token ->
         val name = token.trimStart('-', '~')
         val prefix = token.dropLast(name.length)

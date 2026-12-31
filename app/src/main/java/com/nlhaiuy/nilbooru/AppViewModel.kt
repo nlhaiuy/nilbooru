@@ -350,6 +350,7 @@ class AppViewModel(
     }
 
     fun scrollFeedToTop(key: String = feedScrollKey(), animate: Boolean = false) {
+        FlickerProbe.retap("回顶请求发出 key=$key animate=$animate")
         saveGridScroll(key, 0, 0)
         _scrollTopRequest.value = ScrollTopRequest(key, animate, ++scrollTopNonce)
     }

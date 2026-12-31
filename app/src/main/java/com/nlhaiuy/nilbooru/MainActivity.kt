@@ -94,6 +94,9 @@ import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
 import io.github.neoruaa.glasmio.ui.GlasmioSearchToken
 import io.github.neoruaa.glasmio.ui.GlasmioTabItem
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.mutableStateOf
 import androidx.paging.compose.collectAsLazyPagingItems
 
 /** 底栏位置按 Glasmio demo（SampleBottomBar）做法，底栏/搜索栏/内容留白共用一份。 */
@@ -302,6 +305,24 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     val gallerySearchItems = vm.gallerySearchFeed.pagingData.collectAsLazyPagingItems()
     val favItems = vm.favFeed.pagingData.collectAsLazyPagingItems()
     val feed = vm.activeFeed(state)
+    // 搜索结果标签中文名：本地标签库查，标签数据更新后重查；
+    // 查不到保留原名（displayQueryZh）。顶栏标题与底栏 token 共用。
+    var searchTagInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
+    val searchTitleRaw = if (feed.query.isSearch) feed.query.title else ""
+    LaunchedEffect(searchTitleRaw, tagData.readyVersion) {
+        val names = queryTagNames(searchTitleRaw)
+        searchTagInfos = if (names.isEmpty()) {
+            emptyMap()
+        } else {
+            try {
+                withContext(Dispatchers.IO) { tagData.lookup(names) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyMap()
+            }
+        }
+    }
     val pagingItems = when {
         tab == HomeTab.FAV -> favItems
         state.galleryFeedIsSearch -> gallerySearchItems
@@ -555,6 +576,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     LaunchedEffect(scrollTopRequest, feedScrollKey, gridState) {
                         val request = scrollTopRequest ?: return@LaunchedEffect
                         if (request.key == feedScrollKey) {
+                            FlickerProbe.retap("回顶执行 key=${request.key} animate=${request.animate}")
                             if (request.animate) {
                                 gridState.animateScrollToItem(0)
                             } else {
@@ -785,7 +807,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 Box(Modifier.onSizeChanged { topChromeHeightPx = it.height }) {
             HomeTopChrome(
                 isSearch = feed.query.isSearch,
-                searchTitle = feed.query.title,
+                searchTitle = displayQueryZh(feed.query.title, searchTagInfos),
                 tab = tab,
                 sort = sort,
                 onSortChange = { applySort(it) },
@@ -804,8 +826,13 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         val bottomBarStyle = glasmioNavigationBarStyle()
         val bottomBarInsets = bottomBarInsets(bottomBarStyle)
         val bottomBarMargin = glasmioNavigationBarBottomMargin(bottomBarInsets)
+        // 搜索结果页：底栏展开为搜索栏（iOS 26 形态），关键词/标签
+        // token 在框内（中文名），点开回搜索页改，删光 token 或顶栏
+        // 返回退出搜索后恢复 tab 底栏。位置与底栏同一公式。
+        val showResultSearchBar = !viewerOpen && !searchPanelOpen && !settingsOpen &&
+            gallerySearchTags != null && feed.query.isSearch
         AnimatedVisibility(
-            visible = !viewerOpen && !searchPanelOpen,
+            visible = !viewerOpen && !searchPanelOpen && !showResultSearchBar,
             enter = fadeIn(tween(150)),
             exit = fadeOut(tween(100)),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -828,6 +855,15 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     else -> "gallery"
                 },
                 onSelected = { key: String ->
+                    val selectedBefore = when {
+                        settingsOpen -> "settings"
+                        tab == HomeTab.FAV -> "favorites"
+                        else -> "gallery"
+                    }
+                    FlickerProbe.retap(
+                        "底栏 onSelected key=$key 已选=$selectedBefore " +
+                            if (key == selectedBefore) "(重按已选)" else "(切换)",
+                    )
                     // 重按当前 tab 按 iOS 标准：不在根（搜索/分组/保存的搜索）
                     // 先回根，已在根动画回顶；切 tab 恢复该 feed 滚动位置
                     when (key) {
@@ -866,6 +902,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         "settings" -> {
                             FlickerProbe.mark("切tab 设置")
                             if (settingsOpen) {
+                                FlickerProbe.retap("设置页回顶请求")
                                 scope.launch { vm.settingsScrollState.animateScrollTo(0) }
                             } else {
                                 vm.update { it.copy(settingsOpen = true) }
@@ -887,6 +924,57 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 style = bottomBarStyle,
                 compactSize = CompactBottomControlSize,
                 backdrop = GlasmioLocalBackdrop.current,
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = bottomBarSideMargin(bottomBarStyle))
+                    .padding(bottom = bottomBarMargin)
+                    .windowInsetsPadding(bottomBarInsets),
+            )
+        }
+        AnimatedVisibility(
+            visible = showResultSearchBar,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(100)),
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .graphicsLayer { translationY = rawIme.getBottom(this).toFloat() },
+        ) {
+            val resultTags = gallerySearchTags.orEmpty()
+            GlasmioSearchBar(
+                query = TextFieldValue(),
+                onQueryChange = {},
+                active = false,
+                onActiveChange = { active ->
+                    if (active) {
+                        // 点开回搜索页改：已选标签带回搜索页
+                        vm.update {
+                            it.copy(
+                                settingsOpen = false,
+                                searchPanelOpen = true,
+                                searchTags = resultTags,
+                                searchInput = "",
+                                searchField = TextFieldValue(),
+                            )
+                        }
+                    }
+                },
+                onClose = { exitSearch() },
+                onSearch = {},
+                placeholder = "",
+                closeContentDescription = "退出搜索",
+                tokens = if (resultTags.isEmpty()) null else {
+                    {
+                        for (tag in resultTags) {
+                            GlasmioSearchToken(
+                                label = displayQueryZh(tag, searchTagInfos),
+                                onRemove = {
+                                    val remaining = resultTags - tag
+                                    if (remaining.isEmpty()) exitSearch()
+                                    else startSearch(remaining)
+                                },
+                                removeLabel = "删除标签 $tag",
+                            )
+                        }
+                    }
+                },
                 modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = bottomBarSideMargin(bottomBarStyle))
                     .padding(bottom = bottomBarMargin)
