@@ -136,7 +136,7 @@ class DanbooruTest {
 
     @Test
     fun variantFallbackWithoutMediaAsset() {
-        val json = postJson.substringBefore(",\n          \"media_asset\"") + "}"
+        val json = postJson.substringBefore("\"media_asset\"").trimEnd().removeSuffix(",") + "}"
         val post = parsePost(json)
         assertEquals("https://cdn.donmai.us/180x180/aa/bb/aabb.jpg", post.gridUrl)
         // 无 variant 时查看器直接 original（file_url）
@@ -187,7 +187,7 @@ class DanbooruTest {
             parsePost(postJson.replace("\"score\": 128,", ""))
         }
         assertThrows(SerializationException::class.java) {
-            parsePost(postJson.replace("\"id\": 9123456", "\"id\": \"9123456\""))
+            parsePost(postJson.replace("\"score\": 128", "\"score\": \"high\""))
         }
         assertThrows(SerializationException::class.java) {
             parseAutocomplete("""[{"value":"yuri"}]""")
