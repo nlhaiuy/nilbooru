@@ -25,7 +25,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
@@ -90,6 +93,8 @@ import io.github.neoruaa.glasmio.scaffold.glasmioNavigationBarBottomMargin
 import io.github.neoruaa.glasmio.scaffold.glasmioNavigationBarStyle
 import io.github.neoruaa.glasmio.ui.GlasmioNavigationBarStyle
 import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
+import io.github.neoruaa.glasmio.icons.SfIcon
+import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
 import io.github.neoruaa.glasmio.ui.GlasmioSearchToken
 import io.github.neoruaa.glasmio.ui.GlasmioTabItem
@@ -916,6 +921,21 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         }
                     }
                 },
+                // 重按已选 tab：组件 onReselect 专回调（探针证 onSelected
+                // 重按不触发）。不在根先回根，已在根动画回顶，设置回顶。
+                onReselect = { key: String ->
+                    FlickerProbe.retap("底栏 onReselect key=$key (重按已选)")
+                    when (key) {
+                        "gallery" -> if (feed.query.isSearch) exitSearch()
+                            else vm.scrollFeedToTop(animate = true)
+                        "favorites" -> if (feed.query.isSearch) exitSearch()
+                            else vm.scrollFeedToTop(animate = true)
+                        "settings" -> {
+                            FlickerProbe.retap("设置页回顶请求")
+                            scope.launch { vm.settingsScrollState.animateScrollTo(0) }
+                        }
+                    }
+                },
                 // 底栏收缩（iOS 26 滚动收缩）未接真、已删除接线并声明：
                 // 恒展开（compactProgress 恒 0），onExpand 永不触发。
                 // 要接真需网格/设置滚动方向驱动，属新功能不在本批。
@@ -938,6 +958,21 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 .graphicsLayer { translationY = rawIme.getBottom(this).toFloat() },
         ) {
             val resultTags = gallerySearchTags.orEmpty()
+            // inactive 搜索栏组件只画半透明轨道、无关闭钮（active 才玻璃
+            // +关闭钮，但会抢焦点弹键盘）。结果页用库 GlassSurface 采样
+            // 页面录制做玻璃底衬 + 同搜索页圆形关闭钮组合，不手写玻璃。
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = bottomBarSideMargin(bottomBarStyle))
+                    .padding(bottom = bottomBarMargin)
+                    .windowInsetsPadding(bottomBarInsets),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+            GlassSurface(
+                modifier = Modifier.weight(1f),
+                backdrop = GlasmioLocalBackdrop.current,
+                shape = RoundedCornerShape(50),
+            ) {
             GlasmioSearchBar(
                 query = TextFieldValue(),
                 onQueryChange = {},
@@ -975,11 +1010,18 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth()
-                    .padding(horizontal = bottomBarSideMargin(bottomBarStyle))
-                    .padding(bottom = bottomBarMargin)
-                    .windowInsetsPadding(bottomBarInsets),
+                backdrop = GlasmioLocalBackdrop.current,
+                modifier = Modifier.fillMaxWidth(),
             )
+            }
+            Spacer(Modifier.width(12.dp))
+            GlasmioIconButton(
+                onClick = { exitSearch() },
+                backdrop = GlasmioLocalBackdrop.current,
+            ) {
+                SfIcon("xmark", contentDescription = "退出搜索")
+            }
+            }
         }
         // 搜索打开：GlasmioSearchBar 在页底，已选标签作 tokens；位置按 demo inset 计算
         AnimatedVisibility(
