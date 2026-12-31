@@ -82,9 +82,9 @@ object FlickerProbe {
         if (snapshot.isEmpty()) return "无记录：切 tab/排序/筛选后回来查看。"
         val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
         val sb = StringBuilder()
-        sb.appendLine("闪烁探针报告（窗口 ${WINDOW_MS}ms/事件）")
+        sb.appendLine("闪烁探针报告（窗口 ${WINDOW_MS}ms/事件，共 ${snapshot.size} 条，只列最近 20 条）")
         sb.appendLine("判读：空帧>0 = 新流首帧无数据；空帧=0 但最大帧间隔大 = 掉帧卡顿")
-        for (event in snapshot) {
+        for (event in snapshot.takeLast(20)) {
             val frames = event.frames
             val empty = frames.count { it.count == 0 }
             val minCount = frames.minOfOrNull { it.count } ?: -1

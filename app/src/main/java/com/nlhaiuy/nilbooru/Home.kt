@@ -38,6 +38,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -66,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -894,6 +897,10 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var blacklistInput by rememberSaveable { mutableStateOf("") }
     var blacklistOpen by rememberSaveable { mutableStateOf(false) }
+    // 日志子页：crash/probe，操作按钮固定顶部、日志逐行虚拟化，不内联展开
+    var logViewer by rememberSaveable { mutableStateOf<String?>(null) }
+    var crashTick by remember { mutableIntStateOf(0) }
+    var probeTick by remember { mutableIntStateOf(0) }
     var blacklistInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
     LaunchedEffect(blacklistTags, tagData.readyVersion) {
         blacklistInfos = if (blacklistTags.isEmpty()) emptyMap() else withContext(Dispatchers.IO) {
@@ -1074,98 +1081,23 @@ fun SettingsScreen(
             )
 
             Section("崩溃日志") {
-                var crashExpanded by rememberSaveable { mutableStateOf(false) }
-                var crashTick by remember { mutableIntStateOf(0) }
                 val crashCount = remember(crashTick) { CrashLog.count(context) }
                 GlasmioListRow(
                     "崩溃日志",
                     detail = if (crashCount == 0) "无" else "$crashCount 条",
                     showTopSeparator = false,
-                    onClick = { if (crashCount > 0) crashExpanded = !crashExpanded },
+                    onClick = { if (crashCount > 0) logViewer = "crash" },
                 )
-                if (crashExpanded && crashCount > 0) {
-                    val crashText = remember(crashTick) { CrashLog.latestText(context).orEmpty() }
-                    androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text(
-                            crashText,
-                            color = colors.secondaryContent,
-                            style = GlasmioTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                        )
-                    }
-                    GlasmioListRow(
-                        "复制日志",
-                        onClick = {
-                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                                as android.content.ClipboardManager
-                            clipboard.setPrimaryClip(
-                                android.content.ClipData.newPlainText("nilbooru crash log", crashText),
-                            )
-                            showMessage("崩溃日志已复制")
-                        },
-                    )
-                    GlasmioListRow(
-                        "分享日志",
-                        onClick = {
-                            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(android.content.Intent.EXTRA_TEXT, crashText)
-                            }
-                            context.startActivity(
-                                android.content.Intent.createChooser(intent, "分享崩溃日志"),
-                            )
-                        },
-                    )
-                    GlasmioListRow(
-                        "清空日志",
-                        onClick = {
-                            CrashLog.clear(context)
-                            crashExpanded = false
-                            crashTick++
-                        },
-                    )
-                }
             }
 
             Section("闪烁探针") {
-                var probeExpanded by rememberSaveable { mutableStateOf(false) }
-                var probeTick by remember { mutableIntStateOf(0) }
                 val probeCount = remember(probeTick) { FlickerProbe.count() }
                 GlasmioListRow(
                     "切换闪烁记录",
                     detail = if (probeCount == 0) "无" else "$probeCount 条",
                     showTopSeparator = false,
-                    onClick = { probeExpanded = !probeExpanded },
+                    onClick = { logViewer = "probe" },
                 )
-                if (probeExpanded) {
-                    val probeText = remember(probeTick) { FlickerProbe.report() }
-                    androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text(
-                            probeText,
-                            color = colors.secondaryContent,
-                            style = GlasmioTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                        )
-                    }
-                    GlasmioListRow(
-                        "复制报告",
-                        onClick = {
-                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                                as android.content.ClipboardManager
-                            clipboard.setPrimaryClip(
-                                android.content.ClipData.newPlainText("nilbooru flicker probe", probeText),
-                            )
-                            showMessage("闪烁报告已复制")
-                        },
-                    )
-                    GlasmioListRow(
-                        "清空记录",
-                        onClick = {
-                            FlickerProbe.clear()
-                            probeTick++
-                        },
-                    )
-                }
             }
             Footer("切 tab/排序/筛选时自动逐帧记录 1.5 秒：空帧=新流首帧无数据，帧间隔大=掉帧。切完回这里复制报告。")
 
@@ -1281,6 +1213,86 @@ fun SettingsScreen(
             }
             ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
             ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
+            }
+        }
+        // 日志子页（崩溃/闪烁共用）：复制/分享/清空固定顶部不随日志滚动，
+        // 日志 LazyColumn 逐行虚拟化，不全量 Text 渲染
+        BackHandler(enabled = logViewer != null) { logViewer = null }
+        logViewer?.let { kind ->
+            val isCrash = kind == "crash"
+            val logText = remember(kind, crashTick, probeTick) {
+                if (isCrash) CrashLog.latestText(context).orEmpty() else FlickerProbe.report()
+            }
+            val logLines = remember(logText) { logText.lines() }
+            Box(Modifier.fillMaxSize().background(colors.groupedBackground)) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlasmioIconButton(onClick = { logViewer = null }) {
+                            SfIcon("chevron.left", contentDescription = "返回设置")
+                        }
+                        Spacer(Modifier.size(12.dp))
+                        Text(
+                            if (isCrash) "崩溃日志" else "闪烁探针报告",
+                            style = GlasmioTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GlasmioButton(
+                            onClick = {
+                                copyLogText(
+                                    context,
+                                    if (isCrash) "nilbooru crash log" else "nilbooru flicker probe",
+                                    logText,
+                                    showMessage,
+                                )
+                            },
+                            size = GlasmioButtonSize.Small,
+                        ) { Text("复制全文") }
+                        GlasmioButton(
+                            onClick = { shareLogText(context, logText, if (isCrash) "分享崩溃日志" else "分享闪烁报告") },
+                            size = GlasmioButtonSize.Small,
+                        ) { Text("分享") }
+                        GlasmioButton(
+                            onClick = {
+                                if (isCrash) { CrashLog.clear(context); crashTick++ }
+                                else { FlickerProbe.clear(); probeTick++ }
+                                logViewer = null
+                            },
+                            size = GlasmioButtonSize.Small,
+                        ) { Text("清空") }
+                    }
+                    Text(
+                        "共 ${logText.length} 字 / ${logLines.size} 行，复制为全文",
+                        color = colors.secondaryContent,
+                        style = GlasmioTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    )
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 16.dp, end = 16.dp, top = 4.dp,
+                            bottom = bottomContentPadding(),
+                        ),
+                    ) {
+                        items(logLines) { line ->
+                            Text(
+                                line.ifEmpty { " " },
+                                color = colors.secondaryContent,
+                                style = GlasmioTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1750,4 +1762,38 @@ private fun <T> FilterSegmentSection(
         modifier = Modifier.fillMaxWidth(),
         height = 38.dp,
     )
+}
+
+/** 分享日志全文（复制失败的兜底也走这里）。 */
+fun shareLogText(context: android.content.Context, text: String, title: String) {
+    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(android.content.Intent.EXTRA_TEXT, text)
+    }
+    context.startActivity(android.content.Intent.createChooser(intent, title))
+}
+
+/**
+ * 复制日志：setPrimaryClip 后回读校验长度，成功报字数；
+ * 失败（大文本超剪贴板限制/系统拒绝）明确提示并自动转分享，不静默假成功。
+ */
+fun copyLogText(
+    context: android.content.Context,
+    label: String,
+    text: String,
+    showMessage: (String) -> Unit,
+) {
+    val ok = runCatching {
+        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+        val back = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+        back != null && back.length == text.length
+    }.getOrDefault(false)
+    if (ok) {
+        showMessage("已复制全文（${text.length} 字）")
+    } else {
+        showMessage("复制失败，改用分享")
+        shareLogText(context, text, "分享日志")
+    }
 }
