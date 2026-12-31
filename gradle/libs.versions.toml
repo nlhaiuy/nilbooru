@@ -1,6 +1,6 @@
 [versions]
 # 2027-01-01 全部换最新稳定版；media3/room3/sqlite 现用 rc 线保留同线最新 rc
-agp = "9.5.3"
+agp = "9.4.1" # 最新稳定 9.5.3 与 Glasmio 子模块内钉的 AGP 9.4.1 不兼容（AgpVersionCompatibilityRule，CI run 205 实证），待 Glasmio 更新
 kotlin = "2.5.0"
 compose-bom = "2026.12.00"
 activity = "1.13.1"
