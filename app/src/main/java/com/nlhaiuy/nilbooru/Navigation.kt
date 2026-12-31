@@ -155,7 +155,7 @@ fun rememberAppNavigationState(legacy: LegacyNavigationSnapshot): AppNavigationS
     }
     val galleryStack = rememberNavBackStack(*contentSeed(HomeTab.GALLERY))
     val favStack = rememberNavBackStack(*contentSeed(HomeTab.FAV))
-    val settingsStack = rememberNavBackStack<NavKey>(SettingsRootKey)
+    val settingsStack = rememberNavBackStack(SettingsRootKey)
     val topLevelState = rememberSaveable {
         mutableStateOf(
             if (legacy.settingsOpen) {
