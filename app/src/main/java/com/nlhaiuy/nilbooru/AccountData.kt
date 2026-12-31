@@ -562,26 +562,12 @@ suspend fun DataRepository.syncAccount(): Boolean = accountMutex.withLock {
                 val local = dao.blacklist().map { it.tag }.toSet()
                 val remoteTags = profile.blacklistedTags.toSet()
                 val merged = local + remoteTags
-                db.useWriterConnection { connection ->
-                    connection.immediateTransaction {
-                        dao.deleteAllBlacklist()
-                        dao.upsertBlacklist(
-                            merged.map {
-                                BlacklistEntity(it, dirty = merged != remoteTags)
-                            },
-                        )
-                        // 合并结果还没推上服务器前 dirty=1，推失败留待补推，
-                        // 不会因本地已合并就误判已同步
-                        dao.putMeta(
-                            DataMetaEntity(
-                                META_BLACKLIST_DIRTY,
-                                if (merged != remoteTags) "1" else "0",
-                            ),
-                        )
-                    }
-                }
-                if (merged != remoteTags) {
-                    val pushed = runCatching {
+                // 先推后写、只写一次：黑名单表在 feed 分页查询里，
+                // 任何写入都使 PagingSource 失效重建，滑动中跳位；
+                // 无变化（本地=合并=远程）不写表
+                var pushed = merged == remoteTags
+                if (!pushed) {
+                    pushed = runCatching {
                         api.updateUser(
                             profile.id,
                             mapOf(
@@ -590,18 +576,24 @@ suspend fun DataRepository.syncAccount(): Boolean = accountMutex.withLock {
                             auth,
                         )
                     }.isSuccess
-                    if (pushed) {
-                        db.useWriterConnection { connection ->
-                            connection.immediateTransaction {
-                                dao.deleteAllBlacklist()
-                                dao.upsertBlacklist(
-                                    merged.map { BlacklistEntity(it, dirty = false) },
-                                )
-                                dao.putMeta(DataMetaEntity(META_BLACKLIST_DIRTY, "0"))
-                            }
+                    if (!pushed) allOk = false
+                }
+                if (merged != local || !pushed) {
+                    db.useWriterConnection { connection ->
+                        connection.immediateTransaction {
+                            dao.deleteAllBlacklist()
+                            dao.upsertBlacklist(
+                                merged.map { BlacklistEntity(it, dirty = !pushed) },
+                            )
+                            // 推失败 dirty=1 留待补推，不会因本地已合并
+                            // 就误判已同步
+                            dao.putMeta(
+                                DataMetaEntity(
+                                    META_BLACKLIST_DIRTY,
+                                    if (pushed) "0" else "1",
+                                ),
+                            )
                         }
-                    } else {
-                        allOk = false
                     }
                 }
             }

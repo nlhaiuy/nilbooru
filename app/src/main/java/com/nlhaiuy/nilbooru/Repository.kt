@@ -703,10 +703,11 @@ class DataRepository(
                 // pageSize = Danbooru 单页条数，RemoteMediator 一页
                 // 网络请求正好填一页（官方：pageSize 是单次加载量）
                 pageSize = FEED_PAGE_SIZE,
-                // initialLoadSize 官方默认 3*pageSize；这里首屏只从
-                // Room 读、网络 REFRESH 只拉一页，读 3 页缓存无收益
-                // 只多解码，故与 pageSize 等量（声明偏离默认及原因）
-                initialLoadSize = FEED_PAGE_SIZE,
+                // initialLoadSize 用官方默认 3*pageSize：Room 写库
+                // （APPEND/黑名单变化）使 PagingSource 失效重建时，
+                // 新一代以锚点为中心一次载入 3 页，条目数不回落
+                // 到 1 页、滚动位置不跳（探针 2026-12-31：曾设
+                // =pageSize，滑动中条目数 120->40、index 51->12）
                 // prefetchDistance 官方默认 = pageSize；网格 2 列，
                 // 距尾 20 条（约 10 行）开始 APPEND，网络一页 40 条
                 // 到达前不触底，又不像 40 那样过早请求（自估，声明）
