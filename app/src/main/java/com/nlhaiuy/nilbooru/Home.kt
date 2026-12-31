@@ -103,8 +103,6 @@ import io.github.neoruaa.glasmio.preference.GlasmioPreferenceGroupTitle
 import io.github.neoruaa.glasmio.preference.GlasmioSwitchPreference
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -581,18 +579,9 @@ private fun PostCard(
             // crossfade（全局已关，这里显式）；加载失败显示文字，
             // 不永久转圈/空白
             var loadFailed by remember(post.id) { mutableStateOf(false) }
-            val gridContext = LocalContext.current
-            // 请求 remember 稳定 + placeholderMemoryCacheKey 同键：
-            // 切排序/筛选回来内存缓存命中时首帧直显，不闪占位
-            val gridRequest = remember(post.id, gridUrl) {
-                ImageRequest.Builder(gridContext)
-                    .data(gridUrl)
-                    .memoryCacheKey("post-${post.id}-grid")
-                    .placeholderMemoryCacheKey("post-${post.id}-grid")
-                    .diskCacheKey("post-${post.id}-grid")
-                    .crossfade(false)
-                    .build()
-            }
+            // Coil 规范请求（ImageRequests.kt）：显式稳定尺寸 +
+            // INEXACT + 实际缓存键占位，切排序回来内存命中首帧直显
+            val gridRequest = rememberGridImageRequest(post)
             AsyncImage(
                 model = gridRequest,
                 contentDescription = null,
@@ -605,7 +594,8 @@ private fun PostCard(
                     loadFailed = true
                     FlickerProbe.cardState(post.id, FlickerProbe.ImgState.ERROR)
                 },
-                onSuccess = {
+                onSuccess = { state ->
+                    GridImageCacheKeys.put(post.id, state.result.memoryCacheKey)
                     loadFailed = false
                     FlickerProbe.cardState(post.id, FlickerProbe.ImgState.SHOWN)
                 },

@@ -108,8 +108,6 @@ import io.github.neoruaa.glasmio.ui.GlasmioSlider
 import io.github.neoruaa.glasmio.ui.GlasmioTextField
 import io.github.neoruaa.glasmio.scaffold.GlasmioProgressIndicator
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -765,14 +763,7 @@ private fun StaticPage(
                 // 占位直接用网格已解码的同一张图（同缓存键、无交叉淡化），
                 // 转场首帧就有图，不闪底色。
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(thumb)
-                        .memoryCacheKey("post-${post.id}-grid")
-                        .placeholderMemoryCacheKey("post-${post.id}-grid")
-                        .diskCacheKey("post-${post.id}-grid")
-                        .placeholderMemoryCacheKey("post-${post.id}-grid")
-                        .crossfade(false)
-                        .build(),
+                    model = rememberGridImageRequest(post),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -781,18 +772,7 @@ private fun StaticPage(
         }
         if (url != null) {
             ZoomableAsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(url)
-                    // 查看器主图键按档位分：sample/original 不串缓存
-                    .memoryCacheKey(
-                        "post-${post.id}-${if (originalRequested) "original" else "sample"}",
-                    )
-                    .diskCacheKey(
-                        "post-${post.id}-${if (originalRequested) "original" else "sample"}",
-                    )
-                    .placeholderMemoryCacheKey("post-${post.id}-grid")
-                    .crossfade(false)
-                    .build(),
+                model = viewerImageRequest(context, post, url, originalRequested),
                 contentDescription = null,
                 state = imageState,
                 modifier = Modifier.fillMaxSize(),
@@ -831,13 +811,7 @@ private fun GifPage(
     Box(Modifier.fillMaxSize().clickable { onTap() }) {
         post.gridUrl?.let { placeholder ->
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(placeholder)
-                    .memoryCacheKey("post-${post.id}-grid")
-                    .placeholderMemoryCacheKey("post-${post.id}-grid")
-                    .diskCacheKey("post-${post.id}-grid")
-                    .crossfade(false)
-                    .build(),
+                model = rememberGridImageRequest(post),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -845,13 +819,7 @@ private fun GifPage(
         }
         post.originalUrl?.let { gif ->
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(gif)
-                    .memoryCacheKey("post-${post.id}-original")
-                    .placeholderMemoryCacheKey("post-${post.id}-original")
-                    .diskCacheKey("post-${post.id}-original")
-                    .crossfade(false)
-                    .build(),
+                model = viewerImageRequest(context, post, gif, original = true),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -880,13 +848,7 @@ private fun UgoiraPage(
         val image = post.gridUrl
         if (image != null) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(image)
-                    .memoryCacheKey("post-${post.id}-grid")
-                    .placeholderMemoryCacheKey("post-${post.id}-grid")
-                    .diskCacheKey("post-${post.id}-grid")
-                    .crossfade(false)
-                    .build(),
+                model = rememberGridImageRequest(post),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -1075,14 +1037,7 @@ private fun VideoPage(
         ) {
             post.gridUrl?.let { poster ->
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(poster)
-                        .memoryCacheKey("post-${post.id}-grid")
-                        .placeholderMemoryCacheKey("post-${post.id}-grid")
-                        .diskCacheKey("post-${post.id}-grid")
-                        .placeholderMemoryCacheKey("post-${post.id}-grid")
-                        .crossfade(false)
-                        .build(),
+                    model = rememberGridImageRequest(post),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
