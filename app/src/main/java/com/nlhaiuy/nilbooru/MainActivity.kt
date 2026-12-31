@@ -288,16 +288,25 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     }.toMap()
     val toastMessage = state.toastMessage
 
-    // 每 tab 一条分页流、两个 LazyPagingItems 常驻收集（场景保留）：
-    // 切 tab 只换读哪一份，两份数据都已就绪，首帧即该 tab 列表，
-    // 不再是上一 tab 条目数/未就绪空表头（探针实测根源）。
-    // 网格与查看器读当前 tab 同一个 LazyPagingItems，单一数据源，
+    // 每保留场景一条分页流、各 LazyPagingItems 常驻收集（场景保留）：
+    // 图库四排序各一份 + 图库搜索一份 + 收藏一份。切排序/切 tab/
+    // 进出搜索只换读哪一份，已访问场景数据都已就绪，首帧即该场景
+    // 列表与原滚动位置，不重新请求、不回顶。未访问排序流未 load，
+    // 收集的是空流，首次切到才请求。
+    // 网格与查看器读当前场景同一个 LazyPagingItems，单一数据源，
     // 点卡片下标与查看器页码恒指同一帖，shared transition key 对齐；
-    // 只组合当前 tab 网格，共享 key 不重复。
-    val galleryItems = vm.galleryFeed.pagingData.collectAsLazyPagingItems()
+    // 只组合当前场景网格，共享 key 不重复。
+    val gallerySortItems = GallerySort.entries.associateWith { sortEntry ->
+        vm.gallerySortFeeds.getValue(sortEntry).pagingData.collectAsLazyPagingItems()
+    }
+    val gallerySearchItems = vm.gallerySearchFeed.pagingData.collectAsLazyPagingItems()
     val favItems = vm.favFeed.pagingData.collectAsLazyPagingItems()
     val feed = vm.activeFeed(state)
-    val pagingItems = if (tab == HomeTab.FAV) favItems else galleryItems
+    val pagingItems = when {
+        tab == HomeTab.FAV -> favItems
+        state.galleryFeedIsSearch -> gallerySearchItems
+        else -> gallerySortItems.getValue(sort)
+    }
     // 闪烁探针：网格条目数供逐帧采样（空帧判读）
     SideEffect { FlickerProbe.itemCount = pagingItems.itemCount }
 
@@ -320,23 +329,12 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
 
     val showMessage: (String) -> Unit = { vm.showToast(it) }
 
-    /**
-     * 条件切换（排序/筛选/执行搜索）加载新 feed 并回顶。
-     * 必须先清掉该 feed key 在 SaveableStateHolder 里的旧滚动状态：
-     * 切回曾看过的条件时，rememberSaveable 恢复值会覆盖
-     * rememberLazyStaggeredGridState 的初始值（已清零的 SavedState），
-     * 旧位置与回顶请求反复拉扯，卡片进出组合致图片重载闪烁
-     * （探针实测：顶部切排序 index 跳变 6-9 次、窗口末非顶部）。
-     * 清状态后新滚动状态以 0 创建，首帧即顶部，无拉扯。
-     * 加载中切换同理：flatMapLatest 作废旧流，旧数据不回写。
-     */
-    fun loadFeedAtTop(query: FeedQuery, owner: HomeTab) {
-        val key = "${owner.name}\n${query.tagsQuery}"
-        gridStateHolder.removeState(key)
-        vm.saveGridScroll(key, 0, 0)
-        vm.loadFeed(query, owner = owner)
-        vm.scrollFeedToTop(key)
-    }
+    // 条件切换分工（规范保留接法）：
+    // 切排序 = 切到该排序的保留场景（独立流 + 独立滚动状态），
+    //   切回恢复已加载页与原位置，不清状态、不回顶、不重新请求；
+    // 改筛选/执行新搜索 = 新条件新 feed，查询串变化使滚动 key
+    //   变化，新场景从顶部开始，旧条件场景状态不带过来；
+    // 重复执行完全相同的搜索 = 同一 feed，保留位置（去重不重发）。
 
     fun openPost(index: Int) {
         vm.update {
@@ -380,11 +378,11 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 favSearchTags = if (tab == HomeTab.FAV) tags else it.favSearchTags,
             )
         }
-        // 执行新搜索回顶（该 feed 之前的位置不带过来）
-        loadFeedAtTop(query, owner = tab)
+        // 新搜索是新条件新 feed，从顶部开始
+        vm.loadFeed(query, owner = tab)
     }
 
-    /** 改筛选：存 Prefs，并按新筛选刷新当前图库/搜索 feed 回顶；收藏页不动。 */
+    /** 改筛选：存 Prefs，当前图库/搜索场景换新条件 feed 从顶部开始；收藏页不动。其余排序场景切到时才换新条件。 */
     fun applyFilter(updated: FeedFilter) {
         if (updated == filter) return
         FlickerProbe.mark("切筛选")
@@ -394,17 +392,22 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         when {
             searchTagsNow != null -> {
                 val query = searchQuery(searchTagsNow, updated, sort)
-                loadFeedAtTop(query, owner = tab)
+                vm.loadFeed(query, owner = tab)
             }
             tab != HomeTab.FAV && !feed.query.isSearch -> {
                 val query = queryForTab(tab, loginName, updated, sort)
-                loadFeedAtTop(query, owner = HomeTab.GALLERY)
+                vm.loadFeed(query, owner = HomeTab.GALLERY)
             }
             // 收藏页（分组/保存的搜索/我的收藏）不生效，不刷新
         }
     }
 
-    /** 切顶栏排序：存 Prefs，刷新当前图库/标签搜索 feed 回顶；收藏页不显示分段。 */
+    /**
+     * 切顶栏排序：存 Prefs。图库根切到该排序的保留场景，恢复已加载
+     * 页与滚动位置，不回顶不重新请求；标签搜索内改排序是新条件，
+     * 搜索场景换新查询从顶部开始。收藏页不显示分段（收藏内搜索除外，
+     * 同新条件处理）。
+     */
     fun applySort(updated: GallerySort) {
         if (updated == sort) return
         FlickerProbe.mark("切排序 ${sort.label}->${updated.label}")
@@ -414,11 +417,11 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         when {
             searchTagsNow != null -> {
                 val query = searchQuery(searchTagsNow, filter, updated)
-                loadFeedAtTop(query, owner = tab)
+                vm.loadFeed(query, owner = tab)
             }
             tab != HomeTab.FAV && !feed.query.isSearch -> {
                 val query = queryForTab(tab, loginName, filter, updated)
-                loadFeedAtTop(query, owner = HomeTab.GALLERY)
+                vm.loadFeed(query, owner = HomeTab.GALLERY)
             }
         }
     }
@@ -545,11 +548,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             FlickerProbe.scroll(index, offset)
                         }
                     }
-                    // 回顶请求（新搜索/改排序筛选/重按 tab）：只执行当前 feed 的
-                    // 回顶请求等新 feed 数据就绪再执行并消费：探针实测
-                    // 数据未到时 scrollToItem(0) 无效且请求被消费，随后
-                    // 保存的旧位置（index=31）恢复，画面跳到中段再回顶
-                    // 成闪烁/重影。itemCount>0 后执行，首帧即顶部。
+                    // 回顶请求只剩重按当前 tab（已在根动画回顶）：只执行
+                    // 当前 feed 的请求，等数据就绪再执行并消费。切排序/
+                    // 改筛选/新搜索都不发回顶——保留场景恢复原位置，
+                    // 新条件场景滚动 key 变化本身从顶部开始。
                     LaunchedEffect(scrollTopRequest, feedScrollKey, gridState, pagingItems.itemCount) {
                         val request = scrollTopRequest ?: return@LaunchedEffect
                         if (request.key == feedScrollKey && pagingItems.itemCount > 0) {

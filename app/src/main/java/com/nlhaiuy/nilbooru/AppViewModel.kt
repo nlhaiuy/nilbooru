@@ -104,19 +104,35 @@ class AppViewModel(
     }
 
     /**
-     * 每 tab 一条分页流挂 viewModelScope：配置变更不取消、不重建；
-     * 切 tab 只换界面读哪条流，两条流与各自 LazyPagingItems 都保留，
-     * 收藏流启动即预载，切过去/切回来首帧即有数据（官方多栈保留
-     * 状态接法的数据层等价物；网格场景只组合当前 tab，共享转场
-     * key 不重复，查看器读当前 tab 的同一份 items）。
+     * 每保留场景一条分页流挂 viewModelScope：图库四排序各一条、
+     * 图库标签搜索一条、收藏一条。配置变更不取消、不重建；切排序/
+     * 切 tab/进出搜索只换界面读哪条流，各流与各自 LazyPagingItems
+     * 都保留，切回恢复已加载页，不重新请求、不回顶（官方多栈保留
+     * 状态接法的数据层等价物；网格场景只组合当前场景，共享转场
+     * key 不重复，查看器读当前场景的同一份 items）。
+     * 排序流首次切到才 load（不预加载四份请求），之后保留；
+     * 改筛选后各排序流持旧条件查询，切到时 load 新条件才换流
+     * （新条件新 feed，滚动 key 随查询串变化从顶部开始）。
+     * 收藏流启动即预载（登录时），切过去首帧即有数据。
      */
-    val galleryFeed = FeedPager(viewModelScope, repository)
+    val gallerySortFeeds: Map<GallerySort, FeedPager> =
+        GallerySort.entries.associateWith { FeedPager(viewModelScope, repository) }
+    val gallerySearchFeed = FeedPager(viewModelScope, repository)
     val favFeed = FeedPager(viewModelScope, repository)
 
-    fun feedFor(tab: HomeTab): FeedPager =
-        if (tab == HomeTab.FAV) favFeed else galleryFeed
+    /** 图库当前场景的流：标签搜索一条，根 feed 按当前排序取对应保留流。 */
+    fun galleryFeedFor(state: AppUiState): FeedPager =
+        if (state.galleryFeedIsSearch) {
+            gallerySearchFeed
+        } else {
+            gallerySortFeeds.getValue(state.sort)
+        }
 
-    fun activeFeed(state: AppUiState = _uiState.value): FeedPager = feedFor(state.tab)
+    fun feedFor(tab: HomeTab, state: AppUiState = _uiState.value): FeedPager =
+        if (tab == HomeTab.FAV) favFeed else galleryFeedFor(state)
+
+    fun activeFeed(state: AppUiState = _uiState.value): FeedPager =
+        feedFor(state.tab, state)
     val tagData = TagDataController(appContext, viewModelScope)
     val updater = UpdateController(appContext, viewModelScope) { !_uiState.value.viewerOpen }
 
@@ -146,8 +162,9 @@ class AppViewModel(
     init {
         val restored = restoreState()
         _uiState = MutableStateFlow(restored)
-        // 两 tab feed 都恢复/预载：收藏流不等切过去才拉
-        galleryFeed.load(restored.galleryFeedQuery())
+        // 当前图库场景恢复、收藏流预载：收藏不等切过去才拉；
+        // 其余排序流首次切到才 load，之后保留
+        galleryFeedFor(restored).load(restored.galleryFeedQuery())
         if (restored.loginName != null) {
             favFeed.load(restored.favFeedQuery())
             startGroupsObservation(restored.loginName)
@@ -288,8 +305,11 @@ class AppViewModel(
     }
 
     /**
-     * 切某 tab 的 feed（搜索/分组/排序/筛选）：只换该 tab 的流，
-     * 另一 tab 场景原样保留；滚动位置按 feed key 独立保留。
+     * 切某 tab 的 feed（搜索/分组/排序/筛选）：只换该 tab 当前场景，
+     * 另一 tab 与图库各排序场景原样保留；滚动位置按 feed key 独立
+     * 保存/恢复。目标场景流 load 同一查询时 FeedPager 去重不重发，
+     * 已加载页原样保留（切回排序/退出搜索回根都是这条路径）；
+     * 查询变化（改筛选/新搜索/账号变化）才换内层流。
      */
     fun loadFeed(query: FeedQuery, owner: HomeTab = _uiState.value.tab) {
         update {
@@ -307,7 +327,12 @@ class AppViewModel(
                 )
             }
         }
-        feedFor(owner).load(query)
+        val pager = when {
+            owner == HomeTab.FAV -> favFeed
+            query.isSearch -> gallerySearchFeed
+            else -> gallerySortFeeds.getValue(_uiState.value.sort)
+        }
+        pager.load(query)
     }
 
     fun feedScrollKey(state: AppUiState = _uiState.value): String =
@@ -388,7 +413,7 @@ class AppViewModel(
             )
         }
         favFeed.load(favRoot)
-        galleryFeed.load(_uiState.value.galleryFeedQuery())
+        galleryFeedFor(_uiState.value).load(_uiState.value.galleryFeedQuery())
         startGroupsObservation(name)
         viewModelScope.launch {
             repository.clearPrivateCache(keepAuth = name)
@@ -416,7 +441,7 @@ class AppViewModel(
         // 收藏流清内存不留旧账号列表；图库换匿名 cacheKey 重拉
         favFeed.clear()
         groupsJob?.cancel()
-        galleryFeed.load(_uiState.value.galleryFeedQuery())
+        galleryFeedFor(_uiState.value).load(_uiState.value.galleryFeedQuery())
         viewModelScope.launch {
             // 退出清私有缓存（登录态 feed + 分组），匿名缓存保留；
             // 黑名单/保存的搜索是本地数据（并集同步语义）保留，声明如此

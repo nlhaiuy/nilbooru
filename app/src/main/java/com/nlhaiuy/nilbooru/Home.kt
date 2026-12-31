@@ -121,11 +121,15 @@ import kotlinx.coroutines.flow.flatMapLatest
 
 /**
  * feed 分页持有者（官方 Paging 接法）：一条常驻 PagingData 流。
- * 查询条件进 MutableStateFlow，flatMapLatest 切内层 feed 流——切排序/
- * 筛选/搜索/页时旧内层流被取消作废，不堆积；cachedIn 只挂一次，
- * 界面 collectAsLazyPagingItems 的实例不换，切换时旧列表保留到新
- * PagingData 就绪，不闪空。同一条件重复 load 不重发（StateFlow 去重
- * 加 currentKey 守卫，账号变化使 key 变化照常切换）。
+ * 每个保留场景（图库四排序各一、图库搜索一、收藏一，见
+ * AppViewModel）各持一个 FeedPager + 各自 LazyPagingItems 常驻收集：
+ * 切走不取消、切回恢复已加载页与滚动位置，不重新请求、不回顶
+ * （官方多栈保留状态接法的数据层等价物）。
+ * 本场景内换条件（改筛选/新搜索/账号变化）才 flatMapLatest 切内层
+ * 流，旧内层流取消作废不堆积；cachedIn 只挂一次，界面
+ * collectAsLazyPagingItems 的实例不换，换条件时旧列表保留到新
+ * PagingData 就绪，不闪空。同一条件重复 load 不重发（currentKey
+ * 守卫；账号变化使 key 变化照常切换）。
  * 加载/错误/到底全读 LazyPagingItems.loadState；网格与查看器读同一
  * 个 LazyPagingItems（单一数据源），这里不再抄第二份帖子列表。
  *
@@ -137,6 +141,10 @@ class FeedPager(
     private val repository: DataRepository,
 ) {
     var query by mutableStateOf(galleryQuery())
+        private set
+
+    /** 已 load 的查询；null = 从未访问（不预加载，首次切到才请求）。 */
+    var loadedQuery: FeedQuery? = null
         private set
 
     private val keys = MutableStateFlow<FeedKey?>(null)
@@ -151,6 +159,7 @@ class FeedPager(
 
     fun load(newQuery: FeedQuery) {
         query = newQuery
+        loadedQuery = newQuery
         val key = repository.feedKey(newQuery.tagsQuery)
         if (key == currentKey) return
         currentKey = key
@@ -160,6 +169,7 @@ class FeedPager(
     /** 退出登录清收藏 pager：流切空，不留旧账号列表在内存。 */
     fun clear() {
         currentKey = null
+        loadedQuery = null
         keys.value = null
     }
 }
