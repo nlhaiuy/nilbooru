@@ -546,9 +546,13 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         }
                     }
                     // 回顶请求（新搜索/改排序筛选/重按 tab）：只执行当前 feed 的
-                    LaunchedEffect(scrollTopRequest, feedScrollKey, gridState) {
+                    // 回顶请求等新 feed 数据就绪再执行并消费：探针实测
+                    // 数据未到时 scrollToItem(0) 无效且请求被消费，随后
+                    // 保存的旧位置（index=31）恢复，画面跳到中段再回顶
+                    // 成闪烁/重影。itemCount>0 后执行，首帧即顶部。
+                    LaunchedEffect(scrollTopRequest, feedScrollKey, gridState, pagingItems.itemCount) {
                         val request = scrollTopRequest ?: return@LaunchedEffect
-                        if (request.key == feedScrollKey) {
+                        if (request.key == feedScrollKey && pagingItems.itemCount > 0) {
                             if (request.animate) {
                                 gridState.animateScrollToItem(0)
                             } else {

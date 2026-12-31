@@ -79,7 +79,10 @@ fun gridImageRequest(
     .scale(Scale.FILL)
     .precision(Precision.INEXACT)
     .memoryCacheKey("post-${post.id}-grid")
-    .placeholderMemoryCacheKey(GridImageCacheKeys.get(post.id))
+    // 网格请求不设 placeholderMemoryCacheKey：占位与目标是同一张图，
+    // Coil 官方 FAQ 的占位键 recipe 用于不同请求（查看器用网格图占位）；
+    // 同请求自占位会先画占位 painter 再换成功 painter，尺寸/裁剪
+    // 不一致时双重绘制成重影。内存命中时请求本身首帧直显。
     .diskCacheKey("post-${post.id}-grid")
     .memoryCachePolicy(CachePolicy.ENABLED)
     .diskCachePolicy(CachePolicy.ENABLED)
