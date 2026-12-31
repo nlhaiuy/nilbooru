@@ -263,7 +263,6 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     val prefs = vm.prefs
     val repository = vm.repository
-    val feed = vm.feed
     val updater = vm.updater
     val tagData = vm.tagData
     SideEffect { vm.attachActivity(activity) }
@@ -276,7 +275,8 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     val searchTags = state.searchTags
     val filter = state.filter
     val sort = state.sort
-    val gallerySearchTags = state.gallerySearchTags
+    // 当前 tab 的标签搜索标签（每 tab 保留，与各自 feed 身份一致）
+    val gallerySearchTags = if (tab == HomeTab.FAV) state.favSearchTags else state.gallerySearchTags
     val viewerOpen = state.viewerOpen
     val loginName = state.loginName
     val blacklistTags = state.blacklistTags
@@ -287,10 +287,16 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     }.toMap()
     val toastMessage = state.toastMessage
 
-    // 单一数据源：网格与查看器读同一个 LazyPagingItems，不抄第二份列表，
-    // 点卡片的下标与查看器页码恒指同一帖，shared transition key 对齐。
-    // 分页流挂 viewModelScope（FeedPager），配置变更不取消。
-    val pagingItems = feed.pagingData.collectAsLazyPagingItems()
+    // 每 tab 一条分页流、两个 LazyPagingItems 常驻收集（场景保留）：
+    // 切 tab 只换读哪一份，两份数据都已就绪，首帧即该 tab 列表，
+    // 不再是上一 tab 条目数/未就绪空表头（探针实测根源）。
+    // 网格与查看器读当前 tab 同一个 LazyPagingItems，单一数据源，
+    // 点卡片下标与查看器页码恒指同一帖，shared transition key 对齐；
+    // 只组合当前 tab 网格，共享 key 不重复。
+    val galleryItems = vm.galleryFeed.pagingData.collectAsLazyPagingItems()
+    val favItems = vm.favFeed.pagingData.collectAsLazyPagingItems()
+    val feed = vm.activeFeed(state)
+    val pagingItems = if (tab == HomeTab.FAV) favItems else galleryItems
     // 闪烁探针：网格条目数供逐帧采样（空帧判读）
     SideEffect { FlickerProbe.itemCount = pagingItems.itemCount }
 
@@ -351,10 +357,11 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 sharedEnabled = false,
                 viewerOpen = false,
                 settingsOpen = false,
-                gallerySearchTags = tags,
+                gallerySearchTags = if (tab == HomeTab.FAV) it.gallerySearchTags else tags,
+                favSearchTags = if (tab == HomeTab.FAV) tags else it.favSearchTags,
             )
         }
-        vm.loadFeed(query)
+        vm.loadFeed(query, owner = tab)
         // 执行新搜索回顶（该 feed 之前的位置不带过来）
         vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
     }
@@ -369,12 +376,12 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         when {
             searchTagsNow != null -> {
                 val query = searchQuery(searchTagsNow, updated, sort)
-                vm.loadFeed(query)
+                vm.loadFeed(query, owner = tab)
                 vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
             }
             tab != HomeTab.FAV && !feed.query.isSearch -> {
                 val query = queryForTab(tab, loginName, updated, sort)
-                vm.loadFeed(query)
+                vm.loadFeed(query, owner = HomeTab.GALLERY)
                 vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
             }
             // 收藏页（分组/保存的搜索/我的收藏）不生效，不刷新
@@ -391,12 +398,12 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         when {
             searchTagsNow != null -> {
                 val query = searchQuery(searchTagsNow, filter, updated)
-                vm.loadFeed(query)
+                vm.loadFeed(query, owner = tab)
                 vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
             }
             tab != HomeTab.FAV && !feed.query.isSearch -> {
                 val query = queryForTab(tab, loginName, filter, updated)
-                vm.loadFeed(query)
+                vm.loadFeed(query, owner = HomeTab.GALLERY)
                 vm.scrollFeedToTop("${tab.name}\n${query.tagsQuery}")
             }
         }
@@ -428,11 +435,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         searchPanelOpen = false,
                         settingsOpen = false,
                         tab = HomeTab.FAV,
-                        gallerySearchTags = null,
                     )
                 }
-                // 切到收藏恢复收藏 feed 自己的滚动位置，不回顶
-                vm.loadFeed(queryForTab(HomeTab.FAV, loginName, filter, sort))
+                // 收藏流已预载/保留：只切 tab，场景与滚动位置原样恢复，
+                // 不换流、不回顶（此前每次切都 loadFeed 换流致首帧闪烁）
             } else {
                 vm.update { it.copy(searchPanelOpen = false, settingsOpen = false) }
             }
@@ -447,8 +453,11 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     /** 回当前 tab 的根 feed（退出搜索/分组/保存的搜索），恢复根 feed 滚动位置。 */
     fun exitSearch() {
         FlickerProbe.mark("退出搜索回根")
-        vm.update { it.copy(gallerySearchTags = null) }
-        vm.loadFeed(queryForTab(tab, loginName, filter, sort))
+        vm.update {
+            if (tab == HomeTab.FAV) it.copy(favSearchTags = null)
+            else it.copy(gallerySearchTags = null)
+        }
+        vm.loadFeed(queryForTab(tab, loginName, filter, sort), owner = tab)
     }
 
     BackHandler(enabled = settingsOpen) { vm.update { it.copy(settingsOpen = false) } }
@@ -590,6 +599,11 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             entity.latestId?.let { entity.query to it }
                         }.toMap(),
                         onCheckBadges = { vm.checkBadges() },
+                        favGroups = state.favGroups,
+                        favGroupsLoaded = state.favGroupsLoaded,
+                        favGroupsLoadFailed = state.favGroupsLoadFailed,
+                        onRetryFavGroups = { vm.refreshFavGroups(force = true) },
+                        savedTagInfos = state.savedTagInfos,
                         repository = repository,
                         onSaveSearch = { saved ->
                             if (saved !in savedSearches) vm.addSavedSearch(saved)
@@ -599,7 +613,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         onBrowseGroup = { groupId, name ->
                             // 分组在收藏页内打开，返回落点仍是收藏；
                             // 用 favgroup:<id> 查，不靠名字解析
-                            vm.update { it.copy(tab = HomeTab.FAV, gallerySearchTags = null) }
+                            vm.update { it.copy(tab = HomeTab.FAV, favSearchTags = null) }
                             // 分组 feed 独立滚动状态，再次打开恢复上次位置
                             vm.loadFeed(
                                 FeedQuery(
@@ -607,6 +621,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                                     title = name,
                                     isSearch = true,
                                 ),
+                                owner = HomeTab.FAV,
                             )
                         },
                         onOpenSavedSearch = { saved ->
@@ -616,12 +631,13 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                                     tab = HomeTab.FAV,
                                     settingsOpen = false,
                                     searchPanelOpen = false,
-                                    gallerySearchTags = null,
+                                    favSearchTags = null,
                                 )
                             }
                             // 保存的搜索在收藏页内，筛选不生效；独立滚动状态恢复位置
                             vm.loadFeed(
                                 searchQuery(splitSearchQuery(saved), FeedFilter(), GallerySort.LATEST),
+                                owner = HomeTab.FAV,
                             )
                         },
                         showMessage = showMessage,
@@ -679,13 +695,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 },
                 onLogin = { name, key -> vm.onLogin(name, key) },
                 onLogout = {
+                    // VM 内：收藏流清内存、图库换匿名 cacheKey 重拉
                     vm.onLogout()
                     if (tab == HomeTab.FAV) {
-                        vm.update { it.copy(tab = HomeTab.GALLERY, gallerySearchTags = null) }
-                        vm.loadFeed(galleryQuery(sort, filter))
-                    } else {
-                        // 当前 feed 换匿名 cacheKey 重拉，不看旧账号缓存
-                        vm.reloadCurrentFeed()
+                        vm.update { it.copy(tab = HomeTab.GALLERY) }
                     }
                     showMessage("已退出登录")
                 },
@@ -805,15 +818,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             }
                             when {
                                 tab == HomeTab.FAV -> {
-                                    vm.update {
-                                        it.copy(
-                                            tab = HomeTab.GALLERY,
-                                            gallerySearchTags = null,
-                                        )
-                                    }
-                                    vm.loadFeed(
-                                        queryForTab(HomeTab.GALLERY, loginName, filter, sort),
-                                    )
+                                    // 图库流保留：只切 tab，场景/滚动原样恢复；
+                                    // gallerySearchTags 与图库 feed 身份一致保留，
+                                    // 不再切回就丢搜索场景重拉根 feed
+                                    vm.update { it.copy(tab = HomeTab.GALLERY) }
                                 }
                                 wasSettings -> Unit // 从设置返回图库，不回顶
                                 feed.query.isSearch -> exitSearch()

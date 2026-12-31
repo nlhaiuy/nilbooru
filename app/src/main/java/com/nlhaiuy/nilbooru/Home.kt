@@ -153,6 +153,12 @@ class FeedPager(
         currentKey = key
         keys.value = key
     }
+
+    /** 退出登录清收藏 pager：流切空，不留旧账号列表在内存。 */
+    fun clear() {
+        currentKey = null
+        keys.value = null
+    }
 }
 
 /** peek 的越界安全版：列表收缩瞬间下标可能超界，返回 null 不崩。 */
@@ -200,6 +206,12 @@ fun HomeScreen(
     savedNewLowerBounds: Map<String, Boolean> = emptyMap(),
     savedLatestIds: Map<String, Long> = emptyMap(),
     onCheckBadges: () -> Unit = {},
+    // 收藏表头数据由 ViewModel 预载/保留，切 tab 首帧即有，不在组合里现查
+    favGroups: List<FavoriteGroup> = emptyList(),
+    favGroupsLoaded: Boolean = false,
+    favGroupsLoadFailed: Boolean = false,
+    onRetryFavGroups: () -> Unit = {},
+    savedTagInfos: Map<String, TagInfo> = emptyMap(),
     repository: DataRepository,
     loginName: String? = null,
     onBrowseGroup: (Long, String) -> Unit = { _, _ -> },
@@ -289,6 +301,10 @@ fun HomeScreen(
                                 loginName!!,
                                 onBrowseGroup,
                                 showMessage,
+                                groups = favGroups,
+                                loaded = favGroupsLoaded,
+                                loadFailed = favGroupsLoadFailed,
+                                onRetry = onRetryFavGroups,
                             )
                         }
                     }
@@ -306,6 +322,7 @@ fun HomeScreen(
                                 onOpenSavedSearch = onOpenSavedSearch,
                                 onDeleteSavedSearch = onDeleteSavedSearch,
                                 loginName = loginName,
+                                tagInfos = savedTagInfos,
                             )
                         }
                     }
@@ -1333,7 +1350,7 @@ private fun BlacklistChip(label: String, onDelete: () -> Unit) {
 }
 
 /** 查询串里可译的标签名：去掉 -/~ 前缀，metatag（含冒号）不译。 */
-private fun queryTagNames(query: String): List<String> =
+internal fun queryTagNames(query: String): List<String> =
     splitSearchQuery(query).mapNotNull { token ->
         val name = token.trimStart('-', '~')
         name.takeIf { it.isNotEmpty() && ':' !in it }
@@ -1366,14 +1383,9 @@ private fun SavedSearchSection(
     onOpenSavedSearch: (String) -> Unit,
     onDeleteSavedSearch: (String) -> Unit,
     loginName: String?,
+    // 中文名由 ViewModel 预载保留：切 tab 不再原名->中文闪一下
+    tagInfos: Map<String, TagInfo> = emptyMap(),
 ) {
-    var tagInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
-    LaunchedEffect(savedSearches, tagData.readyVersion) {
-        val names = savedSearches.flatMap { queryTagNames(it) }.distinct()
-        tagInfos = if (names.isEmpty()) emptyMap() else withContext(Dispatchers.IO) {
-            runCatching { tagData.lookup(names) }.getOrDefault(emptyMap())
-        }
-    }
     // 角标读 Room，检查限频 5 分钟（repository 内），进收藏页不反复请求
     LaunchedEffect(savedSearches, loginName) {
         if (savedSearches.isNotEmpty()) onCheckBadges()
@@ -1430,26 +1442,16 @@ private fun FavoriteGroupManageSection(
     loginName: String,
     onBrowseGroup: (Long, String) -> Unit,
     showMessage: (String) -> Unit,
+    // 分组由 ViewModel 预载/保留（Room 观察 + 过期刷新都在 VM），
+    // 切 tab 首帧即有分组，不再每次进收藏页从「加载中」重建
+    groups: List<FavoriteGroup> = emptyList(),
+    loaded: Boolean = false,
+    loadFailed: Boolean = false,
+    onRetry: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    // 分组读 Room 本地，过期才后台刷新写库；断网显示缓存
-    var groups by remember { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
-    var loaded by remember { mutableStateOf(false) }
-    var loadFailed by remember { mutableStateOf(false) }
-    var reloadKey by remember { mutableStateOf(0) }
     var renamingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var renameInput by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(loginName) {
-        repository.observeGroups(loginName).collect {
-            groups = it
-            if (it.isNotEmpty()) loaded = true
-        }
-    }
-    LaunchedEffect(loginName, reloadKey) {
-        val ok = repository.refreshGroups(loginName, force = reloadKey > 0)
-        loadFailed = !ok && groups.isEmpty()
-        loaded = true
-    }
     Column {
         GlasmioPreferenceGroupTitle("收藏分组")
         GlasmioGroupedList {
@@ -1460,7 +1462,7 @@ private fun FavoriteGroupManageSection(
                     "加载失败，点按重试",
                     titleColor = GlasmioTheme.colors.destructive,
                     showTopSeparator = false,
-                    onClick = { reloadKey++ },
+                    onClick = onRetry,
                 )
             } else if (groups.isEmpty()) {
                 GlasmioListRow("暂无分组，在详情里新建", showTopSeparator = false, showDisclosure = false)

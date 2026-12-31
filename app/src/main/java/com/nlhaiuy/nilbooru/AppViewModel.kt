@@ -12,8 +12,12 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,9 +52,22 @@ data class AppUiState(
     val sort: GallerySort = GallerySort.LATEST,
     /** 当前 feed 若是标签搜索的标签串；分组/保存的搜索/收藏流为 null。 */
     val gallerySearchTags: List<String>? = null,
-    val feedTagsQuery: String = "",
-    val feedTitle: String = "",
-    val feedIsSearch: Boolean = false,
+    val favSearchTags: List<String>? = null,
+    // 每 tab 独立 feed 身份（多栈保留）：切 tab 不换流、不丢各自
+    // 搜索/分组场景，回来首帧即原列表（探针实测单流切 tab 首帧
+    // 是上一 tab 的条目数、收藏未就绪、回图库 n=1 持续约 80ms）
+    val galleryFeedTagsQuery: String = "",
+    val galleryFeedTitle: String = "",
+    val galleryFeedIsSearch: Boolean = false,
+    val favFeedTagsQuery: String = "",
+    val favFeedTitle: String = "",
+    val favFeedIsSearch: Boolean = false,
+    /** 收藏分组预载（Room 观察），切收藏页首帧即有。 */
+    val favGroups: List<FavoriteGroup> = emptyList(),
+    val favGroupsLoaded: Boolean = false,
+    val favGroupsLoadFailed: Boolean = false,
+    /** 保存的搜索中文名预载，切收藏页不闪原名。 */
+    val savedTagInfos: Map<String, TagInfo> = emptyMap(),
     val viewerOpen: Boolean = false,
     val viewerIndex: Int = 0,
     val viewerPostId: Long? = null,
@@ -86,8 +103,20 @@ class AppViewModel(
         if (name != null && key != null) name to key else null
     }
 
-    /** 分页流挂 viewModelScope：配置变更不取消、不重建。 */
-    val feed = FeedPager(viewModelScope, repository)
+    /**
+     * 每 tab 一条分页流挂 viewModelScope：配置变更不取消、不重建；
+     * 切 tab 只换界面读哪条流，两条流与各自 LazyPagingItems 都保留，
+     * 收藏流启动即预载，切过去/切回来首帧即有数据（官方多栈保留
+     * 状态接法的数据层等价物；网格场景只组合当前 tab，共享转场
+     * key 不重复，查看器读当前 tab 的同一份 items）。
+     */
+    val galleryFeed = FeedPager(viewModelScope, repository)
+    val favFeed = FeedPager(viewModelScope, repository)
+
+    fun feedFor(tab: HomeTab): FeedPager =
+        if (tab == HomeTab.FAV) favFeed else galleryFeed
+
+    fun activeFeed(state: AppUiState = _uiState.value): FeedPager = feedFor(state.tab)
     val tagData = TagDataController(appContext, viewModelScope)
     val updater = UpdateController(appContext, viewModelScope) { !_uiState.value.viewerOpen }
 
@@ -111,26 +140,33 @@ class AppViewModel(
 
     private var toastJob: Job? = null
     private var syncJob: Job? = null
+    private var groupsJob: Job? = null
+    private var savedTagInfosJob: Job? = null
 
     init {
         val restored = restoreState()
         _uiState = MutableStateFlow(restored)
-        // 恢复当前 feed（进程回收后回到原 tab/搜索/分组/收藏流）
-        feed.load(
-            FeedQuery(
-                tagsQuery = restored.feedTagsQuery,
-                title = restored.feedTitle,
-                isSearch = restored.feedIsSearch,
-            ),
-        )
+        // 两 tab feed 都恢复/预载：收藏流不等切过去才拉
+        galleryFeed.load(restored.galleryFeedQuery())
+        if (restored.loginName != null) {
+            favFeed.load(restored.favFeedQuery())
+            startGroupsObservation(restored.loginName)
+        }
         viewModelScope.launch {
             repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
             launch { repository.observeBlacklist().collect { tags -> update { it.copy(blacklistTags = tags) } } }
             launch {
                 repository.observeSavedSearches().collect { entities ->
                     update { it.copy(savedEntities = entities) }
+                    refreshSavedTagInfos()
                 }
             }
+            // 标签数据就绪/更新后重查保存的搜索中文名（预载保留）
+            launch {
+                snapshotFlow { tagData.readyVersion }.collect { refreshSavedTagInfos() }
+            }
+            // 角标预检（repository 内 5 分钟限频），进收藏页不现查
+            launch { repository.checkSavedBadges() }
             launch {
                 repository.observeSyncPendingCount().collect { count ->
                     update { it.copy(syncPendingCount = count) }
@@ -158,16 +194,35 @@ class AppViewModel(
         val loginName = prefs.loginName
         // 收藏页恢复但已退出登录：回图库根，不停在无账号的收藏流
         val effectiveTab = if (tab == HomeTab.FAV && loginName == null) HomeTab.GALLERY else tab
-        val savedQuery = handle.get<String>(KEY_FEED_QUERY)
-        val initialQuery = when {
-            effectiveTab != tab -> galleryQuery(sort, filter)
-            savedQuery != null -> FeedQuery(
-                tagsQuery = savedQuery,
-                title = handle.get<String>(KEY_FEED_TITLE) ?: "",
-                isSearch = handle.get<Boolean>(KEY_FEED_IS_SEARCH) ?: false,
-            )
-            effectiveTab == HomeTab.FAV -> favQuery(loginName ?: "")
-            else -> galleryQuery(sort, filter)
+        // 每 tab feed 身份：新 key 优先；旧单 feed key 归当时 tab，另一 tab 根 feed
+        fun restoredQuery(prefix: String, owner: HomeTab, root: FeedQuery): FeedQuery {
+            handle.get<String>("${prefix}_query")?.let { q ->
+                return FeedQuery(
+                    tagsQuery = q,
+                    title = handle.get<String>("${prefix}_title") ?: "",
+                    isSearch = handle.get<Boolean>("${prefix}_is_search") ?: false,
+                )
+            }
+            if (owner == effectiveTab) {
+                handle.get<String>(KEY_FEED_QUERY)?.let { q ->
+                    return FeedQuery(
+                        tagsQuery = q,
+                        title = handle.get<String>(KEY_FEED_TITLE) ?: "",
+                        isSearch = handle.get<Boolean>(KEY_FEED_IS_SEARCH) ?: false,
+                    )
+                }
+            }
+            return root
+        }
+        val galleryInitial = if (effectiveTab != tab) {
+            galleryQuery(sort, filter)
+        } else {
+            restoredQuery("gallery_feed", HomeTab.GALLERY, galleryQuery(sort, filter))
+        }
+        val favInitial = if (loginName == null) {
+            favQuery("")
+        } else {
+            restoredQuery("fav_feed", HomeTab.FAV, favQuery(loginName))
         }
         val searchInput = handle.get<String>(KEY_SEARCH_INPUT) ?: ""
         return AppUiState(
@@ -180,9 +235,13 @@ class AppViewModel(
             filter = filter,
             sort = sort,
             gallerySearchTags = handle.get<ArrayList<String>>(KEY_GALLERY_SEARCH_TAGS)?.toList(),
-            feedTagsQuery = initialQuery.tagsQuery,
-            feedTitle = initialQuery.title,
-            feedIsSearch = initialQuery.isSearch,
+            favSearchTags = handle.get<ArrayList<String>>("fav_search_tags")?.toList(),
+            galleryFeedTagsQuery = galleryInitial.tagsQuery,
+            galleryFeedTitle = galleryInitial.title,
+            galleryFeedIsSearch = galleryInitial.isSearch,
+            favFeedTagsQuery = favInitial.tagsQuery,
+            favFeedTitle = favInitial.title,
+            favFeedIsSearch = favInitial.isSearch,
             viewerOpen = handle.get<Boolean>(KEY_VIEWER_OPEN) ?: false,
             viewerIndex = handle.get<Int>(KEY_VIEWER_INDEX) ?: 0,
             viewerPostId = handle.get<Long>(KEY_VIEWER_POST_ID),
@@ -211,28 +270,48 @@ class AppViewModel(
         handle[KEY_FILTER] = state.filter.encode()
         handle[KEY_SORT] = state.sort.name
         handle[KEY_GALLERY_SEARCH_TAGS] = state.gallerySearchTags?.let { ArrayList(it) }
-        handle[KEY_FEED_QUERY] = state.feedTagsQuery
-        handle[KEY_FEED_TITLE] = state.feedTitle
-        handle[KEY_FEED_IS_SEARCH] = state.feedIsSearch
+        handle["fav_search_tags"] = state.favSearchTags?.let { ArrayList(it) }
+        handle["gallery_feed_query"] = state.galleryFeedTagsQuery
+        handle["gallery_feed_title"] = state.galleryFeedTitle
+        handle["gallery_feed_is_search"] = state.galleryFeedIsSearch
+        handle["fav_feed_query"] = state.favFeedTagsQuery
+        handle["fav_feed_title"] = state.favFeedTitle
+        handle["fav_feed_is_search"] = state.favFeedIsSearch
+        // 旧单 feed key 同步写当前 tab（降级兼容）
+        val active = state.activeFeedQuery()
+        handle[KEY_FEED_QUERY] = active.tagsQuery
+        handle[KEY_FEED_TITLE] = active.title
+        handle[KEY_FEED_IS_SEARCH] = active.isSearch
         handle[KEY_VIEWER_OPEN] = state.viewerOpen
         handle[KEY_VIEWER_INDEX] = state.viewerIndex
         handle[KEY_VIEWER_POST_ID] = state.viewerPostId
     }
 
-    /** 切 feed：状态与分页流一起换，滚动位置按 feed key 独立保留。 */
-    fun loadFeed(query: FeedQuery) {
+    /**
+     * 切某 tab 的 feed（搜索/分组/排序/筛选）：只换该 tab 的流，
+     * 另一 tab 场景原样保留；滚动位置按 feed key 独立保留。
+     */
+    fun loadFeed(query: FeedQuery, owner: HomeTab = _uiState.value.tab) {
         update {
-            it.copy(
-                feedTagsQuery = query.tagsQuery,
-                feedTitle = query.title,
-                feedIsSearch = query.isSearch,
-            )
+            if (owner == HomeTab.FAV) {
+                it.copy(
+                    favFeedTagsQuery = query.tagsQuery,
+                    favFeedTitle = query.title,
+                    favFeedIsSearch = query.isSearch,
+                )
+            } else {
+                it.copy(
+                    galleryFeedTagsQuery = query.tagsQuery,
+                    galleryFeedTitle = query.title,
+                    galleryFeedIsSearch = query.isSearch,
+                )
+            }
         }
-        feed.load(query)
+        feedFor(owner).load(query)
     }
 
     fun feedScrollKey(state: AppUiState = _uiState.value): String =
-        "${state.tab.name}\n${state.feedTagsQuery}"
+        "${state.tab.name}\n${state.activeFeedQuery().tagsQuery}"
 
     /** 该 feed 上次滚动位置（index to offset），界面创建滚动状态时作初始值。 */
     fun savedGridScroll(key: String): Pair<Int, Int> {
@@ -293,9 +372,24 @@ class AppViewModel(
     fun onLogin(name: String, key: String) {
         prefs.loginName = name
         prefs.apiKey = key
-        update { it.copy(loginName = name, syncFailed = false) }
-        // 当前 feed 换新账号的 cacheKey 重拉，旧账号私有缓存先清
-        reloadCurrentFeed()
+        // 收藏场景重置到新账号根并预载；图库场景保留、换账号 cacheKey 重拉
+        val favRoot = favQuery(name)
+        update {
+            it.copy(
+                loginName = name,
+                syncFailed = false,
+                favFeedTagsQuery = favRoot.tagsQuery,
+                favFeedTitle = favRoot.title,
+                favFeedIsSearch = false,
+                favSearchTags = null,
+                favGroups = emptyList(),
+                favGroupsLoaded = false,
+                favGroupsLoadFailed = false,
+            )
+        }
+        favFeed.load(favRoot)
+        galleryFeed.load(_uiState.value.galleryFeedQuery())
+        startGroupsObservation(name)
         viewModelScope.launch {
             repository.clearPrivateCache(keepAuth = name)
             repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
@@ -305,7 +399,24 @@ class AppViewModel(
 
     fun onLogout() {
         prefs.clearLogin()
-        update { it.copy(loginName = null, syncFailed = false) }
+        val favRoot = favQuery("")
+        update {
+            it.copy(
+                loginName = null,
+                syncFailed = false,
+                favFeedTagsQuery = favRoot.tagsQuery,
+                favFeedTitle = favRoot.title,
+                favFeedIsSearch = false,
+                favSearchTags = null,
+                favGroups = emptyList(),
+                favGroupsLoaded = false,
+                favGroupsLoadFailed = false,
+            )
+        }
+        // 收藏流清内存不留旧账号列表；图库换匿名 cacheKey 重拉
+        favFeed.clear()
+        groupsJob?.cancel()
+        galleryFeed.load(_uiState.value.galleryFeedQuery())
         viewModelScope.launch {
             // 退出清私有缓存（登录态 feed + 分组），匿名缓存保留；
             // 黑名单/保存的搜索是本地数据（并集同步语义）保留，声明如此
@@ -313,16 +424,60 @@ class AppViewModel(
         }
     }
 
-    /** 按当前凭据重算 cacheKey 重载当前 feed（登录/退出后调用）。 */
-    fun reloadCurrentFeed() {
-        val state = _uiState.value
-        feed.load(
-            FeedQuery(
-                tagsQuery = state.feedTagsQuery,
-                title = state.feedTitle,
-                isSearch = state.feedIsSearch,
-            ),
-        )
+    /** 收藏分组观察+刷新（预载保留）：登录时启动，退出取消。 */
+    private fun startGroupsObservation(owner: String) {
+        groupsJob?.cancel()
+        groupsJob = viewModelScope.launch {
+            launch {
+                repository.observeGroups(owner).collect { groups ->
+                    if (_uiState.value.loginName == owner) {
+                        update {
+                            it.copy(
+                                favGroups = groups,
+                                favGroupsLoaded = it.favGroupsLoaded || groups.isNotEmpty(),
+                            )
+                        }
+                    }
+                }
+            }
+            refreshFavGroups()
+        }
+    }
+
+    fun refreshFavGroups(force: Boolean = false) {
+        val owner = _uiState.value.loginName ?: return
+        viewModelScope.launch {
+            val ok = repository.refreshGroups(owner, force = force)
+            if (_uiState.value.loginName == owner) {
+                update {
+                    it.copy(
+                        favGroupsLoaded = true,
+                        favGroupsLoadFailed = !ok && it.favGroups.isEmpty(),
+                    )
+                }
+            }
+        }
+    }
+
+    /** 保存的搜索中文名预载：entities/标签数据变化时后台重查，界面只读。 */
+    private fun refreshSavedTagInfos() {
+        savedTagInfosJob?.cancel()
+        savedTagInfosJob = viewModelScope.launch {
+            val names = _uiState.value.savedEntities
+                .flatMap { queryTagNames(it.query) }.distinct()
+            val infos = if (names.isEmpty()) {
+                emptyMap()
+            } else {
+                try {
+                    withContext(Dispatchers.IO) { tagData.lookup(names) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyMap()
+                }
+            }
+            update { it.copy(savedTagInfos = infos) }
+        }
     }
 
     fun addSavedSearch(query: String) {
@@ -392,3 +547,14 @@ class AppViewModel(
         }
     }
 }
+
+
+/** 每 tab feed 身份 -> FeedQuery（状态层单一读法）。 */
+fun AppUiState.galleryFeedQuery(): FeedQuery =
+    FeedQuery(galleryFeedTagsQuery, galleryFeedTitle, galleryFeedIsSearch)
+
+fun AppUiState.favFeedQuery(): FeedQuery =
+    FeedQuery(favFeedTagsQuery, favFeedTitle, favFeedIsSearch)
+
+fun AppUiState.activeFeedQuery(): FeedQuery =
+    if (tab == HomeTab.FAV) favFeedQuery() else galleryFeedQuery()
