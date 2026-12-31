@@ -113,6 +113,13 @@ class Prefs(context: Context) {
             sp.edit().putBoolean(KEY_AUTO_UPDATE, value).apply()
         }
 
+    /** 闪烁探针开关（默认开，设置页可关，关时零记录）。 */
+    var flickerProbeEnabled: Boolean
+        get() = sp.getBoolean(KEY_FLICKER_PROBE, true)
+        set(value) {
+            sp.edit().putBoolean(KEY_FLICKER_PROBE, value).apply()
+        }
+
     /** 视频静音偏好（默认静音，跨视频记住）。 */
     var videoMuted: Boolean
         get() = sp.getBoolean(KEY_VIDEO_MUTED, true)
@@ -178,6 +185,7 @@ class Prefs(context: Context) {
         const val KEY_QUALITY_SAMPLE = "viewer_quality_sample"
         const val KEY_AUTO_UPDATE = "auto_update"
         const val KEY_VIDEO_MUTED = "video_muted"
+        const val KEY_FLICKER_PROBE = "flicker_probe_enabled"
         const val KEY_BLACKLIST = "blacklist_tags"
         const val KEY_SAVED_SEARCHES = "saved_searches"
         const val KEY_SAVED_SEEN = "saved_search_seen"

@@ -194,6 +194,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        FlickerProbe.enabled = Prefs(this).flickerProbeEnabled
         // 通知权限 ActivityResult launcher（官方接法，替代 requestPermissions）
         DownloadNotify.permissionLauncher = registerForActivityResult(
             androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),

@@ -301,6 +301,16 @@ fun HomeScreen(
                 ) {
                     if (showGroups) {
                         item(span = StaggeredGridItemSpan.FullLine, key = "favgroups") {
+                            // 探针表头层：分组表头高度/组数逐帧采样
+                            DisposableEffect(Unit) {
+                                onDispose { FlickerProbe.headerGone("favgroups") }
+                            }
+                            Box(Modifier.onSizeChanged {
+                                FlickerProbe.header(
+                                    "favgroups", it.height,
+                                    if (favGroupsLoaded) favGroups.size else -1,
+                                )
+                            }) {
                             FavoriteGroupManageSection(
                                 repository,
                                 loginName!!,
@@ -311,10 +321,17 @@ fun HomeScreen(
                                 loadFailed = favGroupsLoadFailed,
                                 onRetry = onRetryFavGroups,
                             )
+                            }
                         }
                     }
                     if (showSaved) {
                         item(span = StaggeredGridItemSpan.FullLine, key = "savedsearches") {
+                            DisposableEffect(Unit) {
+                                onDispose { FlickerProbe.headerGone("savedsearches") }
+                            }
+                            Box(Modifier.onSizeChanged {
+                                FlickerProbe.header("savedsearches", it.height, savedSearches.size)
+                            }) {
                             SavedSearchSection(
                                 tagData = tagData,
                                 savedSearches = savedSearches,
@@ -329,6 +346,7 @@ fun HomeScreen(
                                 loginName = loginName,
                                 tagInfos = savedTagInfos,
                             )
+                            }
                         }
                     }
                     if (pagingItems.itemCount == 0) {
@@ -1146,14 +1164,37 @@ fun SettingsScreen(
 
             Section("闪烁探针") {
                 val probeCount = remember(probeTick) { FlickerProbe.count() }
+                var probeEnabled by remember { mutableStateOf(FlickerProbe.enabled) }
+                var probeSavedPath by remember { mutableStateOf<String?>(null) }
+                GlasmioSwitchPreference(
+                    title = { Text("闪烁探针") },
+                    checked = probeEnabled,
+                    onCheckedChange = { enabled ->
+                        probeEnabled = enabled
+                        Prefs(context).flickerProbeEnabled = enabled
+                        FlickerProbe.enabled = enabled
+                        probeTick++
+                    },
+                    switchContentDescription = "闪烁探针开关",
+                )
                 GlasmioListRow(
                     "切换闪烁记录",
                     detail = if (probeCount == 0) "无" else "$probeCount 条",
-                    showTopSeparator = false,
                     onClick = { logViewer = "probe" },
                 )
+                GlasmioListRow(
+                    "保存报告到下载目录",
+                    detail = probeSavedPath ?: "Download/nilbooru-flicker-<时间>.txt",
+                    onClick = {
+                        val path = FlickerProbe.saveToDownloads(context)
+                        probeSavedPath = path
+                        showMessage(
+                            if (path != null) "已保存到 $path" else "保存失败",
+                        )
+                    },
+                )
             }
-            Footer("切 tab/排序/筛选时自动逐帧记录 1.5 秒：空帧=新流首帧无数据，帧间隔大=掉帧。切完回这里复制报告。")
+            Footer("切 tab/排序/筛选时自动逐帧记录 1.5 秒：空帧、掉帧、图片占位/重载、高度跳、收藏表头。关开关零记录。切完回这里复制或保存报告。")
 
             Section("关于") {
                 Text(
@@ -1311,6 +1352,17 @@ fun SettingsScreen(
                             },
                             size = GlasmioButtonSize.Small,
                         ) { Text("复制全文") }
+                        if (!isCrash) {
+                            GlasmioButton(
+                                onClick = {
+                                    val path = FlickerProbe.saveToDownloads(context)
+                                    showMessage(
+                                        if (path != null) "已保存到 $path" else "保存失败",
+                                    )
+                                },
+                                size = GlasmioButtonSize.Small,
+                            ) { Text("保存本地") }
+                        }
                         GlasmioButton(
                             onClick = { shareLogText(context, logText, if (isCrash) "分享崩溃日志" else "分享闪烁报告") },
                             size = GlasmioButtonSize.Small,

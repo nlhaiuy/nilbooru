@@ -1,5 +1,8 @@
 package com.nlhaiuy.nilbooru
 
+import android.content.ContentValues
+import android.content.Context
+import android.provider.MediaStore
 import android.view.Choreographer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -26,6 +29,17 @@ object FlickerProbe {
     @Volatile
     var itemCount: Int = -1
 
+    /** 探针开关（设置页，Prefs 持久化）：关时 mark/登记全部零记录。 */
+    @Volatile
+    var enabled: Boolean = true
+        set(value) {
+            field = value
+            if (!value) {
+                clear()
+                synchronized(cards) { cards.clear(); headers.clear() }
+            }
+        }
+
     enum class ImgState { LOADING, SHOWN, ERROR, NO_PREVIEW }
 
     private class Card(
@@ -45,6 +59,7 @@ object FlickerProbe {
 
     /** 卡片图片状态变化（组合层 AsyncImage 回调，主线程）。 */
     fun cardState(postId: Long, state: ImgState) {
+        if (!enabled) return
         synchronized(cards) {
             val card = cards.getOrPut(postId) { Card(state) }
             if (state == ImgState.LOADING && card.state != ImgState.LOADING) {
@@ -65,6 +80,7 @@ object FlickerProbe {
 
     /** 卡片是否与窗口相交（onGloballyPositioned，只在变化时调用）。 */
     fun cardVisible(postId: Long, visible: Boolean) {
+        if (!enabled) return
         synchronized(cards) {
             cards.getOrPut(postId) { Card(ImgState.LOADING) }.visible = visible
         }
@@ -72,7 +88,7 @@ object FlickerProbe {
 
     /** 卡片高度（onSizeChanged）；同卡高度变了记一次布局跳动。 */
     fun cardHeight(postId: Long, heightPx: Int) {
-        if (heightPx <= 0) return
+        if (!enabled || heightPx <= 0) return
         synchronized(cards) {
             val card = cards.getOrPut(postId) { Card(ImgState.LOADING) }
             if (card.heightPx > 0 && card.heightPx != heightPx) {
@@ -89,6 +105,29 @@ object FlickerProbe {
         synchronized(cards) { cards.remove(postId) }
     }
 
+    // 收藏页表头（收藏分组/保存的搜索）：高度/条目数/出现消失，
+    // 与 feed 条目数同帧采样，区分表头跳动与 feed 空缺。
+    private class Header(var heightPx: Int = 0, var count: Int = -1)
+    private val headers = HashMap<String, Header>()
+    private var headerHeightChanges = 0
+
+    /** 表头高度或条目数变化（count=-1 表示加载中/未知）。 */
+    fun header(name: String, heightPx: Int, count: Int) {
+        if (!enabled) return
+        synchronized(cards) {
+            val h = headers.getOrPut(name) { Header() }
+            if (h.heightPx > 0 && heightPx > 0 && h.heightPx != heightPx) {
+                headerHeightChanges++
+            }
+            if (heightPx > 0) h.heightPx = heightPx
+            h.count = count
+        }
+    }
+
+    fun headerGone(name: String) {
+        synchronized(cards) { headers.remove(name) }
+    }
+
     /** 可见卡片聚合快照。占位 = 未显示图片的可见卡（加载中+失败+无预览）。 */
     data class ImgSnapshot(
         val visible: Int,
@@ -99,6 +138,10 @@ object FlickerProbe {
         val loadStarts: Int,
         val reloads: Int,
         val heightChanges: Int,
+        val headerHeightPx: Int = 0,
+        val groupCount: Int = -1,
+        val savedCount: Int = -1,
+        val headerHeightChanges: Int = 0,
     )
 
     private fun snapshot(): ImgSnapshot = synchronized(cards) {
@@ -116,6 +159,10 @@ object FlickerProbe {
         ImgSnapshot(
             visible, shown, loading, visible - shown, heightSum,
             loadStarts, reloads, heightChanges,
+            headerHeightPx = headers.values.sumOf { it.heightPx },
+            groupCount = headers["favgroups"]?.count ?: -1,
+            savedCount = headers["savedsearches"]?.count ?: -1,
+            headerHeightChanges = headerHeightChanges,
         )
     }
 
@@ -142,6 +189,7 @@ object FlickerProbe {
 
     /** 切换发生时调用（主线程）。 */
     fun mark(label: String) {
+        if (!enabled) return
         val event = Event(
             label, System.currentTimeMillis(), System.nanoTime(), itemCount, snapshot(),
         )
@@ -185,6 +233,29 @@ object FlickerProbe {
 
     fun count(): Int = synchronized(events) { events.size }
 
+    /** 报告保存到下载目录（文件名带时间），返回相对路径，失败 null。 */
+    fun saveToDownloads(context: Context): String? {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val name = "nilbooru-flicker-$stamp.txt"
+        return runCatching {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: return null
+            resolver.openOutputStream(uri)?.use { it.write(report().toByteArray()) }
+                ?: return null
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            "Download/$name"
+        }.getOrNull()
+    }
+
     fun report(): String {
         val snapshot = synchronized(events) { events.toList() }
         if (snapshot.isEmpty()) return "无记录：切 tab/排序/筛选后回来查看。"
@@ -195,7 +266,7 @@ object FlickerProbe {
             "判读：空帧>0=新流首帧无数据；最大帧间隔大=掉帧；" +
                 "占位峰值>0/重载>0=图片闪占位；高度变化>0/高度和跳变大=布局跳",
         )
-        sb.appendLine("帧明细：+时刻/帧间隔/n=条目 v=可见 s=已显示 l=加载中 p=占位 h=可见高度和px")
+        sb.appendLine("帧明细：+时刻/帧间隔/n=条目 v=可见 s=已显示 l=加载中 p=占位 h=可见高度和px hd=表头高px g=分组数")
         for (event in snapshot.takeLast(20)) {
             val frames = event.frames
             val empty = frames.count { it.count == 0 }
@@ -234,12 +305,24 @@ object FlickerProbe {
                     "新加载=${last.loadStarts - b.loadStarts} 重载=${last.reloads - b.reloads} " +
                     "高度变化=${last.heightChanges - b.heightChanges} 高度和最大跳变=${heightJumpMax}px",
             )
+            val headerFirst = frames.firstOrNull { it.img.headerHeightPx > 0 }?.atMs
+            val headerPeak = frames.maxOfOrNull { it.img.headerHeightPx } ?: 0
+            val groupFirst = frames.firstOrNull { it.img.groupCount >= 0 }?.atMs
+            sb.appendLine(
+                "  表头层 切换前表头高=${b.headerHeightPx}px 分组=${b.groupCount} 保存=${b.savedCount} | " +
+                    "表头出现=${headerFirst?.let { "%.1fms".format(it) } ?: "无"} " +
+                    "分组数就绪=${groupFirst?.let { "%.1fms".format(it) } ?: "无"} " +
+                    "feed就绪=${firstNonEmpty?.let { "%.1fms".format(it) } ?: "无"} " +
+                    "表头高峰值=${headerPeak}px " +
+                    "表头高度变化=${last.headerHeightChanges - b.headerHeightChanges} " +
+                    "窗口末分组=${last.groupCount} 保存=${last.savedCount}",
+            )
             sb.appendLine(
                 frames.take(40).joinToString(" ") {
-                    "+%.0f/%.0f/n=%d/v=%d/s=%d/l=%d/p=%d/h=%d".format(
+                    "+%.0f/%.0f/n=%d/v=%d/s=%d/l=%d/p=%d/h=%d/hd=%d/g=%d".format(
                         it.atMs, it.intervalMs, it.count,
                         it.img.visible, it.img.shown, it.img.loading,
-                        it.img.placeholder, it.img.heightSumPx,
+                        it.img.placeholder, it.img.heightSumPx, it.img.headerHeightPx, it.img.groupCount,
                     )
                 },
             )
