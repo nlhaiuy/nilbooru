@@ -581,13 +581,20 @@ private fun PostCard(
             // crossfade（全局已关，这里显式）；加载失败显示文字，
             // 不永久转圈/空白
             var loadFailed by remember(post.id) { mutableStateOf(false) }
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
+            val gridContext = LocalContext.current
+            // 请求 remember 稳定 + placeholderMemoryCacheKey 同键：
+            // 切排序/筛选回来内存缓存命中时首帧直显，不闪占位
+            val gridRequest = remember(post.id, gridUrl) {
+                ImageRequest.Builder(gridContext)
                     .data(gridUrl)
                     .memoryCacheKey("post-${post.id}-grid")
+                    .placeholderMemoryCacheKey("post-${post.id}-grid")
                     .diskCacheKey("post-${post.id}-grid")
                     .crossfade(false)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = gridRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

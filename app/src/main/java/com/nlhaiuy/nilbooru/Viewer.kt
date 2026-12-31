@@ -768,6 +768,7 @@ private fun StaticPage(
                     model = ImageRequest.Builder(context)
                         .data(thumb)
                         .memoryCacheKey("post-${post.id}-grid")
+                        .placeholderMemoryCacheKey("post-${post.id}-grid")
                         .diskCacheKey("post-${post.id}-grid")
                         .placeholderMemoryCacheKey("post-${post.id}-grid")
                         .crossfade(false)
@@ -833,6 +834,7 @@ private fun GifPage(
                 model = ImageRequest.Builder(context)
                     .data(placeholder)
                     .memoryCacheKey("post-${post.id}-grid")
+                    .placeholderMemoryCacheKey("post-${post.id}-grid")
                     .diskCacheKey("post-${post.id}-grid")
                     .crossfade(false)
                     .build(),
@@ -846,6 +848,7 @@ private fun GifPage(
                 model = ImageRequest.Builder(context)
                     .data(gif)
                     .memoryCacheKey("post-${post.id}-original")
+                    .placeholderMemoryCacheKey("post-${post.id}-original")
                     .diskCacheKey("post-${post.id}-original")
                     .crossfade(false)
                     .build(),
@@ -880,6 +883,7 @@ private fun UgoiraPage(
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(image)
                     .memoryCacheKey("post-${post.id}-grid")
+                    .placeholderMemoryCacheKey("post-${post.id}-grid")
                     .diskCacheKey("post-${post.id}-grid")
                     .crossfade(false)
                     .build(),
@@ -1074,6 +1078,7 @@ private fun VideoPage(
                     model = ImageRequest.Builder(context)
                         .data(poster)
                         .memoryCacheKey("post-${post.id}-grid")
+                        .placeholderMemoryCacheKey("post-${post.id}-grid")
                         .diskCacheKey("post-${post.id}-grid")
                         .placeholderMemoryCacheKey("post-${post.id}-grid")
                         .crossfade(false)
