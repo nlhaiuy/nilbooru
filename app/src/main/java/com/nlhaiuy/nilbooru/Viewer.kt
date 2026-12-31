@@ -202,6 +202,8 @@ fun ViewerScreen(
     // 「查看原图」只对当前 settled 页生效；翻页后回到 sample 档
     var originalPostId by rememberSaveable { mutableStateOf<Long?>(null) }
     var originalDisplayed by remember { mutableStateOf(false) }
+    // ugoira 原尺寸显示（1:1 像素）切换，只对当前帖生效
+    var ugoiraOriginalSize by rememberSaveable { mutableStateOf(false) }
 
     val settledPost = pagingItems.peekOrNull(pagerState.settledPage)
 
@@ -213,7 +215,7 @@ fun ViewerScreen(
             originalDisplayed = false
         }
         onSettledPage(pagerState.settledPage)
-        if (pagingItems.peekOrNull(pagerState.settledPage)?.isVideo == true) {
+        if (pagingItems.peekOrNull(pagerState.settledPage)?.let { it.isVideo || it.isUgoira } == true) {
             chromeVisible = true
         }
     }
@@ -381,7 +383,12 @@ fun ViewerScreen(
             // 节点定为图片 fitted 矩形：形变边界即图片边界，不形变全屏容器
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val aspect = post.aspect
-                val fittedW = minOf(maxWidth, maxHeight * aspect)
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val fittedW = if (post.isUgoira && ugoiraOriginalSize && page == pagerState.settledPage) {
+                    with(density) { post.width.toDp() }
+                } else {
+                    minOf(maxWidth, maxHeight * aspect)
+                }
                 val fittedH = fittedW / aspect
                 var modifier: Modifier = Modifier
                     .align(Alignment.Center)
@@ -424,10 +431,18 @@ fun ViewerScreen(
                             onTap = { chromeVisible = !chromeVisible },
                             onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
                         )
-                        post.isUgoira -> UgoiraPage(
+                        post.isUgoira -> VideoPage(
                             post = post,
+                            url = post.ugoiraWebmUrl,
                             isCurrent = page == pagerState.currentPage,
+                            chromeVisible = chromeVisible,
+                            muted = videoMuted,
+                            onMutedChange = { value ->
+                                videoMuted = value
+                                Prefs(context).videoMuted = value
+                            },
                             onTap = { chromeVisible = !chromeVisible },
+                            controls = videoControls,
                             onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
                         )
                         else -> StaticPage(
@@ -512,7 +527,7 @@ fun ViewerScreen(
                 Spacer(Modifier.weight(1f))
                 // 视频控制条锚在屏幕底部（操作胶囊上方），不随 fitted 矩形跑到屏幕中间
                 val controlPlayer = videoControls.player
-                if (settledPost?.isVideo == true && controlPlayer != null) {
+                if (settledPost?.let { it.isVideo || it.isUgoira } == true && controlPlayer != null) {
                     Box(
                         Modifier.fillMaxWidth()
                         .then(
@@ -619,6 +634,13 @@ fun ViewerScreen(
                             },
                             enabled = !alreadyOriginal && !requested,
                             onClick = { originalPostId = post.id },
+                        )
+                    }
+                    if (post != null && post.isUgoira) {
+                        ViewerAction(
+                            icon = "arrow.up.left.and.arrow.down.right",
+                            label = if (ugoiraOriginalSize) "适应屏幕" else "原尺寸",
+                            onClick = { ugoiraOriginalSize = !ugoiraOriginalSize },
                         )
                     }
                     ViewerAction(
@@ -834,38 +856,6 @@ private fun GifPage(
     }
 }
 
-@Composable
-private fun UgoiraPage(
-    post: Post,
-    isCurrent: Boolean,
-    onTap: () -> Unit,
-    onZoomedOutChange: (Boolean) -> Unit,
-) {
-    LaunchedEffect(isCurrent) {
-        if (isCurrent) onZoomedOutChange(true)
-    }
-    Box(Modifier.fillMaxSize().clickable { onTap() }) {
-        val image = post.gridUrl
-        if (image != null) {
-            AsyncImage(
-                model = rememberGridImageRequest(post),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        Box(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 110.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Color.Black.copy(alpha = 0.45f))
-                .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
-                .padding(horizontal = 14.dp, vertical = 7.dp),
-        ) {
-            Text("ugoira 动图（zip）暂不支持播放，显示静态样本", color = Color.White, fontSize = 13.sp)
-        }
-    }
-}
-
 /**
  * 视频：Media3 ExoPlayer + 官方 Compose PlayerSurface（TextureView）。
  * 只给当前页建播放器，循环播放，离页释放；点画面显隐栏，控制条管播放/进度/静音。
@@ -875,6 +865,7 @@ private fun UgoiraPage(
 @Composable
 private fun VideoPage(
     post: Post,
+    url: String? = post.originalUrl,
     isCurrent: Boolean,
     chromeVisible: Boolean,
     muted: Boolean,
@@ -896,8 +887,7 @@ private fun VideoPage(
         if (isCurrent) onZoomedOutChange(true)
     }
 
-    val player = remember(post.id, isCurrent) {
-        val url = post.originalUrl
+    val player = remember(post.id, isCurrent, url) {
         if (!isCurrent || url == null) {
             null
         } else {
@@ -1071,9 +1061,9 @@ private fun VideoPage(
                 Text(message, color = GlasmioTheme.colors.destructive, fontSize = 14.sp)
             }
         }
-        if (post.originalUrl == null) {
+        if (url == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("视频不可用（可能已删除或被封禁）", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
+                Text(if (post.isUgoira) "ugoira webm 不可用（可能已删除或被封禁）" else "视频不可用（可能已删除或被封禁）", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
             }
         }
     }

@@ -11,7 +11,7 @@ import org.json.JSONObject
 const val DANBOORU_BASE = "https://danbooru.donmai.us"
 const val USER_AGENT = "nilbooru/0.2 (Android; Danbooru client)"
 
-data class Variant(val type: String, val url: String, val width: Int, val height: Int)
+data class Variant(val type: String, val url: String, val width: Int, val height: Int, val fileExt: String = "")
 
 data class Post(
     val id: Long,
@@ -53,15 +53,30 @@ data class Post(
      * 720/360/180/preview。视频/GIF/ugoira 网格静态图同此链。
      * Coil 按格子布局尺寸下采样解码，不按 sample 原尺寸吃内存。
      */
+    // sample 对动图（ugoira/GIF/视频）是 webm，不是图片，不能喂 Coil；
+    // 网格/海报只取图片档。Danbooru 源码：sample 动图 file_ext=webm，
+    // 宽上限 850；original 是原文件（ugoira 为 zip），无原尺寸 webm 档。
+    private val sampleImageUrl: String?
+        get() = variants.firstOrNull { it.type == "sample" }
+            ?.takeIf { it.fileExt !in setOf("webm", "mp4", "zip") && !it.url.endsWith(".webm") && !it.url.endsWith(".mp4") }
+            ?.url?.takeIf { it.isNotBlank() }
+
     val gridUrl: String?
-        get() = variantUrl("sample") ?: variantUrl("720x720") ?: variantUrl("360x360")
+        get() = sampleImageUrl ?: variantUrl("720x720") ?: variantUrl("360x360")
             ?: variantUrl("180x180") ?: previewUrl
+
+    /** ugoira 的 webm 样本（sample variant / large_file_url），Media3 播放。 */
+    val ugoiraWebmUrl: String?
+        get() = variants.firstOrNull { it.type == "sample" }
+            ?.takeIf { it.fileExt == "webm" || it.url.endsWith(".webm") }
+            ?.url?.takeIf { it.isNotBlank() }
+            ?: largeUrl?.takeIf { it.endsWith(".webm") }
 
     /**
      * 查看器静态图默认档：sample；无 sample 退 original（小图本身即原图）。
      */
     val viewerUrl: String?
-        get() = variantUrl("sample") ?: originalUrl
+        get() = sampleImageUrl ?: originalUrl
 
     val originalUrl: String? get() = variantUrl("original") ?: fileUrl
 }
@@ -92,6 +107,7 @@ fun parsePost(json: JSONObject): Post {
                     url = url,
                     width = v.optInt("width"),
                     height = v.optInt("height"),
+                    fileExt = v.optString("file_ext").lowercase(),
                 ),
             )
         }
