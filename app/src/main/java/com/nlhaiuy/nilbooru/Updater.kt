@@ -235,29 +235,29 @@ class UpdateController(
             throw IllegalStateException("API 304 但本地无缓存")
         }
         if (response.code != 200) throw IllegalStateException("API HTTP ${response.code}")
-        val json = JSONObject(response.body)
-        val tag = json.getString("tag_name")
-        val number = parseReleaseNumber(tag)
-            ?: throw IllegalStateException("无法解析版本标签 $tag")
-        val assets = json.getJSONArray("assets")
-        var fallback: ReleaseInfo? = null
-        for (i in 0 until assets.length()) {
-            val asset = assets.getJSONObject(i)
-            val name = asset.getString("name")
-            if (!name.endsWith(".apk")) continue
-            val info = ReleaseInfo(
-                tag = tag,
-                number = number,
-                apkUrl = asset.getString("browser_download_url"),
-                apkSize = asset.optLong("size", -1),
-            )
-            if (name == "nilbooru.apk") {
-                cacheRelease(cache, response.etag, info)
-                return info
+        // JSON 解析切 IO，不跑调用方（主线程）调度器
+        val info = withContext(Dispatchers.IO) {
+            val json = JSONObject(response.body)
+            val tag = json.getString("tag_name")
+            val number = parseReleaseNumber(tag)
+                ?: throw IllegalStateException("无法解析版本标签 $tag")
+            val assets = json.getJSONArray("assets")
+            var fallback: ReleaseInfo? = null
+            for (i in 0 until assets.length()) {
+                val asset = assets.getJSONObject(i)
+                val name = asset.getString("name")
+                if (!name.endsWith(".apk")) continue
+                val candidate = ReleaseInfo(
+                    tag = tag,
+                    number = number,
+                    apkUrl = asset.getString("browser_download_url"),
+                    apkSize = asset.optLong("size", -1),
+                )
+                if (name == "nilbooru.apk") return@withContext candidate
+                if (fallback == null) fallback = candidate
             }
-            if (fallback == null) fallback = info
+            fallback ?: throw IllegalStateException("最新 Release 没有 APK")
         }
-        val info = fallback ?: throw IllegalStateException("最新 Release 没有 APK")
         cacheRelease(cache, response.etag, info)
         return info
     }

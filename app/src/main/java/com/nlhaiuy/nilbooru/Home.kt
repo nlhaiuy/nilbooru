@@ -944,7 +944,7 @@ fun SettingsScreen(
     var blacklistInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
     LaunchedEffect(blacklistTags, tagData.readyVersion) {
         blacklistInfos = if (blacklistTags.isEmpty()) emptyMap() else withContext(Dispatchers.IO) {
-            runCatching { tagData.lookup(blacklistTags.toList()) }.getOrDefault(emptyMap())
+            runCatchingCancellable { tagData.lookup(blacklistTags.toList()) }.getOrDefault(emptyMap())
         }
     }
     var usernameInput by rememberSaveable { mutableStateOf("") }

@@ -36,6 +36,22 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
+ * 取消安全的 runCatching：标准 runCatching 会把 CancellationException
+ * 也包成 Result.failure，协程被取消后代码继续跑、继续写库。
+ * 数据层包 suspend 调用的地方一律用这个：取消直达调用方重抛，
+ * 其余异常才转 Result。纯逻辑，可单测。
+ */
+internal suspend inline fun <T> runCatchingCancellable(
+    block: suspend () -> T,
+): Result<T> = try {
+    Result.success(block())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Throwable) {
+    Result.failure(e)
+}
+
+/**
  * 离线优先数据层（官方整套：Room + Paging 3 + RemoteMediator，
  * Now in Android 模式）：界面只读 Room，RemoteMediator 拉网络写库，
  * PagingSource 从 Room 分页读，loadState 管加载/错误/到底。
@@ -623,14 +639,10 @@ class DataRepository(
     private val scope: CoroutineScope,
     internal val credentials: () -> Pair<String, String>?,
 ) {
-    val db: DataDatabase = Room.databaseBuilder(
-        context.applicationContext,
-        DataDatabase::class.java,
-        "nilbooru-data.db",
-    )
-        .setDriver(AndroidSQLiteDriver())
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-        .build()
+    // 每进程单例共用（官方接法）：ViewModel 与 WorkManager 各建
+    // DataRepository 时拿到同一个 Room 实例，失效通知/写连接只有
+    // 一份，不再靠 enableMultiInstanceInvalidation 跨实例同步
+    val db: DataDatabase = database(context)
     val dao: DataDao = db.dataDao()
 
     /**
@@ -688,6 +700,22 @@ class DataRepository(
 
     companion object {
         private val sharedAccountMutex = kotlinx.coroutines.sync.Mutex()
+
+        @Volatile
+        private var sharedDatabase: DataDatabase? = null
+
+        private fun database(context: Context): DataDatabase =
+            sharedDatabase ?: synchronized(this) {
+                sharedDatabase ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    DataDatabase::class.java,
+                    "nilbooru-data.db",
+                )
+                    .setDriver(AndroidSQLiteDriver())
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .build()
+                    .also { sharedDatabase = it }
+            }
     }
 
     fun feedKey(tagsQuery: String): FeedKey =
@@ -737,7 +765,7 @@ class DataRepository(
      */
     private fun pruneFeedCache() {
         scope.launch(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 val cutoff = System.currentTimeMillis() - FEED_CACHE_MAX_AGE_MS
                 db.useWriterConnection { connection ->
                     connection.immediateTransaction {
@@ -776,7 +804,7 @@ class DataRepository(
     fun invalidateFeed(tagsQuery: String) {
         val key = feedKey(tagsQuery)
         scope.launch(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 dao.deleteFeedRemoteKey(key.cacheKey)
             }
         }

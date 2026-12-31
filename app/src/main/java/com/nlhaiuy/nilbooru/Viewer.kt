@@ -1649,7 +1649,7 @@ private fun PoolSection(post: Post, repository: DataRepository, onTagSearch: (St
         }
         // 等 sheet 打开动画结束再请求，不和动画抢主线程；占位已留高，返回不跳动
         delay(350)
-        pools = runCatching { repository.pools(post.poolIds) }.getOrDefault(emptyList())
+        pools = runCatchingCancellable { repository.pools(post.poolIds) }.getOrDefault(emptyList())
         loaded = true
     }
     if (post.poolIds.isEmpty()) return

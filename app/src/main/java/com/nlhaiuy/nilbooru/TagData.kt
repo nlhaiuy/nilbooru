@@ -177,14 +177,9 @@ fun normalizeTagKey(raw: String): String =
 
 class TagDataController(context: Context, private val scope: CoroutineScope) {
     private val appContext = context.applicationContext
-    private val db: TagDatabase = Room.databaseBuilder(
-        appContext,
-        TagDatabase::class.java,
-        DB_NAME,
-    )
-        // Room 3 官方接法：显式给 SQLiteDriver，AndroidSQLiteDriver 走系统 SQLite。
-        .setDriver(AndroidSQLiteDriver())
-        .build()
+    // 每进程单例共用（同 DataRepository）：控制器重建不产生第二个
+    // Room 实例，失效通知只有一份
+    private val db: TagDatabase = database(appContext)
     private val dao: TagDao = db.tagDao()
 
     var status by mutableStateOf("尚未检查标签数据")
@@ -499,6 +494,24 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
         return dao.search(q, "$escaped%", "%$escaped%", limit).map { row ->
             TagSearchHit(tag = row.tag, zh = row.zh, category = row.category, count = row.count)
         }
+    }
+
+    companion object {
+        @Volatile
+        private var sharedDatabase: TagDatabase? = null
+
+        private fun database(context: Context): TagDatabase =
+            sharedDatabase ?: synchronized(this) {
+                sharedDatabase ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    TagDatabase::class.java,
+                    DB_NAME,
+                )
+                    // Room 3 官方接法：显式给 SQLiteDriver，AndroidSQLiteDriver 走系统 SQLite。
+                    .setDriver(AndroidSQLiteDriver())
+                    .build()
+                    .also { sharedDatabase = it }
+            }
     }
 }
 

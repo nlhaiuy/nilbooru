@@ -185,10 +185,16 @@ class AppViewModel(
             // 角标预检（repository 内 5 分钟限频），进收藏页不现查
             launch { repository.checkSavedBadges() }
             launch {
+                var startupPendingChecked = false
                 repository.observeSyncPendingCount().collect { count ->
                     update { it.copy(syncPendingCount = count) }
-                    // 启动发现待补推（上次断网操作）：排 WorkManager 联网补推
-                    if (count > 0) SyncWork.enqueue(appContext)
+                    // 只在启动首次发现待补推（上次断网操作）时排一次；
+                    // 之后新 pending 由产生它的操作各自排。每次计数变化
+                    // 都排会让 APPEND_OR_REPLACE 链越排越长、重复全量同步
+                    if (!startupPendingChecked) {
+                        startupPendingChecked = true
+                        if (count > 0) SyncWork.enqueue(appContext)
+                    }
                 }
             }
             if (restored.loginName != null) syncNow()
@@ -386,10 +392,11 @@ class AppViewModel(
         if (syncJob?.isActive == true) return
         if (_uiState.value.loginName == null) return
         syncJob = viewModelScope.launch {
-            val ok = repository.syncAccount()
-            update { it.copy(syncFailed = !ok) }
-            if (!ok) {
-                // 界面横幅提示 + 排后台补推（联网约束 + 指数退避）
+            val outcome = repository.syncAccount()
+            update { it.copy(syncFailed = outcome != SyncOutcome.Success) }
+            if (outcome is SyncOutcome.Retryable) {
+                // 界面横幅提示 + 排后台补推（联网约束 + 指数退避）；
+                // 不可重试失败（如 401）不排，横幅提示后等重新登录/手动重试
                 SyncWork.enqueue(appContext)
             }
         }
