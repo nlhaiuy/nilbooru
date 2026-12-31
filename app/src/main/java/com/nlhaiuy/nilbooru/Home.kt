@@ -11,7 +11,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -40,7 +39,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -76,11 +75,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.scaffold.GlasmioProgressIndicator
@@ -548,9 +560,15 @@ private fun PostCard(
             )
             .clip(RoundedCornerShape(18.dp))
             .background(GlasmioTheme.colors.elevatedBackground)
+            // 官方语义：Role.Button + 打开标签 + 无障碍描述；
+            // indication 用官方 ripple（此前 null 无按压反馈，
+            // 观感变化声明：点卡片有波纹，裁剪在卡片圆角内）
+            .semantics { contentDescription = "帖子 #${post.id}" }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+                indication = ripple(),
+                role = Role.Button,
+                onClickLabel = "打开帖子",
                 onClick = onClick,
             )
     }
@@ -655,15 +673,16 @@ private fun PostCard(
             else -> null
         }
         if (badge != null) {
-            // 类型徽章：深色玻璃小胶囊（列表内不逐个上 backdrop，高光边模拟）
-            Box(
-                Modifier.align(Alignment.TopEnd).padding(8.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            // 类型角标走官方 M3 Badge（颜色沿用深色半透明底白字；
+            // 观感变化声明：去掉手写高光边，内边距/形状为 M3 默认；
+            // 纯装饰，语义并入卡片描述不单独朗读）
+            Badge(
+                containerColor = Color.Black.copy(alpha = 0.45f),
+                contentColor = Color.White,
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                    .clearAndSetSemantics { },
             ) {
-                Text(badge, color = Color.White, style = GlasmioTheme.typography.labelSmall)
+                Text(badge, style = GlasmioTheme.typography.labelSmall)
             }
         }
     }
@@ -795,11 +814,22 @@ private fun SearchPanel(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     for (related in relatedTags) {
+                      key(related.value) {
                         Row(
                             Modifier.clip(RoundedCornerShape(50))
                                 .background(GlasmioTheme.colors.elevatedBackground)
-                                .clickable { onTagsChange(tags + related.value) }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                // chip 语义官方化：Role.Button + 标签；
+                                // 无 ripple 保持 iOS 胶囊观感（声明）；
+                                // 纵向内边距 7->12 加高触达（观感变化
+                                // 声明：chip 变高，仍未满 48dp——密集
+                                // chip 满 48 会把相关标签区撑成大块，
+                                // 按 iOS 密度取舍，声明）
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "添加标签 ${related.value}",
+                                    indication = null,
+                                ) { onTagsChange(tags + related.value) }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
@@ -823,6 +853,7 @@ private fun SearchPanel(
                                 )
                             }
                         }
+                      }
                     }
                 }
             }
@@ -836,16 +867,26 @@ private fun SearchPanel(
             )
         }
         if (input.isNotBlank() && suggestions.isNotEmpty()) {
-            Column(
+            // 建议列表官方 LazyColumn + items(key, contentType)：
+            // 只组合可见行，标签身份稳定（此前 Column 全量组合）
+            LazyColumn(
                 Modifier.weight(1f).fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
                     .padding(top = 4.dp),
             ) {
-                for ((index, suggestion) in suggestions.withIndex()) {
+                itemsIndexed(
+                    suggestions,
+                    key = { _, suggestion -> suggestion.value },
+                    contentType = { _, _ -> "suggestion" },
+                ) { index, suggestion ->
                     if (index > 0) Box(Modifier.fillMaxWidth().padding(start = 20.dp).height(0.5.dp).background(GlasmioTheme.colors.separator))
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable {
+                            .heightIn(min = 48.dp)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "添加标签 ${suggestion.value}",
+                                indication = ripple(),
+                            ) {
                                 if (suggestion.value !in tags) {
                                     onTagsChange(tags + suggestion.value)
                                 }
@@ -1031,16 +1072,38 @@ fun SettingsScreen(
                         onClick = onLogout,
                     )
                 } else {
+                    // 官方键盘/自动填充语义：用户名 autofill +
+                    // Next，API key 密码键盘 + Password autofill +
+                    // Done 直接登录（行为新增声明，与点「登录」同路）
                     GlasmioTextField(
                         value = usernameInput,
                         onValueChange = { usernameInput = it },
                         placeholder = "用户名",
+                        modifier = Modifier.semantics {
+                            contentType = ContentType.Username
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Next,
+                            autoCorrectEnabled = false,
+                        ),
                     )
                     GlasmioTextField(
                         value = apiKeyInput,
                         onValueChange = { apiKeyInput = it },
                         placeholder = "API key",
                         visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.semantics {
+                            contentType = ContentType.Password
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done,
+                            autoCorrectEnabled = false,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { vm.login(usernameInput, apiKeyInput) },
+                        ),
                     )
                     GlasmioListRow(
                         if (verifying) "验证中…" else "登录",
@@ -1218,6 +1281,19 @@ fun SettingsScreen(
                             onValueChange = { blacklistInput = it },
                             placeholder = "输入要屏蔽的标签",
                             modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(
+                                imeAction = ImeAction.Done,
+                                autoCorrectEnabled = false,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    val tag = normalizeTagInput(blacklistInput)
+                                    if (tag.isNotBlank()) {
+                                        onBlacklistChange(blacklistTags + tag)
+                                        blacklistInput = ""
+                                    }
+                                },
+                            ),
                         )
                         Spacer(Modifier.size(8.dp))
                         GlasmioButton(
@@ -1341,7 +1417,11 @@ fun SettingsScreen(
                             bottom = contentPadding.calculateBottomPadding(),
                         ),
                     ) {
-                        items(logLines) { line ->
+                        itemsIndexed(
+                            logLines,
+                            key = { index, _ -> index },
+                            contentType = { _, _ -> "log" },
+                        ) { _, line ->
                             Text(
                                 line.ifEmpty { " " },
                                 color = colors.secondaryContent,
@@ -1373,7 +1453,13 @@ private fun BlacklistChip(label: String, onDelete: () -> Unit) {
             Row(
                 Modifier.clip(RoundedCornerShape(50))
                     .background(colors.destructive.copy(alpha = 0.12f))
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    // 长按菜单锚点语义：按钮角色 + 操作说明；
+                    // 纵向内边距 5->8 加高触达（观感变化声明）
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "黑名单标签 $label，长按删除"
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(label, color = colors.destructive, fontSize = 13.sp)
@@ -1435,6 +1521,7 @@ private fun SavedSearchSection(
         GlasmioPreferenceGroupTitle("保存的搜索")
         GlasmioGroupedList {
             for ((index, saved) in savedSearches.withIndex()) {
+              key(saved) {
                 GlasmioListRow(
                     title = displayQueryZh(saved, tagInfos),
                     showTopSeparator = index > 0,
@@ -1446,22 +1533,22 @@ private fun SavedSearchSection(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             val newCount = savedNewCounts[saved] ?: 0
                             if (newCount > 0) {
-                                Text(
-                                    // 真实计数显示确切数；只有下限时如实显示「N+」
-                                    if (savedNewLowerBounds[saved] == true) {
-                                        "$newCount+ 新"
-                                    } else {
-                                        "$newCount 新"
-                                    },
-                                    color = Color.White,
-                                    style = GlasmioTheme.typography.labelSmall,
-                                    modifier = Modifier
-                                        .background(
-                                            GlasmioTheme.colors.destructive,
-                                            RoundedCornerShape(50),
-                                        )
-                                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                                )
+                                // 新帖角标走官方 M3 Badge（红色沿用；
+                                // 观感变化声明：内边距/形状 M3 默认）
+                                Badge(
+                                    containerColor = GlasmioTheme.colors.destructive,
+                                    contentColor = Color.White,
+                                ) {
+                                    Text(
+                                        // 真实计数显示确切数；只有下限时如实显示「N+」
+                                        if (savedNewLowerBounds[saved] == true) {
+                                            "$newCount+ 新"
+                                        } else {
+                                            "$newCount 新"
+                                        },
+                                        style = GlasmioTheme.typography.labelSmall,
+                                    )
+                                }
                                 Spacer(Modifier.size(6.dp))
                             }
                             GlasmioButton(
@@ -1472,6 +1559,7 @@ private fun SavedSearchSection(
                         }
                     },
                 )
+              }
             }
         }
     }
@@ -1514,6 +1602,7 @@ private fun FavoriteGroupManageSection(
                 GlasmioListRow("暂无分组，在详情里新建", showTopSeparator = false, showDisclosure = false)
             } else {
                 for ((index, group) in groups.withIndex()) {
+                  key(group.id) {
                     if (renamingId == group.id) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1524,6 +1613,17 @@ private fun FavoriteGroupManageSection(
                                 onValueChange = { renameInput = it },
                                 placeholder = "分组名",
                                 modifier = Modifier.weight(1f),
+                                keyboardOptions = KeyboardOptions(
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        val name = renameInput.trim()
+                                        if (name.isNotEmpty()) {
+                                            vm.renameGroup(group.id, name)
+                                        }
+                                    },
+                                ),
                             )
                             GlasmioButton(
                                 onClick = {
@@ -1564,6 +1664,7 @@ private fun FavoriteGroupManageSection(
                             },
                         )
                     }
+                  }
                 }
             }
         }
@@ -1659,7 +1760,15 @@ private fun SortSegmented(sort: GallerySort, onSortChange: (GallerySort) -> Unit
 /** 顶栏筛选按钮：玻璃圆钮，非默认筛选时图标变强调色并带项数角标。 */
 @Composable
 private fun FilterButton(activeCount: Int, onClick: () -> Unit) {
-    Box {
+    Box(
+        Modifier.semantics(mergeDescendants = true) {
+            contentDescription = if (activeCount > 0) {
+                "筛选，已启用 $activeCount 项"
+            } else {
+                "筛选"
+            }
+        },
+    ) {
         GlasmioIconButton(onClick = onClick) {
             SfIcon(
                 "line.3.horizontal.decrease",
@@ -1672,16 +1781,16 @@ private fun FilterButton(activeCount: Int, onClick: () -> Unit) {
             )
         }
         if (activeCount > 0) {
-            Box(
-                Modifier.align(Alignment.TopEnd)
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .background(GlasmioTheme.colors.accent),
-                contentAlignment = Alignment.Center,
+            // 筛选项数角标走官方 M3 Badge（强调色沿用；观感变化
+            // 声明：原 18dp 正圆改为 M3 Badge 默认尺寸/内边距）
+            Badge(
+                containerColor = GlasmioTheme.colors.accent,
+                contentColor = Color.White,
+                modifier = Modifier.align(Alignment.TopEnd)
+                    .clearAndSetSemantics { },
             ) {
                 Text(
                     activeCount.toString(),
-                    color = Color.White,
                     style = GlasmioTheme.typography.labelSmall,
                 )
             }

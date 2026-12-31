@@ -13,8 +13,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.rotate
 import androidx.compose.animation.AnimatedVisibilityScope
@@ -42,6 +40,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,6 +51,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.WindowInsets
@@ -68,6 +72,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,7 +88,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
@@ -95,6 +106,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.ui.GlasmioBottomSheet
@@ -505,17 +519,23 @@ fun ViewerScreen(
                 ) {
                     // 查看器顶栏在采样层内，玻璃会退假灰；改 iOS 相册式深色衬底
                     Box(
-                        Modifier.size(44.dp)
+                        // 触达 44->48dp（观感变化声明：圆钮略大），
+                        // Role.Button 语义；无 ripple 保持深色衬底观感
+                        Modifier.size(48.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.35f))
-                            .clickable { onClose() },
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "返回",
+                                indication = null,
+                            ) { onClose() },
                         contentAlignment = Alignment.Center,
                     ) {
                         SfIcon("chevron.left", contentDescription = "返回", tint = Color.White)
                     }
                     Spacer(Modifier.size(12.dp))
                     Box(
-                        Modifier.height(44.dp)
+                        Modifier.height(48.dp)
                             .clip(RoundedCornerShape(50))
                             .background(Color.Black.copy(alpha = 0.35f))
                             .padding(horizontal = 16.dp),
@@ -623,6 +643,7 @@ fun ViewerScreen(
                     ViewerAction(
                         icon = if (isFav) "heart.fill" else "heart",
                         label = if (isFav) "已收藏" else "收藏",
+                        selected = isFav,
                         tint = if (isFav) GlasmioTheme.colors.destructive else GlasmioTheme.colors.content,
                         onClick = { post?.let { toggleFavorite(it) } },
                     )
@@ -731,13 +752,29 @@ private fun ViewerAction(
     label: String,
     tint: Color = GlasmioTheme.colors.content,
     enabled: Boolean = true,
+    selected: Boolean = false,
     onClick: () -> Unit,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
+            // 胶囊动作触达补满 48dp（宽/高下限，观感变化声明：
+            // 动作区略宽，胶囊总高不变——surfaceHeight 本就更高）；
+            // Role.Button + 标签 + 选中状态语义；无 ripple 保持
+            // iOS 胶囊观感（声明）
+            .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .semantics {
+                if (selected) stateDescription = "已选中"
+            }
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = label,
+                indication = null,
+                onClick = onClick,
+            )
             .padding(horizontal = 10.dp, vertical = 4.dp),
     ) {
         SfIcon(icon, contentDescription = label, tint = tint, size = 24.dp)
@@ -810,7 +847,11 @@ private fun StaticPage(
             )
         } else {
             Box(
-                Modifier.fillMaxSize().clickable { onTap() },
+                Modifier.fillMaxSize().clickable(
+                    role = Role.Button,
+                    onClickLabel = "显隐工具栏",
+                    indication = null,
+                ) { onTap() },
                 contentAlignment = Alignment.Center,
             ) {
                 Text("原图不可用（可能已删除或被封禁）", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
@@ -835,7 +876,13 @@ private fun GifPage(
         if (isCurrent) onZoomedOutChange(true)
     }
     var loadFailed by remember(post.id) { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().clickable { onTap() }) {
+    Box(
+        Modifier.fillMaxSize().clickable(
+            role = Role.Button,
+            onClickLabel = "显隐工具栏",
+            indication = null,
+        ) { onTap() },
+    ) {
         // 单层占位同 StaticPage：请求内 placeholderMemoryCacheKey
         // 首帧直显网格缩略图，GIF 就绪后 Coil 自动撤占位，
         // 不再叠加网格图第二层（旧接法占位永不撤除、双层同绘）。
@@ -954,25 +1001,17 @@ private fun VideoPage(
             !muted,
         )
     }
-    // 生命周期暂停：退后台暂停、回前台恢复（仅恢复退后台前在播的）
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(player, lifecycleOwner) {
-        var wasPlaying = false
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
-                    wasPlaying = player?.isPlaying == true
-                    if (wasPlaying) player?.pause()
-                }
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
-                    if (wasPlaying) player?.play()
-                    wasPlaying = false
-                }
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    // 生命周期暂停：退后台暂停、回前台恢复（仅恢复退后台前在播的）。
+    // 官方 LifecycleEventEffect，不再手写 observer 注册/注销；
+    // wasPlaying 按 player 记忆，换页/换播放器重置。
+    var wasPlaying by remember(player) { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE, player) {
+        wasPlaying = player?.isPlaying == true
+        if (wasPlaying) player?.pause()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME, player) {
+        if (wasPlaying) player?.play()
+        wasPlaying = false
     }
     // 缓冲指示：等满 200ms 还没好才显示（与原图加载同一阈值）
     LaunchedEffect(buffering) {
@@ -1045,7 +1084,13 @@ private fun VideoPage(
         }
         if (player != null) {
             // 点按画面显隐栏，与静态图一致；暂停走控制条/中央按钮
-            Box(Modifier.fillMaxSize().clickable { onTap() })
+            Box(
+                Modifier.fillMaxSize().clickable(
+                    role = Role.Button,
+                    onClickLabel = "显隐工具栏",
+                    indication = null,
+                ) { onTap() },
+            )
             if (showBuffering && firstFrameRendered) {
                 GlasmioProgressIndicator(
                     modifier = Modifier.align(Alignment.Center).size(28.dp),
@@ -1058,7 +1103,11 @@ private fun VideoPage(
                         .clip(RoundedCornerShape(50))
                         .background(Color.Black.copy(alpha = 0.35f))
                         .border(0.5.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(50))
-                        .clickable { player.play() },
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "播放",
+                            indication = null,
+                        ) { player.play() },
                     contentAlignment = Alignment.Center,
                 ) {
                     SfIcon("play.fill", contentDescription = "播放", tint = Color.White, size = 28.dp)
@@ -1096,14 +1145,20 @@ private fun VideoControlBar(
 ) {
     Row(
         Modifier.fillMaxWidth()
-            .height(48.dp)
+            // 控制条 48->56dp、钮 40->48dp 补满触达
+            // （观感变化声明：控制条略高）
+            .height(56.dp)
             .clip(RoundedCornerShape(50))
             .background(Color.Black.copy(alpha = 0.45f))
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable { onPlayPause() },
+            Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(
+                role = Role.Button,
+                onClickLabel = if (isPlaying) "暂停" else "播放",
+                indication = null,
+            ) { onPlayPause() },
             contentAlignment = Alignment.Center,
         ) {
             SfIcon(
@@ -1122,7 +1177,11 @@ private fun VideoControlBar(
         )
         Text(formatVideoTime(durationMs), color = Color.White, fontSize = 12.sp)
         Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable { onMuteToggle() },
+            Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(
+                role = Role.Button,
+                onClickLabel = if (muted) "取消静音" else "静音",
+                indication = null,
+            ) { onMuteToggle() },
             contentAlignment = Alignment.Center,
         ) {
             SfIcon(
@@ -1133,7 +1192,11 @@ private fun VideoControlBar(
             )
         }
         Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable { onFullscreenToggle() },
+            Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(
+                role = Role.Button,
+                onClickLabel = if (fullscreen) "退出全屏" else "全屏",
+                indication = null,
+            ) { onFullscreenToggle() },
             contentAlignment = Alignment.Center,
         ) {
             SfIcon(
@@ -1184,10 +1247,91 @@ private fun DetailContent(
             withContext(Dispatchers.IO) { tagData.info(tag) }
         }
     }
+
+    // 详情各区块状态上提到这里（第5批）：分组/图集/评论/相似图
+    // 平铺进详情 LazyColumn 的 items(key, contentType)，不再是
+    // 单个 item 里 Column 全量 for 循环；嵌套 LazyColumn 在
+    // LazyColumn item 内会无限高崩溃，平铺是官方接法。
+    // 展开/草稿/新分组名仍 rememberSaveable 按帖保存，行为不变；
+    // 展开动画由 AnimatedVisibility 改 item 的 animateItem
+    // 淡入/位移（观感变化声明：不再整块高度展开动画）。
+    val vmState by vm.uiState.collectAsStateWithLifecycle()
+
+    var favExpanded by rememberSaveable(post.id) { mutableStateOf(false) }
+    var favGroups by remember(post.id) { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
+    var favLoaded by remember(post.id) { mutableStateOf(false) }
+    var favLoadFailed by remember(post.id) { mutableStateOf(false) }
+    var favReloadKey by remember(post.id) { mutableIntStateOf(0) }
+    var favNewName by rememberSaveable(post.id) { mutableStateOf("") }
+    // 新建分组在 ViewModel 执行；成功信号回来清输入框，关详情不丢
+    LaunchedEffect(vmState.groupCreatedPostId) {
+        if (vmState.groupCreatedPostId == post.id) {
+            favNewName = ""
+            vm.consumeGroupCreated(post.id)
+        }
+    }
+    // 分组读 Room 本地，展开时过期才刷新；打开详情不发请求
+    LaunchedEffect(loginName) {
+        val owner = loginName ?: return@LaunchedEffect
+        repository.observeGroups(owner).collect {
+            favGroups = it
+            if (it.isNotEmpty()) favLoaded = true
+        }
+    }
+    LaunchedEffect(favExpanded, loginName, favReloadKey) {
+        if (!favExpanded || loginName == null) return@LaunchedEffect
+        favLoadFailed = false
+        val ok = repository.refreshGroups(loginName, force = favReloadKey > 0)
+        favLoadFailed = !ok && favGroups.isEmpty()
+        favLoaded = true
+    }
+
+    var pools by remember(post.id) { mutableStateOf<List<Pool>>(emptyList()) }
+    var poolsLoaded by remember(post.id) { mutableStateOf(false) }
+    LaunchedEffect(post.id) {
+        if (post.poolIds.isEmpty()) {
+            poolsLoaded = true
+            return@LaunchedEffect
+        }
+        // 等 sheet 打开动画结束再请求，不和动画抢主线程；占位已留高，返回不跳动
+        delay(350)
+        pools = runCatchingCancellable { repository.pools(post.poolIds) }.getOrDefault(emptyList())
+        poolsLoaded = true
+    }
+
+    var commentsExpanded by rememberSaveable(post.id) { mutableStateOf(false) }
+    var comments by remember(post.id) { mutableStateOf<List<PostComment>>(emptyList()) }
+    var commentsLoaded by remember(post.id) { mutableStateOf(false) }
+    var commentsLoadFailed by remember(post.id) { mutableStateOf(false) }
+    var commentDraft by rememberSaveable(post.id) { mutableStateOf("") }
+    var commentsRefreshKey by remember(post.id) { mutableIntStateOf(0) }
+    // 发评论在 ViewModel 执行；成功信号回来清草稿并刷新，关详情不丢
+    LaunchedEffect(vmState.commentSentPostId) {
+        if (vmState.commentSentPostId == post.id) {
+            commentDraft = ""
+            commentsRefreshKey++
+            vm.consumeCommentSent(post.id)
+        }
+    }
+    // 展开才加载评论，打开详情不发这个请求
+    LaunchedEffect(commentsExpanded, post.id, commentsRefreshKey) {
+        if (!commentsExpanded) return@LaunchedEffect
+        commentsLoadFailed = false
+        try {
+            comments = repository.comments(post.id)
+            commentsLoaded = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            commentsLoadFailed = true
+        }
+    }
+
     Box {
     // topBar 浮在内容上（demo 标准接法）：内容消费 sheet 内边距给顶栏让位
     val sheetPadding = LocalGlasmioSheetContentPadding.current
-    // LazyColumn 只组合可见区块（Jetpack 规范），打开瞬间不全量测上百个 chip
+    // LazyColumn 只组合可见区块（Jetpack 规范），打开瞬间不全量测上百个 chip；
+    // 评论/分组/图集/相似图逐条 items(key, contentType) 平铺（第5批）
     LazyColumn(
         Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(
@@ -1197,7 +1341,7 @@ private fun DetailContent(
             bottom = sheetPadding.calculateBottomPadding() + 20.dp,
         ),
     ) {
-        item(key = "summary") {
+        item(key = "summary", contentType = "summary") {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("#${post.id}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -1239,7 +1383,16 @@ private fun DetailContent(
                             "父帖 #$parentId",
                             color = GlasmioTheme.colors.accent,
                             fontSize = 13.sp,
-                            modifier = Modifier.clickable { onTagSearch("id:$parentId") },
+                            // 行内链接语义官方化；纵向内边距加高触达
+                            // （观感变化声明：该行略高，仍未满 48dp，
+                            // 行内链接按密度取舍，声明）
+                            modifier = Modifier
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "打开父帖 #$parentId",
+                                    indication = ripple(),
+                                ) { onTagSearch("id:$parentId") }
+                                .padding(vertical = 8.dp),
                         )
                     }
                     if (post.hasChildren) {
@@ -1248,7 +1401,13 @@ private fun DetailContent(
                             "子帖",
                             color = GlasmioTheme.colors.accent,
                             fontSize = 13.sp,
-                            modifier = Modifier.clickable { onTagSearch("parent:${post.id}") },
+                            modifier = Modifier
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "查看子帖",
+                                    indication = ripple(),
+                                ) { onTagSearch("parent:${post.id}") }
+                                .padding(vertical = 8.dp),
                         )
                     }
                 }
@@ -1263,33 +1422,50 @@ private fun DetailContent(
         )
         for ((label, tags, color) in groups) {
             if (tags.isEmpty()) continue
-            item(key = "tags-$label") {
+            item(key = "tags-$label", contentType = "tags") {
                 DetailTagGroup(label, tags, color, tagInfos) { selectedTag = it }
             }
         }
-        item(key = "favgroups") {
-            Column {
-                Spacer(Modifier.size(20.dp))
-                GlasmioDivider()
-                FavoriteGroupSection(post, vm, repository, loginName)
-            }
-        }
-        item(key = "pools") {
-            Column { PoolSection(post, repository, onTagSearch) }
-        }
-        item(key = "comments") {
-            Column {
-                GlasmioDivider()
-                CommentSection(post, vm, repository, loginName)
-            }
-        }
-        item(key = "similar") {
-            Column {
-                GlasmioDivider()
-                SimilarSection(post, vm, onTagSearch)
-            }
-        }
-        item(key = "links") {
+        favoriteGroupItems(
+            post = post,
+            vm = vm,
+            loginName = loginName,
+            expanded = favExpanded,
+            onExpandedChange = { favExpanded = it },
+            groups = favGroups,
+            loaded = favLoaded,
+            loadFailed = favLoadFailed,
+            onReload = { favReloadKey++ },
+            newName = favNewName,
+            onNewNameChange = { favNewName = it },
+        )
+        poolItems(
+            post = post,
+            pools = pools,
+            loaded = poolsLoaded,
+            onTagSearch = onTagSearch,
+        )
+        commentItems(
+            post = post,
+            vm = vm,
+            loginName = loginName,
+            expanded = commentsExpanded,
+            onExpandedChange = { commentsExpanded = it },
+            comments = comments,
+            loaded = commentsLoaded,
+            loadFailed = commentsLoadFailed,
+            onReload = { commentsRefreshKey++ },
+            draft = commentDraft,
+            onDraftChange = { commentDraft = it },
+        )
+        similarItems(
+            post = post,
+            results = vmState.similarResults[post.id],
+            loading = vmState.similarLoadingPostId == post.id,
+            onLoad = { vm.loadSimilar(post.id) },
+            onTagSearch = onTagSearch,
+        )
+        item(key = "links", contentType = "links") {
             Column {
                 GlasmioDivider()
                 Spacer(Modifier.size(16.dp))
@@ -1364,16 +1540,26 @@ private fun DetailTagGroup(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             for (tag in tags) {
+              key(tag) {
                 val zh = infos[tag]?.zh?.takeIf { it.isNotBlank() && it != tag }
                 Box(
                     Modifier.clip(RoundedCornerShape(50))
                         .background(color.copy(alpha = 0.12f))
-                        .clickable { onTagClick(tag) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        // chip 语义官方化；无 ripple 保持 iOS 胶囊
+                        // 观感；纵向内边距 5->10 加高触达（观感变化
+                        // 声明：chip 变高，仍未满 48dp——上百个标签
+                        // 满 48 会把详情撑成数屏，按密度取舍，声明）
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "标签 $tag",
+                            indication = null,
+                        ) { onTagClick(tag) }
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
                 ) {
                     // 单行 chip：中文优先，原名在标签信息里看
                     Text(zh ?: tag, color = color, fontSize = 13.sp)
                 }
+              }
             }
         }
     }
@@ -1470,7 +1656,9 @@ fun copyToClipboard(context: Context, text: String) {
 
 /**
  * 详情折叠行（iOS disclosure 式）：标题 + 右侧值 + 箭头，
- * 展开内容在行下方动画展开。分组/评论共用。
+ * 展开内容平铺在行下方的 LazyColumn items 里。分组/评论共用。
+ * 语义官方化：Role.Button + 展开/收起标签与状态 + ripple，
+ * 触达补满 48dp。
  */
 @Composable
 private fun DetailDisclosureRow(
@@ -1484,7 +1672,17 @@ private fun DetailDisclosureRow(
         label = "disclosureChevron",
     )
     Row(
-        Modifier.fillMaxWidth().clickable { onToggle() }.padding(vertical = 13.dp),
+        Modifier.fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics {
+                stateDescription = if (expanded) "已展开" else "已收起"
+            }
+            .clickable(
+                role = Role.Button,
+                onClickLabel = if (expanded) "收起$title" else "展开$title",
+                indication = ripple(),
+            ) { onToggle() }
+            .padding(vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1506,146 +1704,182 @@ private fun DetailDisclosureRow(
     }
 }
 
-@Composable
-private fun FavoriteGroupSection(
+/** 收藏分组区块：折叠头 + 分组逐条 items(key, contentType) + 新建行。 */
+private fun LazyListScope.favoriteGroupItems(
     post: Post,
     vm: AppViewModel,
-    repository: DataRepository,
     loginName: String?,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    groups: List<FavoriteGroup>,
+    loaded: Boolean,
+    loadFailed: Boolean,
+    onReload: () -> Unit,
+    newName: String,
+    onNewNameChange: (String) -> Unit,
 ) {
-    var expanded by rememberSaveable(post.id) { mutableStateOf(false) }
-    var groups by remember(post.id) { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
-    var loaded by remember(post.id) { mutableStateOf(false) }
-    var loadFailed by remember(post.id) { mutableStateOf(false) }
-    var reloadKey by remember(post.id) { mutableStateOf(0) }
-    var newName by rememberSaveable(post.id) { mutableStateOf("") }
-    // 新建分组在 ViewModel 执行；成功信号回来清输入框，关详情不丢
-    val vmState by vm.uiState.collectAsStateWithLifecycle()
-    LaunchedEffect(vmState.groupCreatedPostId) {
-        if (vmState.groupCreatedPostId == post.id) {
-            newName = ""
-            vm.consumeGroupCreated(post.id)
-        }
-    }
-    // 分组读 Room 本地，展开时过期才刷新；打开详情不发请求
-    LaunchedEffect(loginName) {
-        val owner = loginName ?: return@LaunchedEffect
-        repository.observeGroups(owner).collect {
-            groups = it
-            if (it.isNotEmpty()) loaded = true
-        }
-    }
-    LaunchedEffect(expanded, loginName, reloadKey) {
-        if (!expanded || loginName == null) return@LaunchedEffect
-        loadFailed = false
-        val ok = repository.refreshGroups(loginName, force = reloadKey > 0)
-        loadFailed = !ok && groups.isEmpty()
-        loaded = true
-    }
     val joinedCount = groups.count { post.id in it.postIds }
-    DetailDisclosureRow(
-        title = "收藏分组",
-        value = when {
-            loginName == null -> "未登录"
-            loaded && joinedCount > 0 -> "已加入 $joinedCount 个"
-            else -> null
-        },
-        expanded = expanded,
-        onToggle = { expanded = !expanded },
-    )
-    AnimatedVisibility(
-        visible = expanded,
-        enter = expandVertically(),
-        exit = shrinkVertically(),
-    ) {
-        Column(Modifier.padding(bottom = 14.dp)) {
-            if (loginName == null) {
-                Text("登录后可加入收藏分组", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
-                return@Column
-            }
-            if (loadFailed) {
-                Text(
-                    "加载失败，点按重试",
-                    color = GlasmioTheme.colors.destructive,
-                    fontSize = 14.sp,
-                    modifier = Modifier.clickable { reloadKey++ },
-                )
-                return@Column
-            }
-            if (!loaded) {
-                Text("加载中…", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
-            } else if (groups.isEmpty()) {
-                Text("暂无分组，在下面新建", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
-            } else {
-                for (group in groups) {
-                    val joined = post.id in group.postIds
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(group.name, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
-                        Text("${group.postCount} 张", color = GlasmioTheme.colors.secondaryContent, fontSize = 13.sp)
-                        Spacer(Modifier.size(8.dp))
-                        GlasmioButton(onClick = {
-                            vm.toggleGroupPost(group, post.id, joined)
-                        }, size = GlasmioButtonSize.Small) {
-                            Text(if (joined) "已加入 · 移出" else "加入")
-                        }
-                    }
-                }
-            }
+    item(key = "favgroups-header", contentType = "disclosure") {
+        Column {
+            Spacer(Modifier.size(20.dp))
+            GlasmioDivider()
+            DetailDisclosureRow(
+                title = "收藏分组",
+                value = when {
+                    loginName == null -> "未登录"
+                    loaded && joinedCount > 0 -> "已加入 $joinedCount 个"
+                    else -> null
+                },
+                expanded = expanded,
+                onToggle = { onExpandedChange(!expanded) },
+            )
+        }
+    }
+    if (!expanded) return
+    if (loginName == null) {
+        item(key = "favgroups-login", contentType = "status") {
+            Text(
+                "登录后可加入收藏分组",
+                color = GlasmioTheme.colors.secondaryContent,
+                fontSize = 14.sp,
+                modifier = Modifier.animateItem().padding(bottom = 14.dp),
+            )
+        }
+        return
+    }
+    if (loadFailed) {
+        item(key = "favgroups-error", contentType = "status") {
+            Text(
+                "加载失败，点按重试",
+                color = GlasmioTheme.colors.destructive,
+                fontSize = 14.sp,
+                modifier = Modifier.animateItem()
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "重试加载收藏分组",
+                        indication = ripple(),
+                    ) { onReload() }
+                    .padding(vertical = 8.dp),
+            )
+        }
+        return
+    }
+    if (!loaded) {
+        item(key = "favgroups-loading", contentType = "status") {
+            Text(
+                "加载中…",
+                color = GlasmioTheme.colors.secondaryContent,
+                fontSize = 14.sp,
+                modifier = Modifier.animateItem().padding(bottom = 14.dp),
+            )
+        }
+    } else if (groups.isEmpty()) {
+        item(key = "favgroups-empty", contentType = "status") {
+            Text(
+                "暂无分组，在下面新建",
+                color = GlasmioTheme.colors.secondaryContent,
+                fontSize = 14.sp,
+                modifier = Modifier.animateItem(),
+            )
+        }
+    } else {
+        items(
+            groups,
+            key = { "favgroup-${it.id}" },
+            contentType = { "favgroup" },
+        ) { group ->
+            val joined = post.id in group.postIds
             Row(
-                Modifier.fillMaxWidth().padding(top = 8.dp),
+                Modifier.animateItem().fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.weight(1f)) {
-                    GlasmioTextField(
-                        value = newName,
-                        onValueChange = { newName = it },
-                        placeholder = "新建分组名",
-                    )
-                }
+                Text(group.name, fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                Text("${group.postCount} 张", color = GlasmioTheme.colors.secondaryContent, fontSize = 13.sp)
+                Spacer(Modifier.size(8.dp))
                 GlasmioButton(onClick = {
-                    val name = newName.trim()
-                    if (name.isEmpty()) return@GlasmioButton
-                    vm.createGroupAndAdd(name, post.id)
-                }, size = GlasmioButtonSize.Small) { Text("新建并加入") }
+                    vm.toggleGroupPost(group, post.id, joined)
+                }, size = GlasmioButtonSize.Small) {
+                    Text(if (joined) "已加入 · 移出" else "加入")
+                }
             }
+        }
+    }
+    item(key = "favgroups-new", contentType = "input") {
+        Row(
+            Modifier.animateItem().fillMaxWidth()
+                .padding(top = 8.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f)) {
+                GlasmioTextField(
+                    value = newName,
+                    onValueChange = onNewNameChange,
+                    placeholder = "新建分组名",
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            val name = newName.trim()
+                            if (name.isNotEmpty()) {
+                                vm.createGroupAndAdd(name, post.id)
+                            }
+                        },
+                    ),
+                )
+            }
+            GlasmioButton(onClick = {
+                val name = newName.trim()
+                if (name.isEmpty()) return@GlasmioButton
+                vm.createGroupAndAdd(name, post.id)
+            }, size = GlasmioButtonSize.Small) { Text("新建并加入") }
         }
     }
 }
 
-@Composable
-private fun PoolSection(post: Post, repository: DataRepository, onTagSearch: (String) -> Unit) {
-    var pools by remember(post.id) { mutableStateOf<List<Pool>>(emptyList()) }
-    var loaded by remember(post.id) { mutableStateOf(false) }
-    LaunchedEffect(post.id) {
-        if (post.poolIds.isEmpty()) {
-            loaded = true
-            return@LaunchedEffect
-        }
-        // 等 sheet 打开动画结束再请求，不和动画抢主线程；占位已留高，返回不跳动
-        delay(350)
-        pools = runCatchingCancellable { repository.pools(post.poolIds) }.getOrDefault(emptyList())
-        loaded = true
-    }
+/** 所属图集区块：标题 + 图集逐条 items(key, contentType)，整行可点。 */
+private fun LazyListScope.poolItems(
+    post: Post,
+    pools: List<Pool>,
+    loaded: Boolean,
+    onTagSearch: (String) -> Unit,
+) {
     if (post.poolIds.isEmpty()) return
     if (!loaded) {
-        // 占位留高（标题+每行图集），请求返回插入时不顶动下方内容
-        Spacer(Modifier.size(height = (62 + 36 * post.poolIds.size).dp, width = 1.dp))
+        item(key = "pools-placeholder", contentType = "status") {
+            // 占位留高（标题+每行图集），请求返回插入时不顶动下方内容
+            Spacer(Modifier.size(height = (62 + 36 * post.poolIds.size).dp, width = 1.dp))
+        }
         return
     }
     if (pools.isEmpty()) return
-    GlasmioDivider()
-    Text(
-        "所属图集",
-        fontSize = 17.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(top = 13.dp, bottom = 4.dp),
-    )
-    for (pool in pools) {
+    item(key = "pools-header", contentType = "header") {
+        Column {
+            GlasmioDivider()
+            Text(
+                "所属图集",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 13.dp, bottom = 4.dp),
+            )
+        }
+    }
+    items(
+        pools,
+        key = { "pool-${it.id}" },
+        contentType = { "pool" },
+    ) { pool ->
         Row(
-            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            Modifier.animateItem().fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "打开图集 ${pool.name}",
+                    indication = ripple(),
+                ) { onTagSearch("pool:${pool.id}") }
+                .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -1653,158 +1887,198 @@ private fun PoolSection(post: Post, repository: DataRepository, onTagSearch: (St
                 fontSize = 16.sp,
                 color = GlasmioTheme.colors.accent,
                 maxLines = 1,
-                modifier = Modifier.weight(1f).clickable { onTagSearch("pool:${pool.id}") },
+                modifier = Modifier.weight(1f),
             )
             Text("${pool.postCount} 张", color = GlasmioTheme.colors.secondaryContent, fontSize = 13.sp)
         }
     }
-    Spacer(Modifier.size(10.dp))
+    item(key = "pools-end", contentType = "spacer") {
+        Spacer(Modifier.size(10.dp))
+    }
 }
 
-@Composable
-private fun CommentSection(
+/** 评论区块：折叠头 + 评论逐条 items(key, contentType) + 输入行。 */
+private fun LazyListScope.commentItems(
     post: Post,
     vm: AppViewModel,
-    repository: DataRepository,
     loginName: String?,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    comments: List<PostComment>,
+    loaded: Boolean,
+    loadFailed: Boolean,
+    onReload: () -> Unit,
+    draft: String,
+    onDraftChange: (String) -> Unit,
 ) {
-    var expanded by rememberSaveable(post.id) { mutableStateOf(false) }
-    var comments by remember(post.id) { mutableStateOf<List<PostComment>>(emptyList()) }
-    var loaded by remember(post.id) { mutableStateOf(false) }
-    var loadFailed by remember(post.id) { mutableStateOf(false) }
-    var draft by rememberSaveable(post.id) { mutableStateOf("") }
-    var refreshKey by remember(post.id) { mutableStateOf(0) }
-    // 发评论在 ViewModel 执行；成功信号回来清草稿并刷新，关详情不丢
-    val vmState by vm.uiState.collectAsStateWithLifecycle()
-    LaunchedEffect(vmState.commentSentPostId) {
-        if (vmState.commentSentPostId == post.id) {
-            draft = ""
-            refreshKey++
-            vm.consumeCommentSent(post.id)
+    item(key = "comments-header", contentType = "disclosure") {
+        Column {
+            GlasmioDivider()
+            DetailDisclosureRow(
+                title = "评论",
+                value = if (loaded) "${comments.size} 条" else null,
+                expanded = expanded,
+                onToggle = { onExpandedChange(!expanded) },
+            )
         }
     }
-    // 展开才加载评论，打开详情不发这个请求
-    LaunchedEffect(expanded, post.id, refreshKey) {
-        if (!expanded) return@LaunchedEffect
-        loadFailed = false
-        try {
-            comments = repository.comments(post.id)
-            loaded = true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            loadFailed = true
+    if (!expanded) return
+    if (loadFailed) {
+        item(key = "comments-error", contentType = "status") {
+            Text(
+                "加载失败，点按重试",
+                color = GlasmioTheme.colors.destructive,
+                fontSize = 14.sp,
+                modifier = Modifier.animateItem()
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "重试加载评论",
+                        indication = ripple(),
+                    ) { onReload() }
+                    .padding(vertical = 8.dp),
+            )
         }
-    }
-    DetailDisclosureRow(
-        title = "评论",
-        value = if (loaded) "${comments.size} 条" else null,
-        expanded = expanded,
-        onToggle = { expanded = !expanded },
-    )
-    AnimatedVisibility(
-        visible = expanded,
-        enter = expandVertically(),
-        exit = shrinkVertically(),
-    ) {
-        Column(Modifier.padding(bottom = 14.dp)) {
-            if (loadFailed) {
-                Text(
-                    "加载失败，点按重试",
-                    color = GlasmioTheme.colors.destructive,
-                    fontSize = 14.sp,
-                    modifier = Modifier.clickable { refreshKey++ },
-                )
-            } else if (!loaded) {
-                Text("加载中…", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
-            } else if (comments.isEmpty()) {
-                Text("暂无评论", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
-            } else {
-                for (comment in comments) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(comment.creatorName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.size(8.dp))
-                            Text(
-                                formatCreatedAt(comment.createdAt),
-                                color = GlasmioTheme.colors.secondaryContent,
-                                fontSize = 12.sp,
-                            )
-                            if (comment.score != 0) {
-                                Spacer(Modifier.size(8.dp))
-                                Text("${comment.score}", color = GlasmioTheme.colors.secondaryContent, fontSize = 12.sp)
-                            }
-                        }
-                        Text(comment.body, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
+    } else if (!loaded) {
+        item(key = "comments-loading", contentType = "status") {
+            Text(
+                "加载中…",
+                color = GlasmioTheme.colors.secondaryContent,
+                fontSize = 14.sp,
+                modifier = Modifier.animateItem().padding(bottom = 14.dp),
+            )
+        }
+    } else if (comments.isEmpty()) {
+        item(key = "comments-empty", contentType = "status") {
+            Text(
+                "暂无评论",
+                color = GlasmioTheme.colors.secondaryContent,
+                fontSize = 14.sp,
+                modifier = Modifier.animateItem(),
+            )
+        }
+    } else {
+        items(
+            comments,
+            key = { "comment-${it.id}" },
+            contentType = { "comment" },
+        ) { comment ->
+            Column(
+                Modifier.animateItem().fillMaxWidth().padding(vertical = 6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(comment.creatorName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        formatCreatedAt(comment.createdAt),
+                        color = GlasmioTheme.colors.secondaryContent,
+                        fontSize = 12.sp,
+                    )
+                    if (comment.score != 0) {
+                        Spacer(Modifier.size(8.dp))
+                        Text("${comment.score}", color = GlasmioTheme.colors.secondaryContent, fontSize = 12.sp)
                     }
                 }
+                Text(comment.body, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
             }
-            if (loginName != null) {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.weight(1f)) {
-                        GlasmioTextField(
-                            value = draft,
-                            onValueChange = { draft = it },
-                            placeholder = "写评论…",
-                        )
-                    }
-                    GlasmioButton(onClick = {
-                        val text = draft.trim()
-                        if (text.isEmpty()) return@GlasmioButton
-                        vm.postComment(post.id, text)
-                    }, size = GlasmioButtonSize.Small) { Text("发送") }
+        }
+    }
+    if (loginName != null) {
+        item(key = "comments-input", contentType = "input") {
+            Row(
+                Modifier.animateItem().fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    GlasmioTextField(
+                        value = draft,
+                        onValueChange = onDraftChange,
+                        placeholder = "写评论…",
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                val text = draft.trim()
+                                if (text.isNotEmpty()) {
+                                    vm.postComment(post.id, text)
+                                }
+                            },
+                        ),
+                    )
                 }
+                GlasmioButton(onClick = {
+                    val text = draft.trim()
+                    if (text.isEmpty()) return@GlasmioButton
+                    vm.postComment(post.id, text)
+                }, size = GlasmioButtonSize.Small) { Text("发送") }
             }
         }
     }
 }
 
-@Composable
-private fun SimilarSection(
+/** 相似图区块：标题行 + 结果逐条 items(key, contentType)，整行可点。 */
+private fun LazyListScope.similarItems(
     post: Post,
-    vm: AppViewModel,
+    results: List<Pair<Long, Double>>?,
+    loading: Boolean,
+    onLoad: () -> Unit,
     onTagSearch: (String) -> Unit,
 ) {
-    // 查询在 ViewModel 执行、结果进状态，关详情再开还在
-    val vmState by vm.uiState.collectAsStateWithLifecycle()
-    val results = vmState.similarResults[post.id]
-    val loading = vmState.similarLoadingPostId == post.id
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("相似图", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        GlasmioButton(onClick = {
-            vm.loadSimilar(post.id)
-        }, size = GlasmioButtonSize.Small) { Text(if (loading) "查询中…" else "以图搜图") }
-    }
-    val list = results
-    if (list != null) {
-        Spacer(Modifier.size(4.dp))
-        if (list.isEmpty()) {
-            Text("没有找到相似图", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
-        } else {
-            for ((id, score) in list) {
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "#$id",
-                        fontSize = 16.sp,
-                        color = GlasmioTheme.colors.accent,
-                        modifier = Modifier.weight(1f).clickable { onTagSearch("id:$id") },
-                    )
-                    Text(
-                        "相似度 ${(score * 100).toInt()}%",
-                        color = GlasmioTheme.colors.secondaryContent,
-                        fontSize = 13.sp,
-                    )
+    item(key = "similar-header", contentType = "header") {
+        Column {
+            GlasmioDivider()
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("相似图", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                GlasmioButton(onClick = onLoad, size = GlasmioButtonSize.Small) {
+                    Text(if (loading) "查询中…" else "以图搜图")
                 }
             }
+        }
+    }
+    val list = results ?: return
+    if (list.isEmpty()) {
+        item(key = "similar-empty", contentType = "status") {
+            Text(
+                "没有找到相似图",
+                color = GlasmioTheme.colors.secondaryContent,
+                fontSize = 14.sp,
+                modifier = Modifier.animateItem().padding(top = 4.dp),
+            )
+        }
+        return
+    }
+    items(
+        list,
+        key = { "similar-${it.first}" },
+        contentType = { "similar" },
+    ) { (id, score) ->
+        Row(
+            Modifier.animateItem().fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "打开帖子 #$id",
+                    indication = ripple(),
+                ) { onTagSearch("id:$id") }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "#$id",
+                fontSize = 16.sp,
+                color = GlasmioTheme.colors.accent,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "相似度 ${(score * 100).toInt()}%",
+                color = GlasmioTheme.colors.secondaryContent,
+                fontSize = 13.sp,
+            )
         }
     }
 }

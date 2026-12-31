@@ -136,7 +136,11 @@ fun UgoiraOriginalPage(
     }
 
     Box(
-        Modifier.fillMaxSize().background(Color.Black).clickable { onTap() },
+        Modifier.fillMaxSize().background(Color.Black).clickable(
+            role = androidx.compose.ui.semantics.Role.Button,
+            onClickLabel = "显隐工具栏",
+            indication = null,
+        ) { onTap() },
         contentAlignment = Alignment.Center,
     ) {
         val bmp = bitmap

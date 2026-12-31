@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -41,7 +42,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,10 +54,10 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -76,6 +76,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
@@ -389,15 +393,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     }
     val scrollTopRequest by vm.scrollTopRequest.collectAsStateWithLifecycle()
 
-    // 非冷启动回到前台也检查更新/标签数据，每次都查
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.onResume()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    // 非冷启动回到前台也检查更新/标签数据，每次都查。
+    // 生命周期走官方 LifecycleEventEffect，不再手写
+    // DisposableEffect + LifecycleEventObserver 注册/注销。
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.onResume() }
 
     val showMessage: (String) -> Unit = { vm.showToast(it) }
 
@@ -1146,7 +1145,11 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     GlassSurface(
                         modifier = Modifier.fillMaxWidth()
                             .padding(top = 8.dp)
-                            .clickable { vm.syncNow() },
+                            .heightIn(min = 48.dp)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "重试同步",
+                            ) { vm.syncNow() },
                         backdrop = GlasmioLocalBackdrop.current,
                         shape = RoundedCornerShape(24.dp),
                     ) {
@@ -1163,8 +1166,36 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 }
             }
 
-            GlasmioToast(
-                message = toastMessage,
+            // 轻提示走官方 SnackbarHost/SnackbarHostState 机制，
+            // 外观仍是 Glasmio 玻璃胶囊（自定义 snackbar 内容，
+            // 声明）；显示时长仍由 ViewModel 状态计时（2.6 秒后
+            // toastMessage 置空，这里 dismiss），行为不变。
+            val snackbarHostState = remember { SnackbarHostState() }
+            LaunchedEffect(toastMessage) {
+                if (toastMessage == null) {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                } else {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        message = toastMessage,
+                        duration = SnackbarDuration.Indefinite,
+                    )
+                }
+            }
+            SnackbarHost(
+                hostState = snackbarHostState,
+                snackbar = { data ->
+                    GlassSurface(
+                        backdrop = GlasmioLocalBackdrop.current,
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Text(
+                            data.visuals.message,
+                            style = GlasmioTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                        )
+                    }
+                },
                 modifier = Modifier.align(Alignment.BottomCenter)
                     // 轻提示自己 imePadding 让键盘（此前靠根部抬高），
                     // 位置与此前一致
@@ -1193,43 +1224,19 @@ private fun GlasmioUpdateBanner(text: String, progress: Float?, modifier: Modifi
         ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Text(text, style = GlasmioTheme.typography.bodySmall)
-                Box(
-                    Modifier.fillMaxWidth().padding(top = 8.dp).height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(GlasmioTheme.colors.content.copy(alpha = 0.12f)),
-                ) {
-                    val fraction = (progress ?: 0f).coerceIn(0f, 1f)
-                    if (fraction > 0f) {
-                        Box(
-                            Modifier.fillMaxWidth(fraction).height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(GlasmioTheme.colors.accent),
-                        )
-                    }
-                }
+                // 进度条走官方 LinearProgressIndicator，玻璃横幅外观
+                // 保留；颜色/高度与此前手写条一致（accent 4dp 圆角），
+                // 关掉 M3 默认的轨道间隙与末端停点（观感不变，声明）
+                LinearProgressIndicator(
+                    progress = { (progress ?: 0f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = GlasmioTheme.colors.accent,
+                    trackColor = GlasmioTheme.colors.content.copy(alpha = 0.12f),
+                    gapSize = 0.dp,
+                    drawStopIndicator = {},
+                )
             }
-        }
-    }
-}
-
-/** 轻提示胶囊：Glasmio 玻璃。 */
-@Composable
-private fun GlasmioToast(message: String?, modifier: Modifier = Modifier) {
-    AnimatedVisibility(
-        visible = message != null,
-        enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 2 },
-        exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 },
-        modifier = modifier,
-    ) {
-        GlassSurface(
-            backdrop = GlasmioLocalBackdrop.current,
-            shape = RoundedCornerShape(50),
-        ) {
-            Text(
-                message ?: "",
-                style = GlasmioTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-            )
         }
     }
 }

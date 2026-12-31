@@ -1,52 +1,41 @@
 package com.nlhaiuy.nilbooru
 
-import android.os.Build
-import android.view.HapticFeedbackConstants
-import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 
 /**
  * iOS 式触感：状态变化才给、跟画面对齐、不滥用（普通点按不震）。
- * 用系统触感常量模拟 Taptic Engine 的刻度/开关/确认感，
- * 新常量按 API 级别降级到 CLOCK_TICK / VIRTUAL_KEY。
+ * 走 Compose 官方 LocalHapticFeedback + HapticFeedbackType
+ * （第5批：不再直调 View.performHapticFeedback + 系统常量 +
+ * 手写 API 级别降级；类型与 Android 14+ 触感常量一一对应，
+ * 系统按设备能力与用户触感设置执行，旧设备自动降级）。
+ * 语义映射与此前一致：刻度/开关/确认/失败/阈值，观感不变（声明）。
  */
-class AppHaptics(private val view: View) {
+class AppHaptics(private val haptic: HapticFeedback) {
     /** 选择刻度：tab/分段切换、拖动滑过每个选项 */
-    fun tick() = perform(
-        if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK
-        else HapticFeedbackConstants.CLOCK_TICK,
-    )
+    fun tick() = haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
 
     /** 开关拨动 */
-    fun toggle(on: Boolean) = perform(
-        when {
-            Build.VERSION.SDK_INT >= 34 && on -> HapticFeedbackConstants.TOGGLE_ON
-            Build.VERSION.SDK_INT >= 34 -> HapticFeedbackConstants.TOGGLE_OFF
-            else -> HapticFeedbackConstants.CLOCK_TICK
-        },
+    fun toggle(on: Boolean) = haptic.performHapticFeedback(
+        if (on) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff,
     )
 
     /** 成功确认：收藏成功 */
-    fun confirm() = perform(HapticFeedbackConstants.CONFIRM)
+    fun confirm() = haptic.performHapticFeedback(HapticFeedbackType.Confirm)
 
     /** 失败：收藏操作失败 */
-    fun reject() = perform(HapticFeedbackConstants.REJECT)
+    fun reject() = haptic.performHapticFeedback(HapticFeedbackType.Reject)
 
     /** 手势越过阈值：下拉刷新拉到位 */
-    fun threshold() = perform(
-        if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
-        else HapticFeedbackConstants.CLOCK_TICK,
-    )
-
-    private fun perform(constant: Int) {
-        view.performHapticFeedback(constant)
-    }
+    fun threshold() =
+        haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
 }
 
 @Composable
 fun rememberHaptics(): AppHaptics {
-    val view = LocalView.current
-    return remember(view) { AppHaptics(view) }
+    val haptic = LocalHapticFeedback.current
+    return remember(haptic) { AppHaptics(haptic) }
 }
