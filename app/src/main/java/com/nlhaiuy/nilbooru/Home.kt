@@ -52,6 +52,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -66,8 +67,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -525,10 +530,30 @@ private fun PostCard(
             )
     }
 
+    // 闪烁探针图片层登记：可见性/高度/图片状态变化时写入，
+    // 离开组合注销；探针只在切换窗口逐帧采样聚合。
+    var probeVisible by remember(post.id) { mutableStateOf(false) }
+    val probeDensity = LocalDensity.current
+    val probeScreenHeightPx = with(probeDensity) {
+        LocalConfiguration.current.screenHeightDp.dp.toPx()
+    }
+    DisposableEffect(post.id) {
+        onDispose { FlickerProbe.cardGone(post.id) }
+    }
     Box(
         Modifier
             .fillMaxWidth()
-            .aspectRatio(post.aspect.coerceIn(0.4f, 2.2f)),
+            .aspectRatio(post.aspect.coerceIn(0.4f, 2.2f))
+            .onSizeChanged { FlickerProbe.cardHeight(post.id, it.height) }
+            .onGloballyPositioned { coords ->
+                val bounds = coords.boundsInWindow()
+                val visible = bounds.bottom > 0f &&
+                    bounds.top < probeScreenHeightPx && bounds.right > 0f
+                if (visible != probeVisible) {
+                    probeVisible = visible
+                    FlickerProbe.cardVisible(post.id, visible)
+                }
+            },
     ) {
         Box(sharedModifier) {
         val gridUrl = post.gridUrl
@@ -548,8 +573,17 @@ private fun PostCard(
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-                onError = { loadFailed = true },
-                onSuccess = { loadFailed = false },
+                onLoading = {
+                    FlickerProbe.cardState(post.id, FlickerProbe.ImgState.LOADING)
+                },
+                onError = {
+                    loadFailed = true
+                    FlickerProbe.cardState(post.id, FlickerProbe.ImgState.ERROR)
+                },
+                onSuccess = {
+                    loadFailed = false
+                    FlickerProbe.cardState(post.id, FlickerProbe.ImgState.SHOWN)
+                },
             )
             if (loadFailed) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -561,6 +595,9 @@ private fun PostCard(
                 }
             }
         } else {
+            LaunchedEffect(post.id) {
+                FlickerProbe.cardState(post.id, FlickerProbe.ImgState.NO_PREVIEW)
+            }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     when {
