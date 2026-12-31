@@ -549,12 +549,12 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         }
                     }
                     // 回顶请求只剩重按当前 tab（已在根动画回顶）：只执行
-                    // 当前 feed 的请求，等数据就绪再执行并消费。切排序/
-                    // 改筛选/新搜索都不发回顶——保留场景恢复原位置，
-                    // 新条件场景滚动 key 变化本身从顶部开始。
-                    LaunchedEffect(scrollTopRequest, feedScrollKey, gridState, pagingItems.itemCount) {
+                    // 当前 feed 的请求。切排序/改筛选/新搜索都不发回顶
+                    // ——保留场景恢复原位置，新条件场景滚动 key 变化
+                    // 本身从顶部开始。
+                    LaunchedEffect(scrollTopRequest, feedScrollKey, gridState) {
                         val request = scrollTopRequest ?: return@LaunchedEffect
-                        if (request.key == feedScrollKey && pagingItems.itemCount > 0) {
+                        if (request.key == feedScrollKey) {
                             if (request.animate) {
                                 gridState.animateScrollToItem(0)
                             } else {
