@@ -1,9 +1,8 @@
 package com.nlhaiuy.nilbooru
 
 import android.app.Activity
-import android.content.pm.ActivityInfo
 import android.content.ClipData
-import android.content.ClipboardManager
+import android.content.pm.ActivityInfo
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -86,6 +85,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -138,6 +139,7 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
@@ -242,6 +244,10 @@ fun ViewerScreen(
     vm: AppViewModel,
 ) {
     val context = LocalContext.current
+    // 复制走 Compose 官方 LocalClipboard（suspend setClipEntry），
+    // scope 只做这次界面动作
+    val clipboard = LocalClipboard.current
+    val copyScope = androidx.compose.runtime.rememberCoroutineScope()
     // 收藏状态在 ViewModel：关查看器不取消在途收藏、结果不丢
     val vmState by vm.uiState.collectAsStateWithLifecycle()
     val tagState by tagData.state.collectAsStateWithLifecycle()
@@ -255,7 +261,10 @@ fun ViewerScreen(
     var chromeVisible by rememberSaveable { mutableStateOf(true) }
     var videoMuted by remember { mutableStateOf(Prefs(context).videoMuted) }
     val videoControls = remember { VideoControls() }
-    var videoFullscreen by remember { mutableStateOf(false) }
+    // 全屏状态 rememberSaveable：manifest 不再用 configChanges
+    // 绕过重建，旋转/切全屏重建 Activity 后全屏状态恢复，
+    // 下方 LaunchedEffect 按恢复值重新应用方向与系统栏
+    var videoFullscreen by rememberSaveable { mutableStateOf(false) }
     var detailOpen by rememberSaveable { mutableStateOf(false) }
     var pagerScrollEnabled by remember { mutableStateOf(true) }
     // 详情译名预查缓存：翻页停稳就查好，打开详情已有中文，动画中途不整表重排
@@ -323,26 +332,30 @@ fun ViewerScreen(
     }
 
     fun setVideoFullscreen(fullscreen: Boolean) {
-        val activity = context as? Activity ?: return
         videoFullscreen = fullscreen
-        activity.requestedOrientation = if (fullscreen) {
+        chromeVisible = !fullscreen
+    }
+
+    // 方向与系统栏按全屏状态应用：切全屏与配置变更重建后恢复
+    // 都走这里（旧版只在点击时应用，靠 configChanges 不重建才
+    // 不丢；去掉 configChanges 后重建必须能重新应用）。
+    LaunchedEffect(videoFullscreen) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        activity.requestedOrientation = if (videoFullscreen) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-        if (fullscreen) {
-            WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+        // 与 enableEdgeToEdge 一致：decor 不 fit 系统窗，内容铺到
+        // 系统栏下由 insets 处理，不双倍空白
+        WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+        if (videoFullscreen) {
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
-            chromeVisible = false
         } else {
-            // 恢复 enableEdgeToEdge 的状态：decor 不 fit 系统窗，
-            // 内容继续铺到系统栏下由 insets 处理，不双倍空白
-            WindowCompat.setDecorFitsSystemWindows(activity.window, false)
             controller.show(WindowInsetsCompat.Type.systemBars())
-            chromeVisible = true
         }
     }
 
@@ -742,7 +755,7 @@ fun ViewerScreen(
                         label = "下载",
                         onClick = {
                             if (post != null) {
-                                DownloadNotify.requestPermission(context)
+                                vm.requestNotificationPermission()
                                 // 下载在前台服务里跑；等结果提示在
                                 // ViewModel，关查看器不丢提示
                                 vm.downloadOriginal(post)
@@ -783,8 +796,12 @@ fun ViewerScreen(
                     onTagSearch(tag)
                 },
                 onCopyLink = {
-                    copyToClipboard(context, post.pageUrl)
-                    showMessage("已复制原帖链接")
+                    copyScope.launch {
+                        clipboard.setClipEntry(
+                            ClipEntry(ClipData.newPlainText("danbooru post", post.pageUrl)),
+                        )
+                        showMessage("已复制原帖链接")
+                    }
                 },
             )
         }
@@ -989,6 +1006,12 @@ private fun VideoPage(
     // （会重建音频轨、断一下）；静音切换只改音量 + 焦点开关。
     // 数据源走 SimpleCache（上游共享 OkHttpClient），重播不重拉流。
     var player by remember(post.id, isCurrent, url) { mutableStateOf<ExoPlayer?>(null) }
+    // 播放位置/播放意图 rememberSaveable 按帖保存：去掉
+    // configChanges 后旋转/切全屏重建 Activity、播放器重建，
+    // 按保存值 seek 回原位置并恢复播/停（旧版靠不重建保住
+    // 播放器实例）。离页释放时也写入，翻回同帖续播。
+    var savedPositionMs by rememberSaveable(post.id) { mutableStateOf(0L) }
+    var savedPlayWhenReady by rememberSaveable(post.id) { mutableStateOf(true) }
     DisposableEffect(post.id, isCurrent, url) {
         if (!isCurrent || url == null) {
             onDispose { }
@@ -1017,10 +1040,13 @@ private fun VideoPage(
                             .build(),
                     )
                     prepare()
-                    playWhenReady = true
+                    if (savedPositionMs > 0) seekTo(savedPositionMs)
+                    playWhenReady = savedPlayWhenReady
                 }
             player = created
             onDispose {
+                savedPositionMs = created.currentPosition.coerceAtLeast(0)
+                savedPlayWhenReady = created.playWhenReady
                 if (player === created) player = null
                 created.release()
             }
@@ -1215,14 +1241,14 @@ private fun VideoControlBar(
                 size = 22.dp,
             )
         }
-        Text(formatVideoTime(positionMs), color = Color.White, fontSize = 12.sp)
+        Text(formatElapsed(positionMs), color = Color.White, fontSize = 12.sp)
         GlasmioSlider(
             value = fraction.coerceIn(0f, 1f),
             onValueChange = onScrub,
             onValueChangeFinished = { onScrubEnd(fraction) },
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
         )
-        Text(formatVideoTime(durationMs), color = Color.White, fontSize = 12.sp)
+        Text(formatElapsed(durationMs), color = Color.White, fontSize = 12.sp)
         Box(
             Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(
                 role = Role.Button,
@@ -1258,13 +1284,6 @@ private fun VideoControlBar(
     }
 }
 
-private fun formatVideoTime(ms: Long): String {
-    val totalSeconds = (ms / 1000).coerceAtLeast(0)
-    val minutes = totalSeconds / 60
-    val seconds = totalSeconds % 60
-    return "%d:%02d".format(minutes, seconds)
-}
-
 @Composable
 private fun DetailContent(
     post: Post,
@@ -1278,6 +1297,8 @@ private fun DetailContent(
     onCopyLink: () -> Unit,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboard.current
+    val copyScope = androidx.compose.runtime.rememberCoroutineScope()
     val artistColor = tagCategoryColor(1)
     val copyrightColor = tagCategoryColor(3)
     val characterColor = tagCategoryColor(4)
@@ -1415,7 +1436,7 @@ private fun DetailContent(
                 }
                 Text(
                     "分数 ${post.score} · 收藏 ${post.favCount} · " +
-                        "${post.width} × ${post.height} · $ratingName · ${formatBytes(post.fileSize)}",
+                        "${post.width} × ${post.height} · $ratingName · ${formatBytes(context, post.fileSize)}",
                     color = GlasmioTheme.colors.secondaryContent,
                     fontSize = 14.sp,
                 )
@@ -1559,7 +1580,11 @@ private fun DetailContent(
                     onTagSearch(tag)
                 },
                 onCopy = {
-                    copyToClipboard(context, tag)
+                    copyScope.launch {
+                        clipboard.setClipEntry(
+                            ClipEntry(ClipData.newPlainText("danbooru tag", tag)),
+                        )
+                    }
                     selectedTag = null
                 },
             )
@@ -1681,30 +1706,8 @@ private fun InfoRow(label: String, value: String) {
     }
 }
 
-fun formatBytes(bytes: Long): String = when {
-    bytes <= 0 -> "未知"
-    bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
-    bytes < 1024L * 1024 * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
-    else -> "%.1f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
-}
-
-/**
- * 服务端时间（带偏移，如 2026-12-29T01:23:45.678+09:00）转
- * 本地时区显示 yyyy-MM-dd HH:mm。旧实现直接截字符串显示的是
- * 服务端 +09:00 墙钟时间，不是本地时间。解析失败原样返回
- * （显示兜底，不冒充已转换）。
- */
-fun formatCreatedAt(raw: String): String = runCatching {
-    java.time.OffsetDateTime.parse(raw)
-        .atZoneSameInstant(java.time.ZoneId.systemDefault())
-        .format(
-            java.time.format.DateTimeFormatter.ofPattern(
-                "yyyy-MM-dd HH:mm",
-                java.util.Locale.ROOT,
-            ),
-        )
-}.getOrDefault(raw)
+// 字节/时长/日期格式化在 Format.kt（官方 Formatter/DateUtils/
+// 本地化 DateTimeFormatter），此处不再手写。
 
 fun openUrl(context: Context, url: String) {
     runCatching {
@@ -1713,10 +1716,9 @@ fun openUrl(context: Context, url: String) {
 }
 
 
-fun copyToClipboard(context: Context, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText("danbooru post", text))
-}
+// 复制走 Compose 官方 LocalClipboard（见 ViewerScreen/DetailContent），
+// 不再手写 ClipboardManager 样板；非组合层（崩溃弹窗）仍用平台
+// ClipboardManager，那是该层官方 API，声明。
 
 /**
  * 详情折叠行（iOS disclosure 式）：标题 + 右侧值 + 箭头，

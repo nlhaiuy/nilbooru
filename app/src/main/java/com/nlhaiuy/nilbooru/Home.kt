@@ -957,13 +957,8 @@ private fun SearchPanel(
     }
 }
 
-fun formatCount(count: Int): String = formatCount(count.toLong())
-
-fun formatCount(count: Long): String = when {
-    count >= 1_000_000 -> "%.1fM".format(count / 1_000_000.0)
-    count >= 1_000 -> "%.1fk".format(count / 1_000.0)
-    else -> count.toString()
-}
+// 计数紧凑格式在 Format.kt（ICU 官方紧凑数字，随 locale），
+// 此处不再手写 k/M 换算。
 
 @Composable
 fun SettingsScreen(
@@ -986,6 +981,9 @@ fun SettingsScreen(
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val context = LocalContext.current
+    // 复制日志走 Compose 官方 LocalClipboard；保存报告走 IO
+    val clipboard = androidx.compose.ui.platform.LocalClipboard.current
+    val ioScope = androidx.compose.runtime.rememberCoroutineScope()
     // 登录验证状态在 ViewModel：关设置页不取消在途验证
     val vmState by vm.uiState.collectAsStateWithLifecycle()
     val tagState by tagData.state.collectAsStateWithLifecycle()
@@ -1218,11 +1216,15 @@ fun SettingsScreen(
                     "保存报告到下载目录",
                     detail = probeSavedPath ?: "Download/nilbooru-flicker-<时间>.txt",
                     onClick = {
-                        val path = FlickerProbe.saveToDownloads(context)
-                        probeSavedPath = path
-                        showMessage(
-                            if (path != null) "已保存到 $path" else "保存失败",
-                        )
+                        ioScope.launch {
+                            val path = withContext(Dispatchers.IO) {
+                                FlickerProbe.saveToDownloads(context)
+                            }
+                            probeSavedPath = path
+                            showMessage(
+                                if (path != null) "已保存到 $path" else "保存失败",
+                            )
+                        }
                     },
                 )
             }
@@ -1375,22 +1377,29 @@ fun SettingsScreen(
                     ) {
                         GlasmioButton(
                             onClick = {
-                                copyLogText(
-                                    context,
-                                    if (isCrash) "nilbooru crash log" else "nilbooru flicker probe",
-                                    logText,
-                                    showMessage,
-                                )
+                                ioScope.launch {
+                                    copyLogText(
+                                        clipboard,
+                                        context,
+                                        if (isCrash) "nilbooru crash log" else "nilbooru flicker probe",
+                                        logText,
+                                        showMessage,
+                                    )
+                                }
                             },
                             size = GlasmioButtonSize.Small,
                         ) { Text("复制全文") }
                         if (!isCrash) {
                             GlasmioButton(
                                 onClick = {
-                                    val path = FlickerProbe.saveToDownloads(context)
-                                    showMessage(
-                                        if (path != null) "已保存到 $path" else "保存失败",
-                                    )
+                                    ioScope.launch {
+                                        val path = withContext(Dispatchers.IO) {
+                                            FlickerProbe.saveToDownloads(context)
+                                        }
+                                        showMessage(
+                                            if (path != null) "已保存到 $path" else "保存失败",
+                                        )
+                                    }
                                 },
                                 size = GlasmioButtonSize.Small,
                             ) { Text("保存本地") }
@@ -1918,20 +1927,24 @@ fun shareLogText(context: android.content.Context, text: String, title: String) 
 }
 
 /**
- * 复制日志：setPrimaryClip 后回读校验长度，成功报字数；
- * 失败（大文本超剪贴板限制/系统拒绝）明确提示并自动转分享，不静默假成功。
+ * 复制日志：Compose 官方 LocalClipboard setClipEntry 后回读
+ * 校验长度，成功报字数；失败（大文本超剪贴板限制/系统拒绝）
+ * 明确提示并自动转分享，不静默假成功。
  */
-fun copyLogText(
+suspend fun copyLogText(
+    clipboard: androidx.compose.ui.platform.Clipboard,
     context: android.content.Context,
     label: String,
     text: String,
     showMessage: (String) -> Unit,
 ) {
     val ok = runCatching {
-        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-            as android.content.ClipboardManager
-        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
-        val back = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+        clipboard.setClipEntry(
+            androidx.compose.ui.platform.ClipEntry(
+                android.content.ClipData.newPlainText(label, text),
+            ),
+        )
+        val back = clipboard.getClipEntry()?.readPlainText()
         back != null && back.length == text.length
     }.getOrDefault(false)
     if (ok) {

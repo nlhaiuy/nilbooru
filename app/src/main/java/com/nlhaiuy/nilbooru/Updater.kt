@@ -45,6 +45,19 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import rikka.shizuku.Shizuku
 
+/**
+ * Shizuku 安装结果判断：UserService 返回 "exit=<code> <pm 输出>"。
+ * 成功 = 退出码 0 且 pm 输出含独立的 Success 行（旧版
+ * contains("Success") 会把失败信息里带 Success 字样的文本
+ * 误判成功）。纯逻辑，可单测。
+ */
+internal fun shizukuInstallSucceeded(result: String): Boolean {
+    val match = Regex("^exit=(-?[0-9]+)\s*(.*)$", RegexOption.DOT_MATCHES_ALL)
+        .matchEntire(result.trim()) ?: return false
+    if (match.groupValues[1].toIntOrNull() != 0) return false
+    return match.groupValues[2].lines().any { it.trim() == "Success" }
+}
+
 /** Shizuku UserService 进程（shell/root 身份）里跑 pm install，APK 经 fd 流式传入。 */
 class InstallUserService : IInstallService.Stub() {
     override fun install(fd: ParcelFileDescriptor, size: Long): String {
@@ -135,6 +148,7 @@ class UpdateController(
     context: Context,
     private val scope: CoroutineScope,
     private val canInstallNow: () -> Boolean,
+    private val requestNotificationPermission: () -> Unit,
 ) {
     private val appContext = context.applicationContext
     private var activityRef = java.lang.ref.WeakReference<Activity>(null)
@@ -157,7 +171,6 @@ class UpdateController(
 
     private var latest: ReleaseInfo? = null
     private var downloaded: File? = null
-    private var listenerAdded = false
     private var autoPending = false
     private var autoInstallAttemptedVersion = -1
 
@@ -185,14 +198,23 @@ class UpdateController(
         }
     }
 
+    init {
+        // 权限结果监听在构造时注册一次、close() 时移除（旧版
+        // autoCheck 里懒注册且永不移除，控制器销毁后监听仍
+        // 持有它）。Shizuku 未运行时 add 本身不依赖 binder。
+        runCatching { Shizuku.addRequestPermissionResultListener(permissionListener) }
+    }
+
+    /** ViewModel onCleared 时调用：移除 Shizuku 监听、解绑 UserService。 */
+    fun close() {
+        runCatching { Shizuku.removeRequestPermissionResultListener(permissionListener) }
+        unbindInstallService()
+    }
+
     /** 冷启动与每次回到前台都调用，不节流；busy/autoPending 只防并发重复。 */
     fun autoCheck() {
         if (busy || autoPending) return
         autoPending = true
-        if (!listenerAdded) {
-            listenerAdded = true
-            Shizuku.addRequestPermissionResultListener(permissionListener)
-        }
         scope.launch {
             delay(800)
             autoPending = false
@@ -236,7 +258,7 @@ class UpdateController(
             }
             status = "发现新版 ${release.tag}，正在下载…"
             if (!manual) downloadProgress = if (release.apkSize > 0) 0f else -1f
-            DownloadNotify.requestPermission(appContext)
+            requestNotificationPermission()
             val apk = downloadViaWork(release, showProgress = !manual)
             downloaded = apk
             if (!manual) downloadProgress = 1f
@@ -292,6 +314,16 @@ class UpdateController(
      * GitHub API 条件请求：带上次 ETag，304 直接用缓存的 Release 信息，
      * 不重复下载响应体。检查频率规格不变（冷启动/回前台每次都查、
      * 不节流），只是每次多为一次 304 空响应。
+     *
+     * 不改 OkHttp Cache（评估结论，声明）：GitHub API 响应
+     * Cache-Control 含 max-age=60，OkHttp Cache 会在 60 秒内
+     * 直接供缓存、不发请求，与「每次回前台都查、不节流」规格
+     * 冲突；强制 no-cache 重校验则与现手动 ETag 等价、还要
+     * 另存 Release 信息供重定向回退/大小校验用，缓存目录还会
+     * 与共享 client 的其它请求混存。标签 CSV 同理：304 语义
+     * 要用来跳过整表重导入，OkHttp Cache 命中会以 200 供出
+     * 缓存体、触发全量重导入，且多 MB CSV 双份存储。故两处
+     * 保留显式 ETag 条件请求。
      */
     private suspend fun fetchLatestViaApi(): ReleaseInfo {
         val cache = appContext.updaterDataStore.data.first()
@@ -385,10 +417,10 @@ class UpdateController(
                 if (release.apkSize > 0) {
                     val pct = (done * 100 / release.apkSize).toInt().coerceIn(0, 100)
                     status = "正在下载 ${release.tag}… $pct%" +
-                        "（${formatBytes(done)} / ${formatBytes(release.apkSize)}）"
+                        "（${formatBytes(appContext, done)} / ${formatBytes(appContext, release.apkSize)}）"
                     if (showProgress) downloadProgress = pct / 100f
                 } else if (showProgress) {
-                    status = "正在下载 ${release.tag}… ${formatBytes(done)}"
+                    status = "正在下载 ${release.tag}… ${formatBytes(appContext, done)}"
                 }
             }
         }
@@ -414,6 +446,15 @@ class UpdateController(
         if (granted) {
             return installViaShizuku(apk)
         }
+        // 用户已拒绝且勾选不再询问时 requestPermission 不再弹窗，
+        // 直接改系统安装器，不假装已发起授权（官方 rationale 判断）
+        val rationale = runCatching {
+            Shizuku.shouldShowRequestPermissionRationale()
+        }.getOrDefault(false)
+        if (rationale) {
+            status = "Shizuku 已拒绝授权，改用系统安装器"
+            return installViaPackageInstaller(apk)
+        }
         status = "请在弹窗中授权 Shizuku（只需一次）"
         var requested = true
         runCatching { Shizuku.requestPermission(REQUEST_CODE) }
@@ -437,12 +478,13 @@ class UpdateController(
                     unbindInstallService()
                 }
             }
-            status = if (result.contains("Success")) {
+            val succeeded = shizukuInstallSucceeded(result)
+            status = if (succeeded) {
                 "安装成功，应用即将重启为新版"
             } else {
                 "Shizuku 安装失败：$result，改用系统安装器"
             }
-            return if (result.contains("Success")) true else installViaPackageInstaller(apk)
+            return if (succeeded) true else installViaPackageInstaller(apk)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -466,15 +508,28 @@ class UpdateController(
                 val connection = object : ServiceConnection {
                     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                         if (binder != null && binder.pingBinder()) {
-                            cont.resume(IInstallService.Stub.asInterface(binder))
+                            if (!cont.isCompleted) {
+                                cont.resume(IInstallService.Stub.asInterface(binder))
+                            }
                         } else if (!cont.isCompleted) {
                             cont.resumeWithException(IllegalStateException("UserService binder 无效"))
                         }
                     }
 
-                    override fun onServiceDisconnected(name: ComponentName?) = Unit
+                    override fun onServiceDisconnected(name: ComponentName?) {
+                        // 绑定中途断开且还没连上：显式失败，不等满超时
+                        if (!cont.isCompleted) {
+                            cont.resumeWithException(
+                                IllegalStateException("UserService 连接断开"),
+                            )
+                        }
+                    }
                 }
                 serviceConnection = connection
+                // 取消/超时即解绑（remove=true 杀掉 UserService
+                // 进程），不留悬空绑定与 shell 进程（旧版只在
+                // install 正常返回的 finally 里解绑）
+                cont.invokeOnCancellation { unbindInstallService() }
                 runCatching { Shizuku.bindUserService(args, connection) }
                     .onFailure { if (!cont.isCompleted) cont.resumeWithException(it) }
             }

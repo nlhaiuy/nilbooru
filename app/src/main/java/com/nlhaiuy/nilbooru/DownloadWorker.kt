@@ -1,10 +1,7 @@
 package com.nlhaiuy.nilbooru
 
-import android.content.ContentValues
 import android.content.Context
 import android.content.pm.ServiceInfo
-import android.net.Uri
-import android.provider.MediaStore
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -57,7 +54,6 @@ object DownloadWork {
             input = workDataOf(
                 DownloadWorker.KEY_KIND to DownloadWorker.KIND_UPDATE,
                 DownloadWorker.KEY_TITLE to "下载更新 $tag",
-                DownloadWorker.KEY_NOTIFY_ID to DownloadNotify.UPDATE_ID,
                 DownloadWorker.KEY_URL to url,
                 DownloadWorker.KEY_TOTAL to size,
                 DownloadWorker.KEY_TAG to tag,
@@ -71,7 +67,6 @@ object DownloadWork {
             input = workDataOf(
                 DownloadWorker.KEY_KIND to DownloadWorker.KIND_ORIGINAL,
                 DownloadWorker.KEY_TITLE to "下载原图 #${post.id}",
-                DownloadWorker.KEY_NOTIFY_ID to DownloadNotify.originalId(post.id),
                 DownloadWorker.KEY_URL to post.originalUrl,
                 DownloadWorker.KEY_TOTAL to post.fileSize,
                 DownloadWorker.KEY_POST_ID to post.id,
@@ -85,8 +80,17 @@ object DownloadWork {
             val existing = workManager.getWorkInfosForUniqueWorkFlow(uniqueName).first()
                 .firstOrNull { !it.state.isFinished }
             if (existing != null) return@withLock existing.id
+            // 通知 ID 入队时从持久化计数器分配（见 allocateNotifyId）：
+            // 每条任务唯一，并发下载互不覆盖通知；复用已有任务时
+            // 沿用它 inputData 里已分配的 ID，不新分配。
+            val notifyId = allocateNotifyId(context)
             val request = OneTimeWorkRequestBuilder<DownloadWorker>()
-                .setInputData(input)
+                .setInputData(
+                    Data.Builder()
+                        .putAll(input)
+                        .putInt(DownloadWorker.KEY_NOTIFY_ID, notifyId)
+                        .build(),
+                )
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -97,6 +101,23 @@ object DownloadWork {
             workManager.enqueueUniqueWork(uniqueName, ExistingWorkPolicy.KEEP, request).await()
             request.id
         }
+
+    /**
+     * 分配唯一通知 ID：SharedPreferences 计数器递增并 commit
+     * 同步落盘（进程被杀后重启也不复用在跑任务的 ID；enqueue
+     * 已在 Mutex 内串行，commit 的小 IO 在 IO 线程做）。
+     * 计数器回绕上限见 [nextNotifyId]。
+     */
+    private suspend fun allocateNotifyId(context: Context): Int =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val prefs = context.applicationContext
+                .getSharedPreferences("download_notify", Context.MODE_PRIVATE)
+            val next = nextNotifyId(prefs.getInt(KEY_NOTIFY_COUNTER, 0))
+            prefs.edit().putInt(KEY_NOTIFY_COUNTER, next).commit()
+            next
+        }
+
+    private const val KEY_NOTIFY_COUNTER = "notify_counter"
 
     /** 观察一条下载的 WorkInfo（进度在 progress Data：done/total）。 */
     fun workInfo(context: Context, id: UUID): Flow<WorkInfo?> =
@@ -122,6 +143,15 @@ object DownloadWork {
         }
     }
 }
+
+/**
+ * 通知 ID 计数器下一步：从 10000 起递增（避开系统/其它固定
+ * ID 段），到 Int.MAX_VALUE 回绕回 10000。纯逻辑，可单测。
+ * 回绕后与仍在跑的旧任务撞 ID 的概率可忽略（需累计分配
+ * 21 亿条下载），声明。
+ */
+internal fun nextNotifyId(current: Int): Int =
+    if (current < 10_000 || current == Int.MAX_VALUE) 10_000 else current + 1
 
 /** HTTP 状态失败（与 IO 失败同分类：可重试才 Result.retry）。 */
 internal class DownloadHttpException(val code: Int, message: String) : Exception(message)
@@ -159,7 +189,11 @@ class DownloadWorker(
 ) : CoroutineWorker(context, params) {
 
     private val title: String get() = inputData.getString(KEY_TITLE) ?: "下载"
-    private val notifyId: Int get() = inputData.getInt(KEY_NOTIFY_ID, DownloadNotify.UPDATE_ID)
+    // 入队时分配的唯一通知 ID；缺失（旧任务残留）时用 work id
+    // 哈希兜底，仍与其它任务区分，不共用固定 ID 互相覆盖
+    private val notifyId: Int
+        get() = inputData.getInt(KEY_NOTIFY_ID, 0).takeIf { it != 0 }
+            ?: (id.hashCode() and Int.MAX_VALUE).coerceAtLeast(1)
     private val totalBytes: Long get() = inputData.getLong(KEY_TOTAL, -1)
 
     private fun foregroundInfo(done: Long, total: Long): ForegroundInfo {
@@ -262,7 +296,7 @@ class DownloadWorker(
         val dir = File(applicationContext.cacheDir, "updates").apply { mkdirs() }
         val out = File(dir, "nilbooru-$tag.apk")
         if (out.exists() && size > 0 && out.length() == size) {
-            return DownloadResult("已下载 ${formatBytes(out.length())}，即将安装", out.absolutePath)
+            return DownloadResult("已下载 ${formatBytes(applicationContext, out.length())}，即将安装", out.absolutePath)
         }
         val tmp = File(dir, "download-$tag.tmp")
         try {
@@ -286,7 +320,7 @@ class DownloadWorker(
         }
         out.delete()
         if (!tmp.renameTo(out)) throw IOException("下载文件落盘失败")
-        return DownloadResult("已下载 ${formatBytes(out.length())}，即将安装", out.absolutePath)
+        return DownloadResult("已下载 ${formatBytes(applicationContext, out.length())}，即将安装", out.absolutePath)
     }
 
     /** 原图下载到相册（图片 Pictures/nilbooru、视频 Movies/nilbooru、ugoira zip 到 Download/nilbooru）。 */
@@ -298,71 +332,31 @@ class DownloadWorker(
         val ext = inputData.getString(KEY_EXT)?.ifBlank { "jpg" } ?: "jpg"
         val fileSize = totalBytes
         val fileName = "danbooru_$postId.$ext"
-        val resolver = applicationContext.contentResolver
-        // minSdk 31，MediaStore 分区存储（RELATIVE_PATH/IS_PENDING）恒可用
-        val collection: Uri
-        val relativePath: String
-        when {
-            ext == "mp4" || ext == "webm" -> {
-                collection = MediaStore.Video.Media
-                    .getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                relativePath = "Movies/nilbooru"
-            }
-            ext == "zip" -> {
-                collection = MediaStore.Downloads
-                    .getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                relativePath = "Download/nilbooru"
-            }
-            else -> {
-                collection = MediaStore.Images.Media
-                    .getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                relativePath = "Pictures/nilbooru"
-            }
-        }
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            put(MediaStore.MediaColumns.MIME_TYPE, mimeType(ext))
-            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(collection, values)
-            ?: throw DanbooruException("无法在相册创建文件")
-        try {
-            val out = resolver.openOutputStream(uri)
-                ?: throw DanbooruException("无法打开相册文件写入")
+        // MIME 查官方 MimeTypeMap（手写扩展名对照表已删），
+        // 落点集合按 MIME 大类选；MediaStore pending 两段式
+        // 样板走 writePendingMediaFile 统一入口，失败删半成品行
+        val mimeType = mimeTypeForExtension(ext)
+        val (collection, relativePath) = mediaCollectionFor(mimeType)
+        writePendingMediaFile(
+            context = applicationContext,
+            collection = collection,
+            relativePath = relativePath,
+            displayName = fileName,
+            mimeType = mimeType,
+        ) { sink ->
             val request = Request.Builder().url(url).build()
             // 原图可能很大，读超时放宽到 60 秒（派生客户端共享连接池）
             val client = Http.client.newBuilder()
                 .readTimeout(60, TimeUnit.SECONDS)
                 .build()
-            val result = out.use { sink ->
-                Http.download(request, sink, client) { done, total ->
-                    reportProgress(done, if (total > 0) total else fileSize)
-                }
+            val result = Http.download(request, sink, client) { done, total ->
+                reportProgress(done, if (total > 0) total else fileSize)
             }
             if (result.code !in 200..299) {
                 throw DownloadHttpException(result.code, "下载失败（HTTP ${result.code}）")
             }
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        } catch (e: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
-            throw e
         }
         return DownloadResult("已保存到 $relativePath/$fileName", null)
-    }
-
-    private fun mimeType(ext: String): String = when (ext) {
-        "jpg", "jpeg" -> "image/jpeg"
-        "png" -> "image/png"
-        "gif" -> "image/gif"
-        "webp" -> "image/webp"
-        "avif" -> "image/avif"
-        "mp4" -> "video/mp4"
-        "webm" -> "video/webm"
-        "zip" -> "application/zip"
-        else -> "application/octet-stream"
     }
 
     companion object {

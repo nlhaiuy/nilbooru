@@ -1,8 +1,6 @@
 package com.nlhaiuy.nilbooru
 
-import android.content.ContentValues
 import android.content.Context
-import android.provider.MediaStore
 import androidx.metrics.performance.FrameData
 import java.time.Instant
 import java.time.ZoneId
@@ -351,25 +349,16 @@ object FlickerProbe {
 
     fun count(): Int = synchronized(events) { events.size }
 
-    /** 报告保存到下载目录（文件名带时间），返回相对路径，失败 null。 */
-    fun saveToDownloads(context: Context): String? {
+    /**
+     * 报告保存到下载目录（文件名带时间），返回相对路径，失败 null。
+     * MediaStore 样板走 [writeTextToDownloads] 统一入口；suspend，
+     * 调用方在 IO 线程跑，不在点击主线程做 MediaStore IO。
+     */
+    suspend fun saveToDownloads(context: Context): String? {
         val stamp = FILE_FMT.format(Instant.now())
         val name = "nilbooru-flicker-$stamp.txt"
         return runCatching {
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, name)
-                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
-                put(MediaStore.Downloads.RELATIVE_PATH, "Download")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: return null
-            resolver.openOutputStream(uri)?.use { it.write(report().toByteArray()) }
-                ?: return null
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+            writeTextToDownloads(context, name, report())
             "Download/$name"
         }.getOrNull()
     }

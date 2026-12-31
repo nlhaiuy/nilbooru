@@ -20,9 +20,6 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import okhttp3.Request
 import java.text.Normalizer
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -532,9 +529,7 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
                 updatedAtText = if (updatedAt == null) {
                     "未下载"
                 } else {
-                    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT)
-                        .withZone(ZoneId.systemDefault())
-                        .format(Instant.ofEpochMilli(updatedAt))
+                    formatDateTime(updatedAt)
                 },
             )
         }
@@ -542,7 +537,7 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
 
     fun databaseSizeText(): String {
         val file: File = appContext.getDatabasePath(DB_NAME)
-        return if (file.exists()) formatBytes(file.length()) else "0 B"
+        return formatBytes(appContext, if (file.exists()) file.length() else 0)
     }
 
     /** 批量查译名（详情页用）。 */

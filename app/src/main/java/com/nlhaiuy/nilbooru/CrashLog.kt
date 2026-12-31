@@ -2,7 +2,7 @@ package com.nlhaiuy.nilbooru
 
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
-import android.content.ContentValues
+import android.content.ContentUris
 import android.content.Context
 import android.os.Build
 import android.provider.MediaStore
@@ -15,21 +15,45 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * 崩溃日志：未捕获异常同步落盘到应用私有目录 + 系统下载目录
- * （Download/nilbooru-crash-<时间>.log，文件管理器可直接取，不依赖应用界面）。
- * 原生崩溃 Java handler 抓不到，启动时用 ApplicationExitInfo 兜底补写。
- * handler 在 Application.onCreate 最早安装；写盘失败不掩盖原崩溃。
+ * 崩溃日志：未捕获异常落盘到应用私有目录，下载目录副本
+ * （Download/nilbooru-crash-<时间>.log，文件管理器可直接取）
+ * 在下次启动时补齐。原生崩溃 Java handler 抓不到，启动时用
+ * ApplicationExitInfo 兜底补写。
+ *
+ * handler 只做最小同步写盘：头部信息（版本/设备）在 install
+ * 时预计算缓存，崩溃线程只拼时间 + 堆栈、写一个私有文件就
+ * 交回原 handler——不在崩溃线程做 PackageManager IPC、
+ * MediaStore 插入/查询/清理等重活（旧版全在 handler 里做，
+ * 可能拖慢甚至卡住进程死亡）。代价声明：崩溃后若不再打开
+ * 应用，下载目录副本不会生成，私有目录原件仍在，下次打开
+ * 自动补齐下载目录。写盘失败不掩盖原崩溃。
+ *
+ * 补写/同步/清理（[checkPreviousExit]）是 IO 重活，调用方
+ * 必须在 IO 线程调用（MainActivity 冷启动 lifecycleScope），
+ * 不在 Application.onCreate 主线程同步跑。
  */
 object CrashLog {
     private const val MAX_FILES = 10
     private const val SEEN_FILE = "seen.txt"
     private const val LAST_EXIT_FILE = "last-exit.txt"
 
+    private val HEADER_TIME_FMT: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
+            .withZone(ZoneId.systemDefault())
+    private val FILE_TIME_FMT: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS", Locale.US)
+            .withZone(ZoneId.systemDefault())
+
+    /** install 时预计算的头部后半（版本/设备/系统），handler 直接拼。 */
+    @Volatile
+    private var cachedHeaderSuffix: String = ""
+
     /** 一条崩溃：文件名（已查看标记用）、弹窗摘要、全文。 */
     data class Report(val fileName: String, val summary: String, val fullText: String)
 
     fun install(context: Context) {
         val appContext = context.applicationContext
+        cachedHeaderSuffix = headerSuffix(appContext)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching { write(appContext, thread, error) }
@@ -40,43 +64,44 @@ object CrashLog {
     private fun dir(context: Context): File =
         File(context.filesDir, "crash").apply { mkdirs() }
 
-    private fun header(context: Context, date: Instant): String {
-        val stamp = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
-            .withZone(ZoneId.systemDefault()).format(date)
+    private fun headerSuffix(context: Context): String {
         val version = runCatching {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
             "${info.versionName} (${info.longVersionCode})"
         }.getOrDefault("unknown")
         return buildString {
-            appendLine("time: $stamp")
             appendLine("version: $version")
             appendLine("device: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         }
     }
 
-    /** 私有目录 + 下载目录双写；任一失败不影响另一份。 */
-    private fun save(context: Context, date: Instant, text: String) {
-        val fileStamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS", Locale.US)
-            .withZone(ZoneId.systemDefault()).format(date)
-        runCatching { File(dir(context), "crash-$fileStamp.txt").writeText(text) }
-        runCatching { writeToDownloads(context, "nilbooru-crash-$fileStamp.log", text) }
-        prune(context)
+    private fun header(context: Context, date: Instant): String {
+        val suffix = cachedHeaderSuffix.ifEmpty { headerSuffix(context) }
+        return "time: ${HEADER_TIME_FMT.format(date)}\n" + suffix
     }
 
-    private fun writeToDownloads(context: Context, name: String, text: String) {
-        val resolver = context.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
-            put(MediaStore.Downloads.RELATIVE_PATH, "Download")
-            put(MediaStore.Downloads.IS_PENDING, 1)
+    /** 只写私有目录（handler 与补写共用）；下载目录副本由 [syncToDownloads] 补齐。 */
+    private fun save(context: Context, date: Instant, text: String) {
+        val fileStamp = FILE_TIME_FMT.format(date)
+        runCatching { File(dir(context), "crash-$fileStamp.txt").writeText(text) }
+    }
+
+    /** 私有日志补写到下载目录：按文件名对照，已有的不重写。 */
+    private suspend fun syncToDownloads(context: Context) {
+        val existing = downloadsEntries(context).map { it.second }.toSet()
+        val files = dir(context).listFiles()
+            ?.filter { it.name.startsWith("crash-") && it.name.endsWith(".txt") }
+            ?.sortedByDescending { it.name }
+            ?.take(MAX_FILES)
+            ?: return
+        for (file in files) {
+            val downloadName = "nilbooru-" + file.name.removeSuffix(".txt") + ".log"
+            if (downloadName in existing) continue
+            runCatching {
+                writeTextToDownloads(context, downloadName, file.readText())
+            }
         }
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
-        resolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
-        values.clear()
-        values.put(MediaStore.Downloads.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
     }
 
     private fun write(context: Context, thread: Thread, error: Throwable) {
@@ -87,12 +112,20 @@ object CrashLog {
     }
 
     /**
-     * 异常退出兜底补写：启动时查 ApplicationExitInfo 里上次处理
-     * 之后全部的崩溃/原生崩溃/ANR 退出（多条逐条补，不只第一条），
-     * Java handler 已覆盖的（同时间窗有日志）跳过。首次启用以
-     * 安装时间为基线，不把安装前的历史退出算进来。
+     * 异常退出兜底补写 + 下载目录同步 + 清理（IO 线程调用）：
+     * 查 ApplicationExitInfo 里上次处理之后全部的崩溃/原生崩溃/
+     * ANR 退出（多条逐条补，不只第一条），Java handler 已覆盖的
+     * （同时间窗有日志）跳过。首次启用以安装时间为基线，不把
+     * 安装前的历史退出算进来。随后把私有目录里下载目录还没有的
+     * 日志补写过去，两边都只留最近 [MAX_FILES] 份。
      */
-    fun checkPreviousExit(context: Context) {
+    suspend fun checkPreviousExit(context: Context) {
+        runCatching { backfillExits(context) }
+        runCatching { syncToDownloads(context) }
+        runCatching { prune(context) }
+    }
+
+    private fun backfillExits(context: Context) {
         runCatching {
             val manager = context.getSystemService(ActivityManager::class.java) ?: return
             val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 20)
@@ -166,7 +199,7 @@ object CrashLog {
             val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
             val nameIndex = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
             while (cursor.moveToNext()) {
-                val uri = android.content.ContentUris.withAppendedId(
+                val uri = ContentUris.withAppendedId(
                     MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                     cursor.getLong(idIndex),
                 )

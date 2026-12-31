@@ -17,8 +17,13 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:windowSoftInputMode="adjustResize">
+            <!-- 不声明 configChanges 绕过重建：旋转/键盘/屏幕尺寸
+                 变化走官方 Activity 重建，状态靠 ViewModel +
+                 SavedStateHandle + rememberSaveable 恢复（查看器
+                 全屏/视频进度已 saveable，方向与系统栏按状态
+                 重新应用）。代价声明：缩放倍率、搜索建议等纯
+                 remember 状态旋转后重置。 -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

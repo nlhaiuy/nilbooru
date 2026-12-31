@@ -17,9 +17,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -140,7 +138,7 @@ class Prefs(context: Context) {
                 if (encKey == KEY_LOGIN_ENC) it.copy(loginNameEnc = null)
                 else it.copy(apiKeyEnc = null)
             }
-            writeScope.launch {
+            NilbooruApp.applicationScope.launch {
                 appContext.settingsDataStore.edit { it.remove(stringPreferencesKey(encKey)) }
             }
         }
@@ -201,7 +199,7 @@ class Prefs(context: Context) {
         }
 
     private fun editAsync(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
-        writeScope.launch { appContext.settingsDataStore.edit(block) }
+        NilbooruApp.applicationScope.launch { appContext.settingsDataStore.edit(block) }
     }
 
     private data class Snapshot(
@@ -291,8 +289,6 @@ class Prefs(context: Context) {
                 Charsets.UTF_8,
             )
         }.getOrNull()
-
-        private val writeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         @Volatile
         private var snapshotRef: Snapshot? = null

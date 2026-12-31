@@ -162,7 +162,43 @@ class AppViewModel(
     fun activeFeed(state: AppUiState = _uiState.value): FeedPager =
         feedFor(state.tab, state)
     val tagData = TagDataController(appContext, viewModelScope)
-    val updater = UpdateController(appContext, viewModelScope) { !_uiState.value.viewerOpen }
+    val updater = UpdateController(
+        appContext,
+        viewModelScope,
+        canInstallNow = { !_uiState.value.viewerOpen },
+        requestNotificationPermission = { requestNotificationPermission() },
+    )
+
+    /**
+     * 通知权限 launcher 的请求动作：由根组合
+     * rememberLauncherForActivityResult 注册后经
+     * [setNotificationPermissionRequester] 交给这里，组合离开
+     * 时注销。旧版静态 var 持 Activity 的 launcher，Activity
+     * 重建（旋转/深色切换）后指向已销毁实例、launch 可能失效
+     * 或泄漏；现在回调生命周期与组合一致，未注册时静默跳过
+     * （下载照常、只是通知不显示）。
+     */
+    private var notificationPermissionRequester: (() -> Unit)? = null
+
+    fun setNotificationPermissionRequester(requester: (() -> Unit)?) {
+        notificationPermissionRequester = requester
+    }
+
+    /** 开始下载时请求通知权限（已授权/低版本不打扰）。 */
+    fun requestNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        if (androidx.core.content.ContextCompat.checkSelfPermission(
+                appContext,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
+        notificationPermissionRequester?.invoke()
+    }
+
+    override fun onCleared() {
+        updater.close()
+        super.onCleared()
+    }
 
     /**
      * 持久字段的官方保存接法：每字段一个 SavedStateHandle.saveable

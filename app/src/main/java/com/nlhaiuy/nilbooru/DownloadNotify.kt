@@ -1,17 +1,12 @@
 package com.nlhaiuy.nilbooru
 
-import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.result.ActivityResultLauncher
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 
 /**
  * 下载通知的构造（更新 APK 与原图下载共用）：进度条 + 已下载/总大小，
@@ -21,26 +16,13 @@ import androidx.core.content.ContextCompat
  * 应用内横幅照常；权限在开始下载时请求，不在启动时打扰。
  */
 object DownloadNotify {
-    const val UPDATE_ID = 4101
-
-    fun originalId(postId: Long): Int = 4200 + (postId % 10_000).toInt()
-
-    /**
-     * 通知权限走官方 ActivityResult API：MainActivity 在 onCreate
-     * 注册 launcher 并交给这里，调用方只调 requestPermission(context)。
-     * 未注册（异常路径）时静默跳过，下载照常、只是通知不显示。
-     */
-    var permissionLauncher: ActivityResultLauncher<String>? = null
-
-    fun requestPermission(context: Context) {
-        if (Build.VERSION.SDK_INT < 33) return
-        if (ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-        ) return
-        permissionLauncher?.launch(Manifest.permission.POST_NOTIFICATIONS)
-    }
+    // 通知 ID 不在此定值：每条下载任务入队时由 DownloadWork 从
+    // 持久化计数器分配唯一 ID（旧版 originalId=4200+postId%10000，
+    // postId 差 10000 的两条并发下载会互相覆盖通知，已删）。
+    // 通知权限 launcher 不在此静态持有（旧版静态 var 持 Activity
+    // 的 launcher，Activity 重建后指向已销毁实例）；改由根组合
+    // rememberLauncherForActivityResult 注册、经 AppViewModel
+    // 生命周期绑定的回调请求，见 MainActivity/AppViewModel。
 
     private fun ensureChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -74,9 +56,9 @@ object DownloadNotify {
     ): Notification {
         ensureChannel(context)
         val text = if (total > 0) {
-            "${formatBytes(done)} / ${formatBytes(total)}"
+            "${formatBytes(context, done)} / ${formatBytes(context, total)}"
         } else {
-            formatBytes(done)
+            formatBytes(context, done)
         }
         val builder = builder(context, title)
             .setContentText(text)

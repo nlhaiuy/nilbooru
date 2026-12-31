@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -219,10 +220,8 @@ class MainActivity : ComponentActivity() {
         jankStats = androidx.metrics.performance.JankStats.createAndTrack(window) { frameData ->
             FlickerProbe.onFrame(frameData)
         }
-        // 通知权限 ActivityResult launcher（官方接法，替代 requestPermissions）
-        DownloadNotify.permissionLauncher = registerForActivityResult(
-            androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
-        ) { /* 结果不阻塞下载：无权限时服务照常、通知不显示 */ }
+        // 通知权限 launcher 在根组合 rememberLauncherForActivityResult
+        // 注册（生命周期与组合一致），不在此静态持有
         showCrashDialogIfNeeded()
         setContent {
             GlasmioTheme(isDark = isSystemInDarkTheme()) {
@@ -241,9 +240,24 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    /** 系统原生弹窗提示崩溃日志位置，不依赖 Compose/Glasmio 界面层。 */
+    /**
+     * 系统原生弹窗提示崩溃日志位置，不依赖 Compose/Glasmio 界面层。
+     * 补写/同步/读日志是 IO 重活：冷启动在 IO 线程跑完
+     * （ApplicationExitInfo 补写 + 下载目录同步 + 未查看检查），
+     * 回主线程再弹窗，不阻塞 onCreate（旧版 Application.onCreate
+     * 主线程同步补写 + 此处同步读文件）。
+     */
     private fun showCrashDialogIfNeeded() {
-        val report = CrashLog.latestUnseen(this) ?: return
+        lifecycleScope.launch {
+            val report = withContext(Dispatchers.IO) {
+                CrashLog.checkPreviousExit(this@MainActivity)
+                CrashLog.latestUnseen(this@MainActivity)
+            } ?: return@launch
+            if (!isFinishing && !isDestroyed) showCrashDialog(report)
+        }
+    }
+
+    private fun showCrashDialog(report: CrashLog.Report) {
         fun dismiss() = CrashLog.markSeen(this, report.fileName)
         android.app.AlertDialog.Builder(this)
             .setTitle("上次崩溃了")
@@ -311,6 +325,22 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
             null -> return@LaunchedEffect
         }
         vm.consumeFavHaptic()
+    }
+    // 通知权限官方接法：根组合 rememberLauncherForActivityResult
+    // 注册，请求动作交给 ViewModel（下载/更新触发时调用），
+    // 组合离开注销——不静态持有 launcher，Activity 重建后
+    // 新组合重新注册，不指向已销毁实例
+    val notificationPermissionLauncher =
+        androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+        ) { /* 结果不阻塞下载：无权限时服务照常、通知不显示 */ }
+    androidx.compose.runtime.DisposableEffect(notificationPermissionLauncher) {
+        vm.setNotificationPermissionRequester {
+            notificationPermissionLauncher.launch(
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            )
+        }
+        onDispose { vm.setNotificationPermissionRequester(null) }
     }
     val prefs = vm.prefs
     val repository = vm.repository

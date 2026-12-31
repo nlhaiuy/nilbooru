@@ -2,6 +2,9 @@ package com.nlhaiuy.nilbooru
 
 import android.app.Application
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.gif.AnimatedImageDecoder
@@ -21,8 +24,22 @@ import coil3.request.crossfade
 class NilbooruApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
+        // 只装崩溃 handler（预计算头部信息后同步最小写盘）；
+        // ApplicationExitInfo 补写 + 下载目录同步是 IO 重活，
+        // 不在冷启动主线程做，由 MainActivity 在 IO 线程跑完
+        // 再决定是否弹崩溃提示（见 CrashLog.checkPreviousExit）。
         CrashLog.install(this)
-        CrashLog.checkPreviousExit(this)
+    }
+
+    companion object {
+        /**
+         * 全应用唯一进程级 scope（SupervisorJob 隔离单个子任务
+         * 失败）：只给无界面归属、生命周期=进程的 fire-and-forget
+         * 写盘用（Prefs 异步落盘、崩溃日志补写）。界面/业务协程
+         * 一律走 viewModelScope / rememberCoroutineScope /
+         * Worker 的结构化 scope，不往这里塞。
+         */
+        val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
     override fun newImageLoader(context: Context): ImageLoader =
