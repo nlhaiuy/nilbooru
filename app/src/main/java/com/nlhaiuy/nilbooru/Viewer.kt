@@ -1250,6 +1250,7 @@ private fun DetailContent(
     // 标签 sheet 嵌在详情里：medium 档位库默认玻璃采样页面会透图，
     // 与详情/筛选统一采样纯色源
     val sheetBackdrop = rememberCanvasBackdrop(GlasmioTheme.colors.groupedBackground)
+    val tagState by tagData.state.collectAsStateWithLifecycle()
     var selectedTag by remember(post.id) { mutableStateOf<String?>(null) }
     var selectedInfo by remember(post.id) { mutableStateOf<TagInfo?>(null) }
     LaunchedEffect(selectedTag, tagState.readyVersion) {
@@ -1269,7 +1270,6 @@ private fun DetailContent(
     // 展开动画由 AnimatedVisibility 改 item 的 animateItem
     // 淡入/位移（观感变化声明：不再整块高度展开动画）。
     val vmState by vm.uiState.collectAsStateWithLifecycle()
-    val tagState by tagData.state.collectAsStateWithLifecycle()
 
     var favExpanded by rememberSaveable(post.id) { mutableStateOf(false) }
     var favGroups by remember(post.id) { mutableStateOf<List<FavoriteGroup>>(emptyList()) }

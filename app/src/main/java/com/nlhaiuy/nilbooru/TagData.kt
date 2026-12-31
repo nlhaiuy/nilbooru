@@ -184,7 +184,7 @@ internal val MIGRATION_TAG_1_2_STATEMENTS = listOf(
     "CREATE TABLE IF NOT EXISTS category_etags (" +
         "category TEXT NOT NULL, etag TEXT NOT NULL, PRIMARY KEY(category))",
     "INSERT OR IGNORE INTO category_etags (category, etag) " +
-        "SELECT substr(key, 6), value FROM meta WHERE key LIKE 'etag\_%' ESCAPE '\'",
+        "SELECT substr(key, 6), value FROM meta WHERE substr(key, 1, 5) = 'etag_'",
     "CREATE TABLE IF NOT EXISTS tag_data_state (" +
         "id INTEGER NOT NULL, updatedAt INTEGER, PRIMARY KEY(id))",
     "INSERT INTO tag_data_state (id, updatedAt) SELECT 1, " +
