@@ -529,6 +529,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                                 gridState.firstVisibleItemScrollOffset
                         }.collect { (index, offset) ->
                             vm.saveGridScroll(feedScrollKey, index, offset)
+                            FlickerProbe.scroll(index, offset)
                         }
                     }
                     // 回顶请求（新搜索/改排序筛选/重按 tab）：只执行当前 feed 的

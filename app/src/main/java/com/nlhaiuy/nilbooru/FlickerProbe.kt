@@ -29,6 +29,19 @@ object FlickerProbe {
     @Volatile
     var itemCount: Int = -1
 
+    /** 网格首个可见项 index/offset，由组合层 snapshotFlow 写入，帧回调只读。 */
+    @Volatile
+    var scrollIndex: Int = -1
+
+    @Volatile
+    var scrollOffset: Int = 0
+
+    fun scroll(index: Int, offset: Int) {
+        if (!enabled) return
+        scrollIndex = index
+        scrollOffset = offset
+    }
+
     /** 探针开关（设置页，Prefs 持久化）：关时 mark/登记全部零记录。 */
     @Volatile
     var enabled: Boolean = true
@@ -171,6 +184,8 @@ object FlickerProbe {
         val intervalMs: Double,
         val count: Int,
         val img: ImgSnapshot,
+        val scrollIndex: Int,
+        val scrollOffset: Int,
     )
 
     class Event(
@@ -179,6 +194,8 @@ object FlickerProbe {
         val startNs: Long,
         val beforeCount: Int,
         val beforeImg: ImgSnapshot,
+        val beforeScrollIndex: Int,
+        val beforeScrollOffset: Int,
     ) {
         val frames = mutableListOf<Frame>()
     }
@@ -192,6 +209,7 @@ object FlickerProbe {
         if (!enabled) return
         val event = Event(
             label, System.currentTimeMillis(), System.nanoTime(), itemCount, snapshot(),
+            scrollIndex, scrollOffset,
         )
         synchronized(events) {
             events.addLast(event)
@@ -216,7 +234,7 @@ object FlickerProbe {
                 for (event in events) {
                     val atMs = (frameTimeNs - event.startNs) / 1_000_000.0
                     if (atMs in 0.0..WINDOW_MS.toDouble()) {
-                        event.frames.add(Frame(atMs, intervalMs, count, img))
+                        event.frames.add(Frame(atMs, intervalMs, count, img, scrollIndex, scrollOffset))
                         active = true
                     }
                 }
@@ -266,7 +284,7 @@ object FlickerProbe {
             "判读：空帧>0=新流首帧无数据；最大帧间隔大=掉帧；" +
                 "占位峰值>0/重载>0=图片闪占位；高度变化>0/高度和跳变大=布局跳",
         )
-        sb.appendLine("帧明细：+时刻/帧间隔/n=条目 v=可见 s=已显示 l=加载中 p=占位 h=可见高度和px hd=表头高px g=分组数")
+        sb.appendLine("帧明细：+时刻/帧间隔/n=条目 v=可见 s=已显示 l=加载中 p=占位 h=可见高度和px hd=表头高px g=分组数 i=首个可见index o=offsetpx")
         for (event in snapshot.takeLast(20)) {
             val frames = event.frames
             val empty = frames.count { it.count == 0 }
@@ -317,12 +335,28 @@ object FlickerProbe {
                     "表头高度变化=${last.headerHeightChanges - b.headerHeightChanges} " +
                     "窗口末分组=${last.groupCount} 保存=${last.savedCount}",
             )
+            val atTopBefore = event.beforeScrollIndex <= 0 && event.beforeScrollOffset <= 0
+            val backTop = if (atTopBefore) null else frames.firstOrNull {
+                it.scrollIndex == 0 && it.scrollOffset == 0
+            }?.atMs
+            val scrollJumps = frames.zipWithNext { a, c ->
+                if (a.scrollIndex != c.scrollIndex) 1 else 0
+            }.sum()
+            val maxScrollIndex = frames.maxOfOrNull { it.scrollIndex } ?: -1
+            sb.appendLine(
+                "  滚动层 切换前首个可见index=${event.beforeScrollIndex} offset=${event.beforeScrollOffset}px " +
+                    "(${if (atTopBefore) "顶部切换" else "滑动后切换"}) | " +
+                    "回顶时刻=${backTop?.let { "%.1fms".format(it) } ?: if (atTopBefore) "已在顶部" else "窗口内未回顶"} " +
+                    "index跳变次数=$scrollJumps 窗口内最大index=$maxScrollIndex " +
+                    "窗口末index=${frames.lastOrNull()?.scrollIndex ?: -1} offset=${frames.lastOrNull()?.scrollOffset ?: 0}px",
+            )
             sb.appendLine(
                 frames.take(40).joinToString(" ") {
-                    "+%.0f/%.0f/n=%d/v=%d/s=%d/l=%d/p=%d/h=%d/hd=%d/g=%d".format(
+                    "+%.0f/%.0f/n=%d/v=%d/s=%d/l=%d/p=%d/h=%d/hd=%d/g=%d/i=%d/o=%d".format(
                         it.atMs, it.intervalMs, it.count,
                         it.img.visible, it.img.shown, it.img.loading,
                         it.img.placeholder, it.img.heightSumPx, it.img.headerHeightPx, it.img.groupCount,
+                        it.scrollIndex, it.scrollOffset,
                     )
                 },
             )
