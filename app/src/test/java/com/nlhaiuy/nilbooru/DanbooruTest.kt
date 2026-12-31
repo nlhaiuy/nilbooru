@@ -255,15 +255,16 @@ class DanbooruTest {
         val original = java.util.TimeZone.getDefault()
         try {
             java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
-            // +09:00 01:23 转本地 +08:00 为 00:23，不是截字符串的 01:23；
-            // 显示走本地化格式（MEDIUM+SHORT），固定 Locale.US 断言
-            assertEquals(
-                "Dec 29, 2026, 12:23 AM",
-                formatCreatedAt(
-                    "2026-12-29T01:23:45.678+09:00",
-                    java.util.Locale.US,
-                ),
+            // +09:00 01:23 转本地 +08:00 为 00:23（12 小时制 12:23 AM），
+            // 不是截字符串的 01:23；显示走本地化格式（MEDIUM+SHORT），
+            // 具体连接词/空格随 JDK/ICU 版本变，只断言日期与时刻本体
+            val formatted = formatCreatedAt(
+                "2026-12-29T01:23:45.678+09:00",
+                java.util.Locale.US,
             )
+            assertTrue(formatted, formatted.contains("Dec 29, 2026"))
+            assertTrue(formatted, formatted.contains("12:23"))
+            assertFalse(formatted, formatted.contains("1:23"))
         } finally {
             java.util.TimeZone.setDefault(original)
         }
