@@ -107,6 +107,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import io.github.neoruaa.glasmio.ui.GlasmioSlider
 import io.github.neoruaa.glasmio.ui.GlasmioTextField
 import io.github.neoruaa.glasmio.scaffold.GlasmioProgressIndicator
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -220,6 +221,30 @@ fun ViewerScreen(
     // 翻页后先恢复 pager 横滑，再由新当前页的缩放状态决定是否禁用
     LaunchedEffect(pagerState.currentPage) {
         pagerScrollEnabled = true
+    }
+    // 相邻页图片预取（Coil 官方 enqueue 无 target 请求）：settled 后
+    // 预热左右各一页的查看器档（静态 sample / GIF 原图），翻页时
+    // 免网络等待。只 peek 已加载项，不触发 Paging 加载；视频/
+    // ugoira 是 webm 不走 Coil，不预取。请求与页内
+    // rememberViewerImageRequest 同形态同 URL 键；无 target 时解码
+    // 尺寸为原始尺寸，内存条目 extras 与页内推断尺寸可能不同，
+    // Precision.INEXACT 允许大图命中，保底是磁盘命中（声明）。
+    // 不取消已发出的预取（取消会浪费已下载字节，且页内请求独立
+    // 不受影响）；同一帖只预取一次，快速翻页不重复入队。
+    val prefetchedIds = remember { mutableSetOf<Long>() }
+    LaunchedEffect(pagerState.settledPage) {
+        val loader = SingletonImageLoader.get(context)
+        for (offset in listOf(-1, 1)) {
+            val neighbor = pagingItems.peekOrNull(pagerState.settledPage + offset)
+                ?: continue
+            if (!prefetchedIds.add(neighbor.id)) continue
+            val (url, original) = when {
+                neighbor.isGif -> (neighbor.originalUrl ?: continue) to true
+                neighbor.isVideo || neighbor.isUgoira -> continue
+                else -> (neighbor.viewerUrl ?: continue) to false
+            }
+            loader.enqueue(viewerImageRequest(context, neighbor, url, original))
+        }
     }
     LaunchedEffect(settledPost?.id, tagData.readyVersion) {
         val post = settledPost ?: return@LaunchedEffect
@@ -762,7 +787,9 @@ private fun GlasmioDivider() {
 /**
  * 静态图：默认 sample 档（无 sample 退 original）；
  * 点「查看原图」后当前页切 original，Telephoto 子采样。
- * 占位用网格同图 sample（同缓存键），就绪后撤掉。
+ * 占位单层：请求内 placeholderMemoryCacheKey 指向网格已解码图
+ * 的实际缓存键（Telephoto 官方 Placeholders recipe），主图就绪
+ * 自动替换；不再叠加网格图 AsyncImage 双层渲染。
  */
 @Composable
 private fun StaticPage(
@@ -801,23 +828,10 @@ private fun StaticPage(
             showLoading = false
         }
     }
-    val context = LocalContext.current
     Box(Modifier.fillMaxSize()) {
-        if (!imageState.isImageDisplayed) {
-            post.gridUrl?.let { thumb ->
-                // 占位直接用网格已解码的同一张图（同缓存键、无交叉淡化），
-                // 转场首帧就有图，不闪底色。
-                AsyncImage(
-                    model = rememberGridImageRequest(post),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
         if (url != null) {
             ZoomableAsyncImage(
-                model = viewerImageRequest(context, post, url, originalRequested),
+                model = rememberViewerImageRequest(post, url, originalRequested),
                 contentDescription = null,
                 state = imageState,
                 modifier = Modifier.fillMaxSize(),
@@ -851,25 +865,25 @@ private fun GifPage(
     LaunchedEffect(isCurrent) {
         if (isCurrent) onZoomedOutChange(true)
     }
-    val context = LocalContext.current
     var loadFailed by remember(post.id) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().clickable { onTap() }) {
-        post.gridUrl?.let { placeholder ->
+        // 单层占位同 StaticPage：请求内 placeholderMemoryCacheKey
+        // 首帧直显网格缩略图，GIF 就绪后 Coil 自动撤占位，
+        // 不再叠加网格图第二层（旧接法占位永不撤除、双层同绘）。
+        val gif = post.originalUrl
+        if (gif != null) {
             AsyncImage(
-                model = rememberGridImageRequest(post),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        post.originalUrl?.let { gif ->
-            AsyncImage(
-                model = viewerImageRequest(context, post, gif, original = true),
+                model = rememberViewerImageRequest(post, gif, original = true),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 onError = { loadFailed = true },
+                onSuccess = { loadFailed = false },
             )
+        } else if (!loadFailed) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("GIF 不可用（可能已删除或被封禁）", color = GlasmioTheme.colors.secondaryContent, fontSize = 14.sp)
+            }
         }
         if (loadFailed) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1042,8 +1056,11 @@ private fun VideoPage(
                 surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
             )
         }
-        // 海报盖在上层兜底首帧：网格同缓存键、无交叉淡化，转场飞行不断；
-        // 首帧渲染后淡出。播放器飞行期间已在预加载。
+        // 海报盖在上层兜底首帧：网格同请求形态、无交叉淡化，转场飞行
+        // 不断；首帧渲染后淡出撤除。下层是 ExoPlayer 播放器而非 Coil
+        // 请求，没有 placeholderMemoryCacheKey 可收一层，海报层是
+        // 唯一占位、不是双层同绘（与静态/GIF 页的收层不冲突）。
+        // 播放器飞行期间已在预加载。
         AnimatedVisibility(
             visible = !firstFrameRendered,
             exit = fadeOut(tween(150)),

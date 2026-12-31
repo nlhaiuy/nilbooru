@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
+import java.util.zip.ZipException
 import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,11 @@ import org.json.JSONObject
  * 的 frames[].delay；都没有则报错回退 webm，不猜帧率。
  *
  * 内存：同一时刻只解码当前帧 + 预解下一帧（2 张原尺寸位图），
- * 不整包帧进内存。zip 缓存在 cacheDir/ugoira，超 200MB 按旧到新清。
+ * 不整包帧进内存。zip 缓存在 cacheDir/ugoira，超 200MB 按旧到新清，
+ * 命中更新 mtime（真 LRU，不是只按下载时间）。
+ * 缓存自愈：命中先校验 fileSize 与 zip 完整性（能打开且含图片帧），
+ * 坏包删除重下；播放中发现帧包损坏（ZipException/帧解码失败）
+ * 同样删缓存，下次打开重新下载，本次回退 webm。
  * 失败（下载/解压/解码/时序缺失）回调 onError，调用方回退 webm。
  */
 @Composable
@@ -78,17 +83,19 @@ fun UgoiraOriginalPage(
                     val frames = entries
                         .filter { e ->
                             !e.isDirectory && e.name.substringAfterLast('.', "")
-                                .lowercase() in setOf("jpg", "jpeg", "png", "webp", "gif")
+                                .lowercase() in UGOIRA_FRAME_EXTS
                         }
                         .sortedBy { it.name }
-                    require(frames.isNotEmpty()) { "帧包里没有图片帧" }
+                    if (frames.isEmpty()) {
+                        throw CorruptUgoiraCacheException("帧包里没有图片帧")
+                    }
                     val frameDelays = delays.takeIf { it.size >= frames.size }
                         ?: parseAnimationJsonDelays(zf, entries)
                         ?: throw IllegalStateException("拿不到帧时序")
                     fun decode(index: Int): Bitmap {
                         val bytes = zf.getInputStream(frames[index]).use { it.readBytes() }
                         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            ?: throw IllegalStateException("帧解码失败")
+                            ?: throw CorruptUgoiraCacheException("帧解码失败")
                     }
                     var index = 0
                     var next: Bitmap? = decode(0)
@@ -117,6 +124,13 @@ fun UgoiraOriginalPage(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // 帧包损坏（校验漏过的 CRC/帧数据损坏）：删缓存自愈，
+            // 下次打开重新下载；时序缺失/网络错误不删好包。
+            if (e is CorruptUgoiraCacheException || e is ZipException) {
+                withContext(Dispatchers.IO) {
+                    ugoiraZipFile(context.cacheDir, post.id).delete()
+                }
+            }
             onError(e.message ?: e.javaClass.simpleName)
         }
     }
@@ -147,14 +161,51 @@ fun UgoiraOriginalPage(
     }
 }
 
+private val UGOIRA_FRAME_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif")
+
+/** 帧包损坏（与时序缺失/网络错误区分：只有损坏才删缓存自愈）。 */
+internal class CorruptUgoiraCacheException(message: String) : Exception(message)
+
+internal fun ugoiraZipFile(cacheDir: File, postId: Long): File =
+    File(File(cacheDir, "ugoira"), "post-$postId.zip")
+
+/**
+ * 帧包完整性校验：文件存在、尺寸与 API fileSize 一致（fileSize
+ * 未知时跳过尺寸项）、zip 能打开（中央目录完整）且含图片帧。
+ * 不逐帧读 CRC——那要整包解压一遍才出首帧；CRC/帧数据损坏在
+ * 播放时由 ZipException/解码失败捕获并删缓存自愈。
+ */
+internal fun isValidUgoiraZip(file: File, expectedSize: Long): Boolean {
+    if (!file.isFile || file.length() <= 0) return false
+    if (expectedSize > 0 && file.length() != expectedSize) return false
+    return try {
+        ZipFile(file).use { zf ->
+            zf.entries().asSequence().any { e ->
+                !e.isDirectory && e.name.substringAfterLast('.', "")
+                    .lowercase() in UGOIRA_FRAME_EXTS
+            }
+        }
+    } catch (e: Exception) {
+        false
+    }
+}
+
 private suspend fun downloadUgoiraZip(
     cacheDir: File,
     post: Post,
     onProgress: (Long, Long) -> Unit,
 ): File {
     val dir = File(cacheDir, "ugoira").apply { mkdirs() }
-    val target = File(dir, "post-${post.id}.zip")
-    if (target.isFile && target.length() > 0) return target
+    val target = ugoiraZipFile(cacheDir, post.id)
+    if (target.isFile) {
+        if (isValidUgoiraZip(target, post.fileSize)) {
+            // 命中更新 mtime：prune 按 mtime 淘汰时是真 LRU
+            target.setLastModified(System.currentTimeMillis())
+            return target
+        }
+        // 坏包（截断/尺寸不符/非 zip）删除后重新下载，不永久卡死
+        target.delete()
+    }
     val url = post.originalUrl ?: throw IllegalStateException("原图地址缺失")
     val tmp = File(dir, "post-${post.id}.zip.tmp")
     tmp.outputStream().use { sink ->
@@ -163,6 +214,16 @@ private suspend fun downloadUgoiraZip(
         }
         require(result.code in 200..299) { "原图下载失败（HTTP ${result.code}）" }
         require(result.doneBytes > 0) { "原图下载为空" }
+        require(result.totalBytes <= 0 || result.doneBytes == result.totalBytes) {
+            "原图下载不完整（${result.doneBytes}/${result.totalBytes}）"
+        }
+    }
+    // 新下载以 zip 完整性为准入缓存：尺寸与 fileSize 不符但 zip
+    // 完整时仍缓存（API 元数据可能滞后于 CDN）；下次命中校验会
+    // 因尺寸不符删包重下一次——声明残余，不为此加 sidecar 状态。
+    if (!isValidUgoiraZip(tmp, expectedSize = 0)) {
+        tmp.delete()
+        throw CorruptUgoiraCacheException("原图帧包损坏")
     }
     if (!tmp.renameTo(target)) {
         tmp.copyTo(target, overwrite = true)
@@ -172,8 +233,15 @@ private suspend fun downloadUgoiraZip(
     return target
 }
 
-/** 缓存上限 200MB，超了按修改时间旧到新删（不删刚下的）。 */
+/**
+ * 缓存上限 200MB，超了按修改时间旧到新删（不删刚下的；命中已
+ * 更新 mtime，故是真 LRU）。中断下载残留的 .tmp 一并清掉——
+ * prune 只在一次下载完成并改名后调用，此时目录里的 .tmp
+ * 必然是历史残留，不会误删进行中的下载。
+ */
 private fun pruneUgoiraCache(dir: File, keep: File) {
+    dir.listFiles()?.filter { it.isFile && it.name.endsWith(".zip.tmp") }
+        ?.forEach { it.delete() }
     val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".zip") }
         ?.sortedBy { it.lastModified() } ?: return
     var total = files.sumOf { it.length() }

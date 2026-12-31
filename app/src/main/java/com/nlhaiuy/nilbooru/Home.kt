@@ -113,6 +113,8 @@ import androidx.paging.LoadState
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import androidx.paging.compose.LazyPagingItems
+import androidx.paging.compose.itemContentType
+import androidx.paging.compose.itemKey
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -388,9 +390,14 @@ fun HomeScreen(
                             }
                         }
                     }
+                    // Paging 官方 itemKey/itemContentType：真实项以 post.id
+                    // 为稳定键，占位项（null）由官方工厂生成占位键，
+                    // 不再手写 "ph-$index"——手写下标键在占位转真实项时
+                    // 换键，卡片组合被销毁重建，是换列/闪烁的温床。
                     items(
                         count = pagingItems.itemCount,
-                        key = { index -> pagingItems.peekOrNull(index)?.id ?: "ph-$index" },
+                        key = pagingItems.itemKey { it.id },
+                        contentType = pagingItems.itemContentType { "post" },
                     ) { index ->
                         // 读 pagingItems[index] 即触发 Paging 预取下一页
                         val post = pagingItems[index]
@@ -594,8 +601,9 @@ private fun PostCard(
         Box(sharedModifier) {
         val gridUrl = post.gridUrl
         if (gridUrl != null) {
-            // 缓存键统一：网格/查看器占位/视频海报同键 post-<id>-grid
-            // （内存+磁盘），同一张 sample 只解码/存一份；列表关
+            // 缓存键为 Coil 官方 URL 键：网格/视频海报同 gridUrl 同
+            // 请求形态，同一张 sample 只解码/存一份；查看器占位走
+            // 登记表的实际键（ImageRequests.kt）。列表关
             // crossfade（全局已关，这里显式）；加载失败显示文字，
             // 不永久转圈/空白
             var loadFailed by remember(post.id) { mutableStateOf(false) }
@@ -615,7 +623,7 @@ private fun PostCard(
                     FlickerProbe.cardState(post.id, FlickerProbe.ImgState.ERROR)
                 },
                 onSuccess = { state ->
-                    GridImageCacheKeys.put(post.id, state.result.memoryCacheKey)
+                    GridImageCacheKeys.put(post.id, post.gridUrl, state.result.memoryCacheKey)
                     loadFailed = false
                     FlickerProbe.cardState(post.id, FlickerProbe.ImgState.SHOWN)
                 },
@@ -1072,6 +1080,9 @@ fun SettingsScreen(
                                 val loader = SingletonImageLoader.get(context)
                                 loader.memoryCache?.clear()
                                 loader.diskCache?.clear()
+                                // 登记表指向已清的内存条目，同步清掉，
+                                // 不留陈旧占位键
+                                GridImageCacheKeys.clear()
                             }
                             showMessage("图片缓存已清除")
                         }
