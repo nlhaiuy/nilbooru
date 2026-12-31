@@ -121,9 +121,21 @@ dependencies {
     implementation(libs.sqlite.framework)
     implementation(libs.sqlite.async)
     ksp(libs.room3.compiler)
-    implementation(libs.glasmio.scaffold)
-    implementation(libs.glasmio.preference)
-    implementation(libs.glasmio.icons)
+    // Glasmio 传递依赖 miuix-navigation3-ui 是 androidx.navigation3
+    // 同名类的 fork 副本，与官方 navigation3-ui 重复类冲突；
+    // 排除 fork 副本，Glasmio 对同名类的引用由官方 1.2.2 满足
+    implementation(libs.glasmio.scaffold) {
+        exclude(group = "top.yukonga.miuix.kmp", module = "miuix-navigation3-ui")
+        exclude(group = "top.yukonga.miuix.kmp", module = "miuix-navigation3-ui-android")
+    }
+    implementation(libs.glasmio.preference) {
+        exclude(group = "top.yukonga.miuix.kmp", module = "miuix-navigation3-ui")
+        exclude(group = "top.yukonga.miuix.kmp", module = "miuix-navigation3-ui-android")
+    }
+    implementation(libs.glasmio.icons) {
+        exclude(group = "top.yukonga.miuix.kmp", module = "miuix-navigation3-ui")
+        exclude(group = "top.yukonga.miuix.kmp", module = "miuix-navigation3-ui-android")
+    }
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
     testImplementation(libs.junit)
