@@ -10,10 +10,13 @@ import androidx.paging.PagingSource
 import androidx.paging.PagingState
 import androidx.paging.RemoteMediator
 import androidx.paging.map
+import androidx.room3.ColumnTypeConverter
+import androidx.room3.ColumnTypeConverters
 import androidx.room3.Dao
 import androidx.room3.DaoReturnTypeConverters
 import androidx.room3.Database
 import androidx.room3.Entity
+import androidx.room3.ForeignKey
 import androidx.room3.Index
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
@@ -21,6 +24,7 @@ import androidx.room3.PrimaryKey
 import androidx.room3.Query
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
+import androidx.room3.Upsert
 import androidx.room3.immediateTransaction
 import androidx.room3.migration.Migration
 import androidx.room3.paging.PagingSourceDaoReturnTypeConverter
@@ -64,9 +68,9 @@ internal suspend inline fun <T> runCatchingCancellable(
  * 冷启动先显示 Room 缓存，过期才后台刷新。断网保留缓存，错误进
  * loadState，界面有缓存时只提示不清空。
  *
- * 黑名单过滤在查询层：feed_posts.allTags 存空格包围的标签串，
- * 分页查询 NOT EXISTS 黑名单表，改黑名单 Room 自动失效分页源
- * 重查，不发网络请求。
+ * 黑名单过滤在查询层：feed_post_tags 关系表存每帖标签，分页查询
+ * NOT EXISTS 关系表 JOIN 黑名单表（索引命中，不再 instr 全表扫
+ * 描），改黑名单 Room 自动失效分页源重查，不发网络请求。
  */
 
 // ---- Room 实体（批2 的分组/保存搜索/黑名单表一并建好，避免二次迁移） ----
@@ -75,9 +79,11 @@ internal suspend inline fun <T> runCatchingCancellable(
  * 帖子分页表：一行一帖、字段结构化成列（不再整帖 JSON blob
  * 手写编解码），cacheKey = 账号 + 查询串隔离，position 是该
  * 条件下的顺序；(cacheKey, postId) 唯一去重（热门排序翻页时
- * 同一帖可能重复出现）。标签五列空格拼接（Danbooru 标签本身
- * 无空格）；图片 variant 只存用到的五档 URL 列（variant 宽高
- * 全应用未用，不存，声明如此）；poolIds 逗号拼接。
+ * 同一帖可能重复出现）。标签五列 List<String>、poolIds
+ * List<Long>，经 [StorageConverters] 落 TEXT 列（Danbooru 标签
+ * 本身无空格，空格/逗号分隔无歧义，存储格式与旧版一致故迁移
+ * 不动这两类列）；图片 variant 只存用到的五档 URL 列（variant
+ * 宽高全应用未用，不存，声明如此）。
  */
 @Entity(
     tableName = "feed_posts",
@@ -107,20 +113,67 @@ data class FeedPostEntity(
     val hasChildren: Boolean,
     val isDeleted: Boolean,
     val isBanned: Boolean,
-    val artistTags: String,
-    val copyrightTags: String,
-    val characterTags: String,
-    val generalTags: String,
-    val metaTags: String,
+    val artistTags: List<String>,
+    val copyrightTags: List<String>,
+    val characterTags: List<String>,
+    val generalTags: List<String>,
+    val metaTags: List<String>,
     val sampleUrl: String?,
     val url720: String?,
     val url360: String?,
     val url180: String?,
     val originalVariantUrl: String?,
-    val poolIds: String,
-    /** 空格包围的全部标签串，黑名单查询层过滤用 instr 精确匹配。 */
-    val allTags: String,
+    val poolIds: List<Long>,
 )
+
+/**
+ * 每帖标签关系表（黑名单查询层过滤）：一行一标签，FK 指向
+ * feed_posts 唯一索引 (cacheKey, postId)，帖子删除级联删标签行；
+ * tag 索引供黑名单 JOIN 命中。写入与 feed_posts 同事务
+ * （FeedRemoteMediator），不留只有帖没有标签的中间态。
+ */
+@Entity(
+    tableName = "feed_post_tags",
+    primaryKeys = ["cacheKey", "postId", "tag"],
+    indices = [
+        Index(value = ["cacheKey", "postId"]),
+        Index(value = ["tag"]),
+    ],
+    foreignKeys = [
+        ForeignKey(
+            entity = FeedPostEntity::class,
+            parentColumns = ["cacheKey", "postId"],
+            childColumns = ["cacheKey", "postId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class FeedPostTagEntity(
+    val cacheKey: String,
+    val postId: Long,
+    val tag: String,
+)
+
+/**
+ * List 列类型转换（官方 @ColumnTypeConverter）：标签空格分隔、
+ * id 逗号分隔，与旧手写拼接存储格式逐字一致，v4→v5 迁移不动
+ * 这些列、旧数据直接可读。空串读回空表，不造空标签。
+ */
+object StorageConverters {
+    @ColumnTypeConverter
+    fun tagsToString(tags: List<String>): String = tags.joinToString(" ")
+
+    @ColumnTypeConverter
+    fun stringToTags(raw: String): List<String> =
+        raw.split(' ').filter { it.isNotBlank() }
+
+    @ColumnTypeConverter
+    fun idsToString(ids: List<Long>): String = ids.joinToString(",")
+
+    @ColumnTypeConverter
+    fun stringToIds(raw: String): List<Long> =
+        raw.split(',').mapNotNull { it.toLongOrNull() }
+}
 
 /** 每条 feed 的远程分页键：下一页页码（null=到底）与上次刷新时间。 */
 @Entity(tableName = "feed_remote_keys")
@@ -139,7 +192,7 @@ data class FavGroupEntity(
     val owner: String,
     val id: Long,
     val name: String,
-    val postIdsJson: String,
+    val postIds: List<Long>,
     val sortIndex: Int,
     val fetchedAt: Long,
 )
@@ -167,10 +220,16 @@ data class BlacklistEntity(
     val dirty: Boolean,
 )
 
-@Entity(tableName = "data_meta")
-data class DataMetaEntity(
-    @PrimaryKey val key: String,
-    val value: String,
+/**
+ * 应用数据单行状态表（替代旧 data_meta key/value 串表）：字段
+ * 类型化，id 恒 1。legacyImported = 旧 Prefs 黑名单/保存搜索已
+ * 导入 Room；blacklistDirty = 黑名单本地改动未推到账号。
+ */
+@Entity(tableName = "data_state")
+data class DataStateEntity(
+    @PrimaryKey val id: Int = 1,
+    val legacyImported: Boolean = false,
+    val blacklistDirty: Boolean = false,
 )
 
 @Dao
@@ -181,13 +240,31 @@ interface DataDao {
     @Query(
         "SELECT * FROM feed_posts WHERE cacheKey = :key " +
             "AND postId > 0 AND width > 0 AND height > 0 AND NOT EXISTS (" +
-            "SELECT 1 FROM blacklist WHERE instr(feed_posts.allTags, ' ' || blacklist.tag || ' ') > 0" +
+            "SELECT 1 FROM feed_post_tags JOIN blacklist " +
+            "ON blacklist.tag = feed_post_tags.tag " +
+            "WHERE feed_post_tags.cacheKey = feed_posts.cacheKey " +
+            "AND feed_post_tags.postId = feed_posts.postId" +
             ") ORDER BY position",
     )
     fun feedPagingSource(key: String): PagingSource<Int, FeedPostEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertFeedPosts(posts: List<FeedPostEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertFeedPostTags(tags: List<FeedPostTagEntity>)
+
+    @Query("DELETE FROM feed_post_tags WHERE cacheKey = :key")
+    suspend fun deleteFeedPostTags(key: String)
+
+    // 孤儿标签行清理（FK 级联的兜底：外键未启用时也不留残行）
+    @Query(
+        "DELETE FROM feed_post_tags WHERE NOT EXISTS (" +
+            "SELECT 1 FROM feed_posts " +
+            "WHERE feed_posts.cacheKey = feed_post_tags.cacheKey " +
+            "AND feed_posts.postId = feed_post_tags.postId)",
+    )
+    suspend fun deleteOrphanFeedPostTags()
 
     @Query("SELECT postId FROM feed_posts WHERE cacheKey = :key")
     suspend fun feedPostIds(key: String): List<Long>
@@ -201,7 +278,7 @@ interface DataDao {
     @Query("SELECT * FROM feed_remote_keys WHERE cacheKey = :key")
     suspend fun feedRemoteKey(key: String): FeedRemoteKeyEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertFeedRemoteKey(entity: FeedRemoteKeyEntity)
 
     @Query("DELETE FROM feed_remote_keys WHERE cacheKey = :key")
@@ -228,7 +305,7 @@ interface DataDao {
     @Query("SELECT * FROM fav_groups WHERE owner = :owner ORDER BY sortIndex")
     suspend fun groups(owner: String): List<FavGroupEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertGroups(groups: List<FavGroupEntity>)
 
     @Query("DELETE FROM fav_groups WHERE owner = :owner")
@@ -273,7 +350,7 @@ interface DataDao {
     @Query("SELECT * FROM saved_searches ORDER BY sortIndex")
     suspend fun savedSearches(): List<SavedSearchEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertSavedSearch(entity: SavedSearchEntity)
 
     @Query("DELETE FROM saved_searches WHERE query = :query")
@@ -286,7 +363,7 @@ interface DataDao {
     @Query("SELECT * FROM blacklist ORDER BY tag")
     suspend fun blacklist(): List<BlacklistEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertBlacklist(entries: List<BlacklistEntity>)
 
     @Query("DELETE FROM blacklist WHERE tag = :tag")
@@ -295,34 +372,36 @@ interface DataDao {
     @Query("DELETE FROM blacklist")
     suspend fun deleteAllBlacklist()
 
-    // 元数据（同步时间等）
-    @Query("SELECT value FROM data_meta WHERE key = :key")
-    suspend fun meta(key: String): String?
+    // 单行状态（旧导入标记/黑名单 dirty，类型化字段）
+    @Query("SELECT * FROM data_state WHERE id = 1")
+    suspend fun dataState(): DataStateEntity?
 
-    @Query("SELECT value FROM data_meta WHERE key = :key")
-    fun observeMeta(key: String): Flow<String?>
+    @Query("SELECT * FROM data_state WHERE id = 1")
+    fun observeDataState(): Flow<DataStateEntity?>
 
     @Query(
         "SELECT COUNT(*) FROM saved_searches WHERE pendingCreate = 1 OR pendingDelete = 1",
     )
     fun observePendingSavedCount(): Flow<Int>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun putMeta(entity: DataMetaEntity)
+    @Upsert
+    suspend fun upsertDataState(entity: DataStateEntity)
 }
 
 @Database(
     entities = [
         FeedPostEntity::class,
+        FeedPostTagEntity::class,
         FeedRemoteKeyEntity::class,
         FavGroupEntity::class,
         SavedSearchEntity::class,
         BlacklistEntity::class,
-        DataMetaEntity::class,
+        DataStateEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
+@ColumnTypeConverters(StorageConverters::class)
 abstract class DataDatabase : RoomDatabase() {
     abstract fun dataDao(): DataDao
 }
@@ -349,20 +428,24 @@ internal fun Post.toFeedEntity(cacheKey: String, position: Int) = FeedPostEntity
     hasChildren = hasChildren,
     isDeleted = isDeleted,
     isBanned = isBanned,
-    artistTags = artistTags.joinToString(" "),
-    copyrightTags = copyrightTags.joinToString(" "),
-    characterTags = characterTags.joinToString(" "),
-    generalTags = generalTags.joinToString(" "),
-    metaTags = metaTags.joinToString(" "),
+    artistTags = artistTags,
+    copyrightTags = copyrightTags,
+    characterTags = characterTags,
+    generalTags = generalTags,
+    metaTags = metaTags,
     sampleUrl = variantUrl("sample"),
     url720 = variantUrl("720x720"),
     url360 = variantUrl("360x360"),
     url180 = variantUrl("180x180"),
     originalVariantUrl = variantUrl("original"),
-    poolIds = poolIds.joinToString(","),
-    allTags = " " + (artistTags + copyrightTags + characterTags + generalTags + metaTags)
-        .joinToString(" ") + " ",
+    poolIds = poolIds,
 )
+
+/** 本帖全部标签的关系表行（五分类合并去重，黑名单过滤用）。 */
+internal fun Post.toFeedTagEntities(cacheKey: String): List<FeedPostTagEntity> =
+    (artistTags + copyrightTags + characterTags + generalTags + metaTags)
+        .distinct()
+        .map { tag -> FeedPostTagEntity(cacheKey = cacheKey, postId = id, tag = tag) }
 
 /** 结构完整性判定：查询层过滤与清理删行共用同一条件。 */
 internal fun FeedPostEntity.isValid(): Boolean =
@@ -374,7 +457,6 @@ internal fun FeedPostEntity.isValid(): Boolean =
  */
 internal fun FeedPostEntity.toPost(): Post {
     require(isValid()) { "损坏的 feed 行 postId=$postId ${width}x$height" }
-    fun tags(raw: String): List<String> = raw.split(' ').filter { it.isNotBlank() }
     fun variant(type: String, url: String?): Variant? =
         url?.takeIf { it.isNotBlank() }?.let { Variant(type, it, 0, 0) }
     return Post(
@@ -395,11 +477,11 @@ internal fun FeedPostEntity.toPost(): Post {
         hasChildren = hasChildren,
         isDeleted = isDeleted,
         isBanned = isBanned,
-        artistTags = tags(artistTags),
-        copyrightTags = tags(copyrightTags),
-        characterTags = tags(characterTags),
-        generalTags = tags(generalTags),
-        metaTags = tags(metaTags),
+        artistTags = artistTags,
+        copyrightTags = copyrightTags,
+        characterTags = characterTags,
+        generalTags = generalTags,
+        metaTags = metaTags,
         variants = listOfNotNull(
             variant("sample", sampleUrl),
             variant("720x720", url720),
@@ -407,7 +489,7 @@ internal fun FeedPostEntity.toPost(): Post {
             variant("180x180", url180),
             variant("original", originalVariantUrl),
         ),
-        poolIds = poolIds.split(',').mapNotNull { it.toLongOrNull() },
+        poolIds = poolIds,
     )
 }
 
@@ -506,6 +588,7 @@ class FeedRemoteMediator(
                     val existingIds: Set<Long>
                     val offset: Int
                     if (loadType == LoadType.REFRESH) {
+                        dao.deleteFeedPostTags(key.cacheKey)
                         dao.deleteFeedPosts(key.cacheKey)
                         existingIds = emptySet()
                         offset = 0
@@ -518,12 +601,18 @@ class FeedRemoteMediator(
                         posts.map { it.id },
                         offset,
                     ).toMap()
+                    val inserted = posts.filter { it.id in positionById }
                     dao.insertFeedPosts(
-                        posts.mapNotNull { post ->
-                            positionById[post.id]?.let { position ->
-                                post.toFeedEntity(key.cacheKey, position)
-                            }
+                        inserted.map { post ->
+                            post.toFeedEntity(
+                                key.cacheKey,
+                                positionById.getValue(post.id),
+                            )
                         },
+                    )
+                    // 标签关系行与帖子同事务写入，黑名单过滤恒有据
+                    dao.insertFeedPostTags(
+                        inserted.flatMap { it.toFeedTagEntities(key.cacheKey) },
                     )
                     val previous = dao.feedRemoteKey(key.cacheKey)
                     dao.upsertFeedRemoteKey(
@@ -634,6 +723,82 @@ private val MIGRATION_3_4 = Migration(3, 4) { connection ->
     )
 }
 
+
+/**
+ * v4→v5 迁移语句（数据变形，官方指南此类用手动 Migration 不用
+ * AutoMigration；语句抽常量表，JVM 单测用 sqlite-jdbc 真跑同一份）：
+ * ① feed_posts 重建去 allTags 列（不用 DROP COLUMN，兼容旧 SQLite；
+ *    标签/poolIds 列存储格式不变，List converter 直接读旧值）；
+ * ② feed_post_tags 关系表由五列标签递归拆分填充（去重）；
+ * ③ fav_groups.postIdsJson 改名 postIds（List<Long> converter）；
+ * ④ data_meta 串表搬进 data_state 类型化单行表后删旧表。
+ * 分组/保存搜索/黑名单数据原样保留。
+ */
+internal val MIGRATION_4_5_STATEMENTS = listOf(
+    "CREATE TABLE IF NOT EXISTS feed_posts_new (" +
+        "cacheKey TEXT NOT NULL, position INTEGER NOT NULL, " +
+        "postId INTEGER NOT NULL, rating TEXT NOT NULL, score INTEGER NOT NULL, " +
+        "favCount INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, " +
+        "fileExt TEXT NOT NULL, fileSize INTEGER NOT NULL, previewUrl TEXT, " +
+        "largeUrl TEXT, fileUrl TEXT, source TEXT, createdAt TEXT NOT NULL, " +
+        "parentId INTEGER, hasChildren INTEGER NOT NULL, isDeleted INTEGER NOT NULL, " +
+        "isBanned INTEGER NOT NULL, artistTags TEXT NOT NULL, copyrightTags TEXT NOT NULL, " +
+        "characterTags TEXT NOT NULL, generalTags TEXT NOT NULL, metaTags TEXT NOT NULL, " +
+        "sampleUrl TEXT, url720 TEXT, url360 TEXT, url180 TEXT, originalVariantUrl TEXT, " +
+        "poolIds TEXT NOT NULL, " +
+        "PRIMARY KEY(cacheKey, position))",
+    "INSERT INTO feed_posts_new (cacheKey, position, postId, rating, score, favCount, " +
+        "width, height, fileExt, fileSize, previewUrl, largeUrl, fileUrl, source, " +
+        "createdAt, parentId, hasChildren, isDeleted, isBanned, artistTags, " +
+        "copyrightTags, characterTags, generalTags, metaTags, sampleUrl, url720, " +
+        "url360, url180, originalVariantUrl, poolIds) " +
+        "SELECT cacheKey, position, postId, rating, score, favCount, width, height, " +
+        "fileExt, fileSize, previewUrl, largeUrl, fileUrl, source, createdAt, " +
+        "parentId, hasChildren, isDeleted, isBanned, artistTags, copyrightTags, " +
+        "characterTags, generalTags, metaTags, sampleUrl, url720, url360, url180, " +
+        "originalVariantUrl, poolIds FROM feed_posts",
+    "DROP TABLE feed_posts",
+    "ALTER TABLE feed_posts_new RENAME TO feed_posts",
+    "CREATE UNIQUE INDEX IF NOT EXISTS index_feed_posts_cacheKey_postId " +
+        "ON feed_posts (cacheKey, postId)",
+    "CREATE INDEX IF NOT EXISTS index_feed_posts_cacheKey ON feed_posts (cacheKey)",
+    "CREATE TABLE IF NOT EXISTS feed_post_tags (" +
+        "cacheKey TEXT NOT NULL, postId INTEGER NOT NULL, tag TEXT NOT NULL, " +
+        "PRIMARY KEY(cacheKey, postId, tag), " +
+        "FOREIGN KEY(cacheKey, postId) REFERENCES feed_posts(cacheKey, postId) " +
+        "ON DELETE CASCADE)",
+    "CREATE INDEX IF NOT EXISTS index_feed_post_tags_cacheKey_postId " +
+        "ON feed_post_tags (cacheKey, postId)",
+    "CREATE INDEX IF NOT EXISTS index_feed_post_tags_tag ON feed_post_tags (tag)",
+    "WITH RECURSIVE parts(cacheKey, postId, tag, rest) AS (" +
+        "SELECT cacheKey, postId, '', trim(artistTags || ' ' || copyrightTags || ' ' || " +
+        "characterTags || ' ' || generalTags || ' ' || metaTags) || ' ' FROM feed_posts " +
+        "UNION ALL " +
+        "SELECT cacheKey, postId, substr(rest, 1, instr(rest, ' ') - 1), " +
+        "ltrim(substr(rest, instr(rest, ' ') + 1)) FROM parts WHERE rest <> '') " +
+        "INSERT OR IGNORE INTO feed_post_tags (cacheKey, postId, tag) " +
+        "SELECT cacheKey, postId, tag FROM parts WHERE tag <> ''",
+    "ALTER TABLE fav_groups RENAME COLUMN postIdsJson TO postIds",
+    "CREATE TABLE IF NOT EXISTS data_state (" +
+        "id INTEGER NOT NULL, legacyImported INTEGER NOT NULL, " +
+        "blacklistDirty INTEGER NOT NULL, PRIMARY KEY(id))",
+    "INSERT INTO data_state (id, legacyImported, blacklistDirty) SELECT 1, " +
+        "COALESCE((SELECT value = '1' FROM data_meta WHERE key = 'legacy_imported'), 0), " +
+        "COALESCE((SELECT value = '1' FROM data_meta WHERE key = 'blacklist_dirty'), 0)",
+    "DROP TABLE data_meta",
+)
+
+private val MIGRATION_4_5 = Migration(4, 5) { connection ->
+    for (sql in MIGRATION_4_5_STATEMENTS) {
+        val statement = connection.prepare(sql)
+        try {
+            statement.step()
+        } finally {
+            statement.close()
+        }
+    }
+}
+
 class DataRepository(
     context: Context,
     private val scope: CoroutineScope,
@@ -712,7 +877,7 @@ class DataRepository(
                     "nilbooru-data.db",
                 )
                     .setDriver(AndroidSQLiteDriver())
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { sharedDatabase = it }
             }
@@ -774,6 +939,7 @@ class DataRepository(
                         dao.deleteStaleFeedRemoteKeys(cutoff)
                         dao.deleteOverflowFeedPosts(FEED_CACHE_MAX_KEYS)
                         dao.deleteOverflowFeedRemoteKeys(FEED_CACHE_MAX_KEYS)
+                        dao.deleteOrphanFeedPostTags()
                     }
                 }
             }
@@ -795,6 +961,7 @@ class DataRepository(
                         dao.deleteFeedPostsOfOtherAccounts(keepAuth)
                         dao.deleteFeedRemoteKeysOfOtherAccounts(keepAuth)
                         dao.deleteGroupsOfOtherAccounts(keepAuth)
+                        dao.deleteOrphanFeedPostTags()
                     }
                 }
             }

@@ -48,11 +48,7 @@ class SyncWorker(
             }
         }
         return try {
-            repository.importLegacy(
-                prefs.blacklistTags,
-                prefs.savedSearches,
-                prefs.savedSearchSeen,
-            )
+            repository.importLegacy(applicationContext)
             when (repository.syncAccount()) {
                 SyncOutcome.Success -> Result.success()
                 is SyncOutcome.Retryable -> Result.retry()

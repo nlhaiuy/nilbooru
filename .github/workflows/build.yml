@@ -50,6 +50,19 @@ jobs:
         run: |
           set -o pipefail
           gradle assembleRelease --stacktrace 2>&1 | tee build.log
+      - name: Commit Room schemas
+        # schema JSON 入库（AutoMigration/迁移测试前提）：KSP 生成后
+        # 自动提交回 main，[skip ci] 不触发新一轮构建/发布
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add app/schemas
+          if git diff --cached --quiet; then
+            echo "schemas unchanged"
+          else
+            git commit -m "Room schemas 入库 [skip ci]"
+            git push
+          fi
       - name: Package
         run: |
           mkdir -p dist

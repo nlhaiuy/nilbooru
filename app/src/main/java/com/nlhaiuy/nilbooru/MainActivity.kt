@@ -300,6 +300,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     val repository = vm.repository
     val updater = vm.updater
     val tagData = vm.tagData
+    val tagState by tagData.state.collectAsStateWithLifecycle()
     SideEffect { vm.attachActivity(activity) }
 
     val tab = state.tab
@@ -340,7 +341,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     // 查不到保留原名（displayQueryZh）。顶栏标题与底栏 token 共用。
     var searchTagInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
     val searchTitleRaw = if (feed.query.isSearch) feed.query.title else ""
-    LaunchedEffect(searchTitleRaw, tagData.readyVersion) {
+    LaunchedEffect(searchTitleRaw, tagState.readyVersion) {
         val names = queryTagNames(searchTitleRaw)
         searchTagInfos = if (names.isEmpty()) {
             emptyMap()
@@ -457,7 +458,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     fun applyFilter(updated: FeedFilter) {
         if (updated == filter) return
         FlickerProbe.mark("切筛选")
-        prefs.feedFilter = updated.encode()
+        prefs.feedFilter = updated
         vm.update { it.copy(filter = updated) }
         val searchTagsNow = gallerySearchTags
         when {
@@ -482,7 +483,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     fun applySort(updated: GallerySort) {
         if (updated == sort) return
         FlickerProbe.mark("切排序 ${sort.label}->${updated.label}")
-        prefs.gallerySort = updated.name
+        prefs.gallerySort = updated
         vm.update { it.copy(sort = updated) }
         val searchTagsNow = gallerySearchTags
         when {
@@ -1138,7 +1139,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     .padding(top = 60.dp, start = 16.dp, end = 16.dp),
             ) {
                 GlasmioUpdateBanner(text = updater.status, progress = updater.downloadProgress)
-                GlasmioUpdateBanner(text = tagData.status, progress = tagData.progress)
+                GlasmioUpdateBanner(text = tagState.status, progress = tagState.progress)
                 // 同步失败/待补推可见：横幅常驻直到同步成功，点按立即重试，
                 // 后台另有 WorkManager 联网自动补推
                 if (loginName != null && (state.syncFailed || state.syncPendingCount > 0)) {

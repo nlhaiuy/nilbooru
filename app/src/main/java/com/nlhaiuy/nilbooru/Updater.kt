@@ -13,6 +13,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.SharedPreferencesMigration
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
 import java.io.File
 import okhttp3.Request
 import kotlin.coroutines.resume
@@ -21,6 +28,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -54,6 +62,23 @@ class InstallUserService : IInstallService.Stub() {
 }
 
 private data class ReleaseInfo(val tag: String, val number: Int, val apkUrl: String, val apkSize: Long)
+
+/**
+ * 更新检查缓存（Preferences DataStore）：旧 SharedPreferences
+ * 「updater_cache」同名同类型 key 由官方迁移搬入并删旧文件。
+ * etag/tag/url/size 类型化 key，304 时读缓存不重复下载响应体。
+ */
+private val Context.updaterDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "updater_cache",
+    produceMigrations = { context ->
+        listOf(SharedPreferencesMigration(context, "updater_cache"))
+    },
+)
+
+private val KEY_ETAG = stringPreferencesKey("etag")
+private val KEY_TAG = stringPreferencesKey("tag")
+private val KEY_URL = stringPreferencesKey("url")
+private val KEY_SIZE = longPreferencesKey("size")
 
 /**
  * 更新控制器由 ViewModel 持有（配置变更不重建、状态不丢）：
@@ -218,19 +243,19 @@ class UpdateController(
      * 不节流），只是每次多为一次 304 空响应。
      */
     private suspend fun fetchLatestViaApi(): ReleaseInfo {
-        val cache = appContext.getSharedPreferences("updater_cache", Context.MODE_PRIVATE)
+        val cache = appContext.updaterDataStore.data.first()
         val builder = Request.Builder()
             .url("https://api.github.com/repos/nlhaiuy/nilbooru/releases/latest")
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "nilbooru-updater")
-        cache.getString(KEY_ETAG, null)?.let { builder.header("If-None-Match", it) }
+        cache[KEY_ETAG]?.let { builder.header("If-None-Match", it) }
         val response = Http.executeText(builder.build())
         if (response.code == 304) {
-            val tag = cache.getString(KEY_TAG, null)
-            val url = cache.getString(KEY_URL, null)
+            val tag = cache[KEY_TAG]
+            val url = cache[KEY_URL]
             val number = tag?.let { parseReleaseNumber(it) }
             if (tag != null && url != null && number != null) {
-                return ReleaseInfo(tag, number, url, cache.getLong(KEY_SIZE, -1))
+                return ReleaseInfo(tag, number, url, cache[KEY_SIZE] ?: -1)
             }
             throw IllegalStateException("API 304 但本地无缓存")
         }
@@ -258,21 +283,17 @@ class UpdateController(
             }
             fallback ?: throw IllegalStateException("最新 Release 没有 APK")
         }
-        cacheRelease(cache, response.etag, info)
+        cacheRelease(response.etag, info)
         return info
     }
 
-    private fun cacheRelease(
-        cache: android.content.SharedPreferences,
-        etag: String?,
-        info: ReleaseInfo,
-    ) {
-        cache.edit()
-            .putString(KEY_ETAG, etag)
-            .putString(KEY_TAG, info.tag)
-            .putString(KEY_URL, info.apkUrl)
-            .putLong(KEY_SIZE, info.apkSize)
-            .apply()
+    private suspend fun cacheRelease(etag: String?, info: ReleaseInfo) {
+        appContext.updaterDataStore.edit { prefs ->
+            if (etag == null) prefs.remove(KEY_ETAG) else prefs[KEY_ETAG] = etag
+            prefs[KEY_TAG] = info.tag
+            prefs[KEY_URL] = info.apkUrl
+            prefs[KEY_SIZE] = info.apkSize
+        }
     }
 
     private suspend fun fetchLatestViaRedirect(): ReleaseInfo {
@@ -441,10 +462,6 @@ class UpdateController(
 
     private companion object {
         const val REQUEST_CODE = 1001
-        const val KEY_ETAG = "etag"
-        const val KEY_TAG = "tag"
-        const val KEY_URL = "url"
-        const val KEY_SIZE = "size"
     }
 }
 

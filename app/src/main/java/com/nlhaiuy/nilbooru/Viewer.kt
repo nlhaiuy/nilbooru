@@ -200,6 +200,7 @@ fun ViewerScreen(
     val context = LocalContext.current
     // 收藏状态在 ViewModel：关查看器不取消在途收藏、结果不丢
     val vmState by vm.uiState.collectAsStateWithLifecycle()
+    val tagState by tagData.state.collectAsStateWithLifecycle()
     val favStates = vmState.favStates
     // 与网格同一份 LazyPagingItems：读 pagingItems[page] 即 Paging 官方
     // 预取（翻近尾部自动 APPEND），peek 只读已加载项不触发加载。
@@ -261,7 +262,7 @@ fun ViewerScreen(
             loader.enqueue(viewerImageRequest(context, neighbor, url, original))
         }
     }
-    LaunchedEffect(settledPost?.id, tagData.readyVersion) {
+    LaunchedEffect(settledPost?.id, tagState.readyVersion) {
         val post = settledPost ?: return@LaunchedEffect
         val infos = withContext(Dispatchers.IO) {
             tagData.lookup(
@@ -1251,7 +1252,7 @@ private fun DetailContent(
     val sheetBackdrop = rememberCanvasBackdrop(GlasmioTheme.colors.groupedBackground)
     var selectedTag by remember(post.id) { mutableStateOf<String?>(null) }
     var selectedInfo by remember(post.id) { mutableStateOf<TagInfo?>(null) }
-    LaunchedEffect(selectedTag, tagData.readyVersion) {
+    LaunchedEffect(selectedTag, tagState.readyVersion) {
         val tag = selectedTag
         selectedInfo = if (tag == null) {
             null
@@ -1268,6 +1269,7 @@ private fun DetailContent(
     // 展开动画由 AnimatedVisibility 改 item 的 animateItem
     // 淡入/位移（观感变化声明：不再整块高度展开动画）。
     val vmState by vm.uiState.collectAsStateWithLifecycle()
+    val tagState by tagData.state.collectAsStateWithLifecycle()
 
     var favExpanded by rememberSaveable(post.id) { mutableStateOf(false) }
     var favGroups by remember(post.id) { mutableStateOf<List<FavoriteGroup>>(emptyList()) }

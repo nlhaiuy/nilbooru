@@ -1,5 +1,6 @@
 package com.nlhaiuy.nilbooru
 
+import android.content.Context
 import androidx.room3.immediateTransaction
 import androidx.room3.useWriterConnection
 import kotlinx.coroutines.CancellationException
@@ -26,20 +27,26 @@ import kotlinx.coroutines.withContext
 
 const val BADGE_CHECK_INTERVAL_MS = 5 * 60 * 1000L
 const val GROUPS_TTL_MS = 10 * 60 * 1000L
-private const val META_LEGACY_IMPORTED = "legacy_imported"
-private const val META_BLACKLIST_DIRTY = "blacklist_dirty"
 
-private fun FavGroupEntity.toGroup(): FavoriteGroup {
-    val ids = postIdsJson.split(',').mapNotNull { it.toLongOrNull() }
-    return FavoriteGroup(id = id, name = name, postCount = ids.size, postIds = ids)
+/** 当前 data_state 单行（无行 = 全默认）；写回用 copy + @Upsert。 */
+private suspend fun DataRepository.currentDataState(): DataStateEntity =
+    dao.dataState() ?: DataStateEntity()
+
+private suspend fun DataRepository.updateDataState(
+    transform: (DataStateEntity) -> DataStateEntity,
+) {
+    dao.upsertDataState(transform(currentDataState()))
 }
+
+private fun FavGroupEntity.toGroup(): FavoriteGroup =
+    FavoriteGroup(id = id, name = name, postCount = postIds.size, postIds = postIds)
 
 private fun FavoriteGroup.toEntity(owner: String, sortIndex: Int, fetchedAt: Long) =
     FavGroupEntity(
         owner = owner,
         id = id,
         name = name,
-        postIdsJson = postIds.joinToString(","),
+        postIds = postIds,
         sortIndex = sortIndex,
         fetchedAt = fetchedAt,
     )
@@ -59,43 +66,82 @@ fun DataRepository.observeBlacklist(): Flow<Set<String>> =
 fun DataRepository.observeSyncPendingCount(): Flow<Int> =
     combine(
         dao.observePendingSavedCount(),
-        dao.observeMeta(META_BLACKLIST_DIRTY),
-    ) { savedPending, blacklistDirty ->
-        savedPending + if (blacklistDirty == "1") 1 else 0
+        dao.observeDataState(),
+    ) { savedPending, dataState ->
+        savedPending + if (dataState?.blacklistDirty == true) 1 else 0
     }
 
 // ---- 旧 Prefs 数据一次性导入 Room ----
 
-suspend fun DataRepository.importLegacy(
-    blacklist: Set<String>,
-    savedSearches: List<String>,
-    seen: Map<String, Long>,
-) = withContext(Dispatchers.IO) {
-    if (dao.meta(META_LEGACY_IMPORTED) == "1") return@withContext
-    db.useWriterConnection { connection ->
-        connection.immediateTransaction {
-            if (dao.blacklist().isEmpty() && blacklist.isNotEmpty()) {
-                dao.upsertBlacklist(blacklist.map { BlacklistEntity(it, dirty = false) })
-            }
-            if (dao.savedSearches().isEmpty() && savedSearches.isNotEmpty()) {
-                savedSearches.forEachIndexed { index, query ->
-                    dao.upsertSavedSearch(
-                        SavedSearchEntity(
-                            query = query,
-                            remoteId = null,
-                            seenLatestId = seen[query],
-                            latestId = null,
-                            newCount = 0,
-                            badgeCheckedAt = 0L,
-                            sortIndex = index,
-                            pendingCreate = false,
-                            pendingDelete = false,
-                        ),
-                    )
-                }
-            }
-            dao.putMeta(DataMetaEntity(META_LEGACY_IMPORTED, "1"))
+/** 旧 SP 黑名单解析（换行拼接，纯逻辑可单测）。 */
+internal fun parseLegacyBlacklist(raw: String?): Set<String> =
+    raw.orEmpty().split("\n").filter { it.isNotBlank() }.toSet()
+
+/** 旧 SP 保存的搜索解析（换行拼接，纯逻辑可单测）。 */
+internal fun parseLegacySavedSearches(raw: String?): List<String> =
+    raw.orEmpty().split("\n").filter { it.isNotBlank() }
+
+/** 旧 SP 保存搜索 seen 解析（query\tlatestId 每行，坏行跳过，纯逻辑可单测）。 */
+internal fun parseLegacySavedSeen(raw: String?): Map<String, Long> =
+    raw.orEmpty().split("\n").mapNotNull { line ->
+        val parts = line.split("\t")
+        if (parts.size == 2) {
+            parts[1].toLongOrNull()?.let { parts[0] to it }
+        } else {
+            null
         }
+    }.toMap()
+
+/**
+ * 旧 SharedPreferences 黑名单/保存的搜索/seen 一次性导入 Room，
+ * 导入后删旧 key（双真相消除）；SP 全部 key 清空后删文件。
+ * 已导入过（data_state.legacyImported）时只做清理不重导——
+ * compare-192 及以前导入后旧 key 仍在 SP 里，本批首次运行清掉。
+ * 表非空时不导（与旧语义一致：Room 已是真相，不覆盖）。
+ */
+suspend fun DataRepository.importLegacy(context: Context) = withContext(Dispatchers.IO) {
+    val sp = context.applicationContext
+        .getSharedPreferences("nilbooru", Context.MODE_PRIVATE)
+    val legacyKeys = listOf("blacklist_tags", "saved_searches", "saved_search_seen")
+    val hasLegacy = legacyKeys.any { sp.contains(it) }
+    if (!currentDataState().legacyImported) {
+        val blacklist = parseLegacyBlacklist(sp.getString("blacklist_tags", null))
+        val savedSearches = parseLegacySavedSearches(sp.getString("saved_searches", null))
+        val seen = parseLegacySavedSeen(sp.getString("saved_search_seen", null))
+        db.useWriterConnection { connection ->
+            connection.immediateTransaction {
+                if (dao.blacklist().isEmpty() && blacklist.isNotEmpty()) {
+                    dao.upsertBlacklist(blacklist.map { BlacklistEntity(it, dirty = false) })
+                }
+                if (dao.savedSearches().isEmpty() && savedSearches.isNotEmpty()) {
+                    savedSearches.forEachIndexed { index, query ->
+                        dao.upsertSavedSearch(
+                            SavedSearchEntity(
+                                query = query,
+                                remoteId = null,
+                                seenLatestId = seen[query],
+                                latestId = null,
+                                newCount = 0,
+                                badgeCheckedAt = 0L,
+                                sortIndex = index,
+                                pendingCreate = false,
+                                pendingDelete = false,
+                            ),
+                        )
+                    }
+                }
+                updateDataState { it.copy(legacyImported = true) }
+            }
+        }
+    }
+    if (hasLegacy) {
+        val editor = sp.edit()
+        legacyKeys.forEach { editor.remove(it) }
+        editor.commit()
+    }
+    // 旧 SP 文件全部 key 已迁走/清掉时删文件，不留双份存储
+    if (sp.all.isEmpty()) {
+        context.applicationContext.deleteSharedPreferences("nilbooru")
     }
 }
 
@@ -202,9 +248,9 @@ suspend fun DataRepository.toggleGroupPost(
             ?: return@withContext Result.failure(Exception("未登录或账号已切换"))
         val before = dao.groups(owner).firstOrNull { it.id == groupId }
             ?: return@withContext Result.failure(Exception("分组不存在"))
-        val ids = before.postIdsJson.split(',').mapNotNull { it.toLongOrNull() }
+        val ids = before.postIds
         val updatedIds = if (joined) ids - postId else (ids + postId).distinct()
-        dao.upsertGroups(listOf(before.copy(postIdsJson = updatedIds.joinToString(","))))
+        dao.upsertGroups(listOf(before.copy(postIds = updatedIds)))
         try {
             if (joined) {
                 api.removePostFromFavoriteGroup(groupId, postId, auth)
@@ -245,14 +291,12 @@ suspend fun DataRepository.createGroupAndAdd(
             val local = dao.groups(owner)
             val existing = local.firstOrNull { it.name.equals(name, ignoreCase = true) }
             if (existing != null) {
-                val ids = existing.postIdsJson.split(',').mapNotNull { it.toLongOrNull() }
+                val ids = existing.postIds
                 if (postId !in ids) {
                     api.addPostToFavoriteGroup(existing.id, postId, auth)
                     dao.upsertGroups(
                         listOf(
-                            existing.copy(
-                                postIdsJson = (ids + postId).joinToString(","),
-                            ),
+                            existing.copy(postIds = ids + postId),
                         ),
                     )
                     invalidateFeed("favgroup:${existing.id}")
@@ -499,7 +543,7 @@ suspend fun DataRepository.setBlacklist(tags: Set<String>): Boolean =
                 connection.immediateTransaction {
                     dao.deleteAllBlacklist()
                     dao.upsertBlacklist(tags.map { BlacklistEntity(it, dirty = true) })
-                    dao.putMeta(DataMetaEntity(META_BLACKLIST_DIRTY, "1"))
+                    updateDataState { it.copy(blacklistDirty = true) }
                 }
             }
             if (credentials() == null) {
@@ -508,7 +552,7 @@ suspend fun DataRepository.setBlacklist(tags: Set<String>): Boolean =
                     connection.immediateTransaction {
                         dao.deleteAllBlacklist()
                         dao.upsertBlacklist(tags.map { BlacklistEntity(it, dirty = false) })
-                        dao.putMeta(DataMetaEntity(META_BLACKLIST_DIRTY, "0"))
+                        updateDataState { it.copy(blacklistDirty = false) }
                     }
                 }
                 true
@@ -537,7 +581,7 @@ private suspend fun DataRepository.pushBlacklistLocked(): Throwable? {
             connection.immediateTransaction {
                 dao.deleteAllBlacklist()
                 dao.upsertBlacklist(tags.map { BlacklistEntity(it, dirty = false) })
-                dao.putMeta(DataMetaEntity(META_BLACKLIST_DIRTY, "0"))
+                updateDataState { it.copy(blacklistDirty = false) }
             }
         }
         null
@@ -600,7 +644,7 @@ suspend fun DataRepository.syncAccount(): SyncOutcome = accountMutex.withLock {
                 )
             }
             // 黑名单
-            if (dao.meta(META_BLACKLIST_DIRTY) == "1") {
+            if (currentDataState().blacklistDirty) {
                 pushBlacklistLocked()?.let { errors += it }
             } else {
                 val local = dao.blacklist().map { it.tag }.toSet()
@@ -630,14 +674,9 @@ suspend fun DataRepository.syncAccount(): SyncOutcome = accountMutex.withLock {
                             dao.upsertBlacklist(
                                 merged.map { BlacklistEntity(it, dirty = !pushed) },
                             )
-                            // 推失败 dirty=1 留待补推，不会因本地已合并
+                            // 推失败 dirty 留待补推，不会因本地已合并
                             // 就误判已同步
-                            dao.putMeta(
-                                DataMetaEntity(
-                                    META_BLACKLIST_DIRTY,
-                                    if (pushed) "0" else "1",
-                                ),
-                            )
+                            updateDataState { it.copy(blacklistDirty = !pushed) }
                         }
                     }
                 }

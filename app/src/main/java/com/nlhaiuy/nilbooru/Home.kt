@@ -701,6 +701,7 @@ private fun SearchPanel(
     onExecute: (List<String>) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
+    val tagState by tagData.state.collectAsStateWithLifecycle()
     var suggestions by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
     var suggestError by remember { mutableStateOf<String?>(null) }
     // 相关标签：空+unknown = 超时未知，不是没有相关标签
@@ -738,7 +739,7 @@ private fun SearchPanel(
             relatedUnknown = true
         }
     }
-    LaunchedEffect(input, tagData.readyVersion) {
+    LaunchedEffect(input, tagState.readyVersion) {
         val query = input.trim()
         if (query.isEmpty()) {
             suggestions = emptyList()
@@ -987,6 +988,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     // 登录验证状态在 ViewModel：关设置页不取消在途验证
     val vmState by vm.uiState.collectAsStateWithLifecycle()
+    val tagState by tagData.state.collectAsStateWithLifecycle()
     val verifying = vmState.loginVerifying
     val loginError = vmState.loginError
     var blacklistInput by rememberSaveable { mutableStateOf("") }
@@ -996,7 +998,7 @@ fun SettingsScreen(
     var crashTick by remember { mutableIntStateOf(0) }
     var probeTick by remember { mutableIntStateOf(0) }
     var blacklistInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
-    LaunchedEffect(blacklistTags, tagData.readyVersion) {
+    LaunchedEffect(blacklistTags, tagState.readyVersion) {
         blacklistInfos = if (blacklistTags.isEmpty()) emptyMap() else withContext(Dispatchers.IO) {
             runCatchingCancellable { tagData.lookup(blacklistTags.toList()) }.getOrDefault(emptyMap())
         }
@@ -1165,20 +1167,20 @@ fun SettingsScreen(
             Section("标签中文数据") {
                 GlasmioListRow(
                     "数据条数",
-                    detail = if (tagData.entryCount > 0) "${tagData.entryCount} 条" else "未下载",
+                    detail = if (tagState.entryCount > 0) "${tagState.entryCount} 条" else "未下载",
                     showTopSeparator = false,
                     showDisclosure = false,
                 )
-                GlasmioListRow("更新时间", detail = tagData.updatedAtText, showDisclosure = false)
+                GlasmioListRow("更新时间", detail = tagState.updatedAtText, showDisclosure = false)
                 GlasmioListRow("占用空间", detail = tagData.databaseSizeText(), showDisclosure = false)
                 GlasmioListRow(
-                    if (tagData.busy) "更新中…" else "检查更新",
-                    titleColor = if (tagData.busy) colors.secondaryContent else colors.accent,
-                    onClick = { if (!tagData.busy) tagData.checkAndUpdate(manual = true) },
+                    if (tagState.busy) "更新中…" else "检查更新",
+                    titleColor = if (tagState.busy) colors.secondaryContent else colors.accent,
+                    onClick = { if (!tagState.busy) tagData.checkAndUpdate(manual = true) },
                 )
             }
             Footer(
-                tagData.status + "。译名、别名与注释来自 amenorira/danbooru-tags-data-zh" +
+                tagState.status + "。译名、别名与注释来自 amenorira/danbooru-tags-data-zh" +
                     "（MITNC-1.0），回前台自动检查、按分类增量更新。",
             )
 

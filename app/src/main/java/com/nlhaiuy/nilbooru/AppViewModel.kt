@@ -5,7 +5,6 @@ import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -26,6 +25,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * 全局状态层（官方 Jetpack ViewModel + StateFlow + SavedStateHandle）：
@@ -260,7 +261,7 @@ class AppViewModel(
             startGroupsObservation(restored.loginName)
         }
         viewModelScope.launch {
-            repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
+            repository.importLegacy(appContext)
             launch { repository.observeBlacklist().collect { tags -> update { it.copy(blacklistTags = tags) } } }
             launch {
                 repository.observeSavedSearches().collect { entities ->
@@ -270,7 +271,10 @@ class AppViewModel(
             }
             // 标签数据就绪/更新后重查保存的搜索中文名（预载保留）
             launch {
-                snapshotFlow { tagData.readyVersion }.collect { refreshSavedTagInfos() }
+                tagData.state
+                    .map { it.readyVersion }
+                    .distinctUntilChanged()
+                    .collect { refreshSavedTagInfos() }
             }
             // 角标预检（repository 内 5 分钟限频），进收藏页不现查
             launch { repository.checkSavedBadges() }
@@ -300,11 +304,11 @@ class AppViewModel(
      */
     private fun computeSavedDefaults(): AppUiState {
         val handle = savedStateHandle
+        // 筛选/排序真相在 DataStore 类型化 key（旧串迁移在 Prefs 首次加载完成）
         val filter = handle.get<String>(KEY_FILTER)?.let { FeedFilter.decode(it) }
-            ?: FeedFilter.decode(prefs.feedFilter)
+            ?: prefs.feedFilter
         val sort = handle.get<String>(KEY_SORT)?.let { GallerySort.fromName(it) }
-            ?: prefs.gallerySort?.let { GallerySort.fromName(it) }
-            ?: FeedFilter.legacySort(prefs.feedFilter)
+            ?: prefs.gallerySort
             ?: GallerySort.LATEST
         val tab = handle.get<String>(KEY_TAB)
             ?.let { name -> HomeTab.entries.firstOrNull { it.name == name } }
@@ -363,7 +367,8 @@ class AppViewModel(
             viewerPostId = handle.get<Long>(KEY_VIEWER_POST_ID),
             loginName = loginName,
             autoUpdate = prefs.autoUpdate,
-            blacklistTags = prefs.blacklistTags,
+            // 黑名单真相在 Room，init 里 observe 填充（首帧为空，声明）
+            blacklistTags = emptySet(),
         )
         // 旧 raw key 与旧每 feed 滚动 key 迁移后删除，不再随 Bundle 保存
         for (key in handle.keys().toList()) {
@@ -414,7 +419,7 @@ class AppViewModel(
             viewerPostId = savedViewerPostId,
             loginName = loginName,
             autoUpdate = prefs.autoUpdate,
-            blacklistTags = prefs.blacklistTags,
+            blacklistTags = emptySet(),
         )
         // 修正（tab/feed 身份）同步回委托，下次恢复直接是修正后值
         syncSaved(restored)
@@ -557,8 +562,7 @@ class AppViewModel(
     }
 
     fun onLogin(name: String, key: String) {
-        prefs.loginName = name
-        prefs.apiKey = key
+        prefs.setLogin(name, key)
         // 收藏场景重置到新账号根并预载；图库场景保留、换账号 cacheKey 重拉
         val favRoot = favQuery(name)
         update {
@@ -582,7 +586,7 @@ class AppViewModel(
         startGroupsObservation(name)
         viewModelScope.launch {
             repository.clearPrivateCache(keepAuth = name)
-            repository.importLegacy(prefs.blacklistTags, prefs.savedSearches, prefs.savedSearchSeen)
+            repository.importLegacy(appContext)
             syncNow()
         }
     }

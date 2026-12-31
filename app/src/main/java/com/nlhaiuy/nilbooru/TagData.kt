@@ -1,10 +1,6 @@
 package com.nlhaiuy.nilbooru
 
 import android.content.Context
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.room3.Dao
 import androidx.room3.Database
 import androidx.room3.Entity
@@ -15,7 +11,9 @@ import androidx.room3.PrimaryKey
 import androidx.room3.Query
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
+import androidx.room3.Upsert
 import androidx.room3.immediateTransaction
+import androidx.room3.migration.Migration
 import androidx.room3.useWriterConnection
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import java.io.File
@@ -29,6 +27,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -73,10 +75,18 @@ data class AliasEntity(
     val tag: String,
 )
 
-@Entity(tableName = "meta")
-data class MetaEntity(
-    @PrimaryKey val key: String,
-    val value: String,
+/** 每分类 CSV 的 ETag（替代旧 meta key/value 串表，类型化）。 */
+@Entity(tableName = "category_etags")
+data class CategoryEtagEntity(
+    @PrimaryKey val category: String,
+    val etag: String,
+)
+
+/** 标签数据单行状态：上次成功更新时间（毫秒，null = 未下载）。 */
+@Entity(tableName = "tag_data_state")
+data class TagDataStateEntity(
+    @PrimaryKey val id: Int = 1,
+    val updatedAt: Long? = null,
 )
 
 data class TagSearchRow(
@@ -95,14 +105,20 @@ interface TagDao {
     @Query("SELECT COUNT(*) FROM tags WHERE category = :category")
     suspend fun countCategory(category: Int): Int
 
-    @Query("DELETE FROM meta WHERE key = :key")
-    suspend fun deleteMeta(key: String)
+    @Query("DELETE FROM category_etags WHERE category = :category")
+    suspend fun deleteEtag(category: String)
 
-    @Query("SELECT value FROM meta WHERE key = :key")
-    suspend fun meta(key: String): String?
+    @Query("SELECT etag FROM category_etags WHERE category = :category")
+    suspend fun etag(category: String): String?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun putMeta(meta: MetaEntity)
+    @Upsert
+    suspend fun putEtag(entity: CategoryEtagEntity)
+
+    @Query("SELECT * FROM tag_data_state WHERE id = 1")
+    suspend fun tagDataState(): TagDataStateEntity?
+
+    @Upsert
+    suspend fun putTagDataState(entity: TagDataStateEntity)
 
     @Query("DELETE FROM aliases WHERE tag IN (SELECT tag FROM tags WHERE category = :category)")
     suspend fun deleteAliasesOfCategory(category: Int)
@@ -110,7 +126,7 @@ interface TagDao {
     @Query("DELETE FROM tags WHERE category = :category")
     suspend fun deleteCategory(category: Int)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertTags(tags: List<TagEntity>)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -144,13 +160,61 @@ interface TagDao {
 }
 
 @Database(
-    entities = [TagEntity::class, AliasEntity::class, MetaEntity::class],
-    version = 1,
+    entities = [
+        TagEntity::class,
+        AliasEntity::class,
+        CategoryEtagEntity::class,
+        TagDataStateEntity::class,
+    ],
+    version = 2,
     exportSchema = true,
 )
 abstract class TagDatabase : RoomDatabase() {
     abstract fun tagDao(): TagDao
 }
+
+
+/**
+ * v1→v2 迁移语句（语句抽常量表，JVM 单测真跑同一份）：
+ * meta 串表拆成 category_etags（etag_<分类>）与 tag_data_state
+ * （updated_at 转 Long，非纯数字置 null 与旧 toLongOrNull 一致），
+ * 搬完删旧表。标签/别名数据原样保留。
+ */
+internal val MIGRATION_TAG_1_2_STATEMENTS = listOf(
+    "CREATE TABLE IF NOT EXISTS category_etags (" +
+        "category TEXT NOT NULL, etag TEXT NOT NULL, PRIMARY KEY(category))",
+    "INSERT OR IGNORE INTO category_etags (category, etag) " +
+        "SELECT substr(key, 6), value FROM meta WHERE key LIKE 'etag\_%' ESCAPE '\'",
+    "CREATE TABLE IF NOT EXISTS tag_data_state (" +
+        "id INTEGER NOT NULL, updatedAt INTEGER, PRIMARY KEY(id))",
+    "INSERT INTO tag_data_state (id, updatedAt) SELECT 1, " +
+        "CASE WHEN value <> '' AND value NOT GLOB '*[^0-9]*' " +
+        "THEN CAST(value AS INTEGER) ELSE NULL END " +
+        "FROM meta WHERE key = 'updated_at'",
+    "DROP TABLE meta",
+)
+
+private val MIGRATION_TAG_1_2 = Migration(1, 2) { connection ->
+    for (sql in MIGRATION_TAG_1_2_STATEMENTS) {
+        val statement = connection.prepare(sql)
+        try {
+            statement.step()
+        } finally {
+            statement.close()
+        }
+    }
+}
+
+/** 标签数据界面状态（数据层 StateFlow，界面 collectAsStateWithLifecycle）。 */
+data class TagDataState(
+    val status: String = "尚未检查标签数据",
+    val progress: Float? = null,
+    val busy: Boolean = false,
+    /** 数据更新后自增，详情/搜索据此刷新。 */
+    val readyVersion: Int = 0,
+    val entryCount: Int = 0,
+    val updatedAtText: String = "未下载",
+)
 
 /** 文件名 -> Danbooru 分类编号，固定映射，不从数据内容推断。 */
 private val TAG_FILES = linkedMapOf(
@@ -182,19 +246,12 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
     private val db: TagDatabase = database(appContext)
     private val dao: TagDao = db.tagDao()
 
-    var status by mutableStateOf("尚未检查标签数据")
-        private set
-    var progress by mutableStateOf<Float?>(null)
-        private set
-    var busy by mutableStateOf(false)
-        private set
-    /** 数据更新后自增，详情/搜索据此刷新。 */
-    var readyVersion by mutableIntStateOf(0)
-        private set
-    var entryCount by mutableIntStateOf(0)
-        private set
-    var updatedAtText by mutableStateOf("未下载")
-        private set
+    private val _state = MutableStateFlow(TagDataState())
+    val state: StateFlow<TagDataState> = _state.asStateFlow()
+
+    private fun updateState(transform: (TagDataState) -> TagDataState) {
+        _state.update(transform)
+    }
 
     init {
         // 旧原生 SQLite 库（compare-24 一版）数据可重下，直接清掉不留双份
@@ -203,19 +260,21 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
     }
 
     fun checkAndUpdate(manual: Boolean = false) {
-        if (busy) return
-        busy = true
+        if (_state.value.busy) return
+        updateState { it.copy(busy = true) }
         scope.launch {
             var changed = false
             var downloadedAny = false
             // 单分类失败不阻塞其余分类：逐个隔离，失败分类与原因汇总可见
             val failures = mutableListOf<String>()
             try {
-                status = "正在检查标签中文数据…"
+                updateState { it.copy(status = "正在检查标签中文数据…") }
                 for ((index, name) in TAG_FILES.keys.withIndex()) {
                     try {
                         val result = updateCategory(name) { fraction ->
-                            progress = (index + fraction) / TAG_FILES.size
+                            updateState {
+                                it.copy(progress = (index + fraction) / TAG_FILES.size)
+                            }
                         }
                         if (result) {
                             changed = true
@@ -230,8 +289,11 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
                     }
                 }
                 refreshMeta()
-                if (changed) readyVersion++
-                status = when {
+                if (changed) {
+                    updateState { it.copy(readyVersion = it.readyVersion + 1) }
+                }
+                val entryCount = _state.value.entryCount
+                val status = when {
                     failures.isEmpty() && changed ->
                         "标签中文数据已更新（$entryCount 条）"
                     failures.isEmpty() -> if (entryCount > 0) {
@@ -245,21 +307,30 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
                     else ->
                         "标签数据更新失败，失败分类：${failures.joinToString("、")}"
                 }
+                updateState { it.copy(status = status) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // 循环外异常（refreshMeta 等）：已入库部分也要刷新界面
-                if (changed) readyVersion++
-                status = "标签数据更新失败：${e.message ?: e.javaClass.simpleName}"
+                if (changed) {
+                    updateState { it.copy(readyVersion = it.readyVersion + 1) }
+                }
+                updateState {
+                    it.copy(
+                        status = "标签数据更新失败：${e.message ?: e.javaClass.simpleName}",
+                    )
+                }
             } finally {
-                busy = false
+                updateState { it.copy(busy = false) }
                 try {
                     if (downloadedAny || manual) {
-                        if (progress == null) progress = 1f
+                        if (_state.value.progress == null) {
+                            updateState { it.copy(progress = 1f) }
+                        }
                         delay(3_000)
                     }
                 } finally {
-                    progress = null
+                    updateState { it.copy(progress = null) }
                 }
             }
         }
@@ -271,11 +342,11 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
      * 整段在 IO：调用方的 scope 是主线程，`responseCode` 触发连接、读 body、
      * CSV 解析（约 10 万行）与入库都不能留在主线程——compare-25 只把读 body
      * 切了 IO，连接那步在主线程直接抛 NetworkOnMainThreadException。
-     * onProgress 写的是 Compose snapshot 状态，跨线程写安全。
+     * onProgress 写 StateFlow，跨线程写安全。
      */
     private suspend fun updateCategory(name: String, onProgress: (Float) -> Unit): Boolean =
         withContext(Dispatchers.IO) {
-            val etag = dao.meta("etag_$name")
+            val etag = dao.etag(name)
             val rawError = try {
                 val request = request("$RAW_BASE/$name.csv", etag)
                 val file = File(appContext.cacheDir, "tagdata-$name.csv.tmp")
@@ -297,7 +368,7 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
                                 file.delete()
                             }
                             if (result.etag != null) {
-                                dao.putMeta(MetaEntity("etag_$name", result.etag))
+                                dao.putEtag(CategoryEtagEntity(name, result.etag))
                             }
                             refreshMeta()
                             return@withContext true
@@ -338,7 +409,7 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
                     throw e
                 }
                 // HF 版本与 raw ETag 不对应，清掉旧 ETag，下次 raw 全量对齐
-                dao.deleteMeta("etag_$name")
+                dao.deleteEtag(name)
                 refreshMeta()
                 true
             } catch (e: CancellationException) {
@@ -437,7 +508,9 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
                     }
                     flush()
                 }
-                dao.putMeta(MetaEntity("updated_at", System.currentTimeMillis().toString()))
+                dao.putTagDataState(
+                    TagDataStateEntity(updatedAt = System.currentTimeMillis()),
+                )
             }
         }
         if (skipped > 0) {
@@ -450,12 +523,18 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
         row.size >= 6 && row[0].isNotBlank() && row[1].toIntOrNull() == category
 
     private suspend fun refreshMeta() {
-        entryCount = dao.count()
-        val updatedAt = dao.meta("updated_at")?.toLongOrNull()
-        updatedAtText = if (updatedAt == null) {
-            "未下载"
-        } else {
-            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(Date(updatedAt))
+        val count = dao.count()
+        val updatedAt = dao.tagDataState()?.updatedAt
+        updateState {
+            it.copy(
+                entryCount = count,
+                updatedAtText = if (updatedAt == null) {
+                    "未下载"
+                } else {
+                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT)
+                        .format(Date(updatedAt))
+                },
+            )
         }
     }
 
@@ -509,6 +588,10 @@ class TagDataController(context: Context, private val scope: CoroutineScope) {
                 )
                     // Room 3 官方接法：显式给 SQLiteDriver，AndroidSQLiteDriver 走系统 SQLite。
                     .setDriver(AndroidSQLiteDriver())
+                    .addMigrations(MIGRATION_TAG_1_2)
+                    // 标签数据可全量重下：无迁移路径的版本（未来跳版/
+                    // 降级）破坏性重建，不因缺迁移崩溃；有路径仍走迁移
+                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { sharedDatabase = it }
             }

@@ -105,6 +105,7 @@ dependencies {
     implementation(libs.lifecycle.viewmodel.savedstate)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.work.runtime.ktx)
+    implementation(libs.datastore.preferences)
     implementation(libs.paging.compose)
     implementation(libs.paging.runtime)
     implementation(libs.room3.paging)
@@ -118,4 +119,6 @@ dependencies {
     implementation(libs.shizuku.provider)
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
+    // 迁移单测真跑 SQL（JVM 内存 SQLite），不进 APK
+    testImplementation(libs.sqlite.jdbc)
 }
