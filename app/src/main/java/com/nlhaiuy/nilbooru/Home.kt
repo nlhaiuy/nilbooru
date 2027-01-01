@@ -68,7 +68,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -995,12 +994,11 @@ private fun PostCard(
     onClick: () -> Unit,
 ) {
     // sharedElement 修饰符常驻（官方 SharedContentConfig.isEnabled
-    // 开关，asplayer 同接法）：曾可见才参与匹配（onVisibilityChanged
-    // 门控，minFractionVisible=0 部分可见即启用），预取的屏外卡不
-    // 参与转场；锁存不禁用——查看器覆盖网格时卡被遮挡，若禁用
-    // 关闭转场将失去落点。不再条件增删修饰符，避免共享节点在
-    // 点开帧注销/注册造成源卡片先消失露底色的交接空帧。
-    var cardVisible by remember(post.id) { mutableStateOf(false) }
+    // 开关，asplayer 同接法）：只按页面级 sharedEnabled 切参与
+    // 匹配，不做每卡可见门控——返回时网格重新组合，可见状态
+    // 首帧为假会让落点卡片 isEnabled=false，返回元素转场整段
+    // 消失（compare-219 实测）。预取的屏外卡也建共享节点，
+    // 与官方示例挂法一致；可见门控收益未量化，已去掉。
     val sharedModifier = with(sharedScope) {
         Modifier
             .fillMaxWidth()
@@ -1009,7 +1007,7 @@ private fun PostCard(
             .sharedElement(
                 rememberSharedContentState(
                     "post-${post.id}",
-                    config = sharedContentConfig(sharedEnabled && cardVisible),
+                    config = sharedContentConfig(sharedEnabled),
                 ),
                 animatedVisibilityScope = animatedScope,
                 boundsTransform = { initial, target ->
@@ -1042,10 +1040,7 @@ private fun PostCard(
     Box(
         Modifier
             .fillMaxWidth()
-            .aspectRatio(post.aspect)
-            .onVisibilityChanged(minFractionVisible = 0f) { visible ->
-                if (visible) cardVisible = true
-            },
+            .aspectRatio(post.aspect),
     ) {
         Box(sharedModifier) {
         val gridUrl = post.gridUrl
