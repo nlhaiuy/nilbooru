@@ -940,11 +940,18 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         contentPadding = latestContentPadding,
                     )
                 }
-                // 查看器不做容器淡入淡出，只留共享元素形变：
-                // 容器淡入与形变叠加时，点开瞬间源卡片先消失露底色
-                // 再展开（交接空帧），去掉淡入排查该嫌疑；查看器与
-                // 网格底色相同，顶/底栏自带 animateEnterExit 淡入。
-                entry<ViewerKey> {
+                // 查看器容器淡入淡出（打开 220 / 关闭 170，旧
+                // AnimatedContent 时期即有此数值，Navigation 3 只是
+                // 搬到 entry metadata）：与共享元素形变叠加。
+                entry<ViewerKey>(
+                    metadata = NavDisplay.transitionSpec {
+                        fadeIn(tween(220)) togetherWith fadeOut(tween(220))
+                    } + NavDisplay.popTransitionSpec {
+                        fadeIn(tween(170)) togetherWith fadeOut(tween(170))
+                    } + NavDisplay.predictivePopTransitionSpec {
+                        fadeIn(tween(170)) togetherWith fadeOut(tween(170))
+                    },
+                ) {
                     val s = latestState
                     val items = latestPagingItems
                     ViewerScreen(
