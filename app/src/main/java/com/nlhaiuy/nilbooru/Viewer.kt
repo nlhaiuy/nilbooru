@@ -528,10 +528,6 @@ fun ViewerScreen(
                                 },
                             )
                         },
-                        // 与网格端同传 OverlayClip(卡片圆角)：飞行
-                        // 途中保持圆角，点开不再起飞帧先变直角；
-                        // 不加静态 clip，落地全屏仍是直角。
-                        clipInOverlayDuringTransition = OverlayClip(PostCardShape),
                     )
                 }
                 Box(modifier) {
