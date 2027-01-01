@@ -2,7 +2,7 @@ name: Build nilbooru APK
 
 on:
   push:
-    branches: [main]
+    branches: [coexist-208]
   workflow_dispatch:
 
 permissions:
