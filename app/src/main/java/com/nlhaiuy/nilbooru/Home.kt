@@ -134,6 +134,29 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 private val PostCardShape = RoundedCornerShape(12.dp)
+
+/**
+ * 共享元素动态开关（官方 SharedContentConfig.isEnabled，asplayer
+ * 同接法）：修饰符常驻，只切是否参与匹配，不整段增删修饰符——
+ * 增删会让共享节点在切换帧注销/注册，点开瞬间源卡片先消失
+ * 露底色再展开（交接空帧）。只有开/关两态，config 用两个单例，
+ * 翻转时换实例。
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+private val EnabledSharedConfig = object : SharedTransitionScope.SharedContentConfig {
+    override val SharedTransitionScope.SharedContentState.isEnabled: Boolean get() = true
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+private val DisabledSharedConfig = object : SharedTransitionScope.SharedContentConfig {
+    override val SharedTransitionScope.SharedContentState.isEnabled: Boolean get() = false
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+internal fun sharedContentConfig(
+    enabled: Boolean,
+): SharedTransitionScope.SharedContentConfig =
+    if (enabled) EnabledSharedConfig else DisabledSharedConfig
 private val ChipShape = RoundedCornerShape(50)
 
 /**
@@ -369,7 +392,8 @@ fun HomeScreen(
  * （currentPage 变化即 ensure，不等停稳才请求）。
  * beyondViewportPageCount=0：只组合当前页，相邻页滑入才组合
  * （数据已在保留流里，首帧即有）；同时避免多页同帖卡片
- * sharedElement key 重复——只有停稳页卡片挂共享节点。
+ * sharedElement key 重复——只有停稳页卡片启用共享匹配
+ * （修饰符常驻，isEnabled 开关，见 sharedContentConfig）。
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -667,7 +691,8 @@ private data class ProbeScrollSample(
  * 单个 feed 瀑布流页（图库排序页/收藏图片页/搜索单 feed 共用）：
  * 网格滚动状态经 SaveableStateHolder 按 scrollKey 保存/恢复；
  * 只有停稳的活动页上报可见范围、执行回顶/查看器落点请求、
- * 卡片挂 sharedElement（相邻页同帖不重复挂共享 key）。
+ * 卡片启用 sharedElement 匹配（修饰符常驻 isEnabled 开关，
+ * 相邻页同帖不重复启用同一 key）。
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -956,8 +981,8 @@ private fun PostCard(
     post: Post,
     sharedScope: SharedTransitionScope,
     animatedScope: AnimatedVisibilityScope,
-    // 左右滑相邻页同帖卡片不挂共享节点，避免 sharedElement
-    // key 在两页重复；只有停稳活动页挂（点开转场源端就绪）
+    // 左右滑相邻页同帖卡片不启用共享匹配，避免 sharedElement
+    // key 在两页重复；只有停稳活动页启用（点开转场源端就绪）
     sharedEnabled: Boolean = true,
     context: android.content.Context,
     screenWidthDp: Int,
@@ -969,34 +994,32 @@ private fun PostCard(
     labelSmall: TextStyle,
     onClick: () -> Unit,
 ) {
-    // sharedElement 只挂曾可见卡（官方 onVisibilityChanged 门控，
-    // minFractionVisible=0 部分可见即挂）：预取的屏外卡不建共享
-    // 转场节点；锁存不卸载——查看器覆盖网格时卡被遮挡，若卸载
-    // 关闭转场将失去落点。收益未真机量化，探针报告滑动 jank
-    // 帧可与上一版对照（声明，不宣称收益）
+    // sharedElement 修饰符常驻（官方 SharedContentConfig.isEnabled
+    // 开关，asplayer 同接法）：曾可见才参与匹配（onVisibilityChanged
+    // 门控，minFractionVisible=0 部分可见即启用），预取的屏外卡不
+    // 参与转场；锁存不禁用——查看器覆盖网格时卡被遮挡，若禁用
+    // 关闭转场将失去落点。不再条件增删修饰符，避免共享节点在
+    // 点开帧注销/注册造成源卡片先消失露底色的交接空帧。
     var cardVisible by remember(post.id) { mutableStateOf(false) }
     val sharedModifier = with(sharedScope) {
         Modifier
             .fillMaxWidth()
             // 官方做法：真实宽高比，不钳制（原 0.4..2.2 手写钳制已删）
             .aspectRatio(post.aspect)
-            .then(
-                if (sharedEnabled && cardVisible) {
-                    Modifier.sharedElement(
-                        rememberSharedContentState("post-${post.id}"),
-                        animatedVisibilityScope = animatedScope,
-                        boundsTransform = { initial, target ->
-                            tween(
-                                if (target.width * target.height > initial.width * initial.height) {
-                                    240
-                                } else {
-                                    200
-                                },
-                            )
+            .sharedElement(
+                rememberSharedContentState(
+                    "post-${post.id}",
+                    config = sharedContentConfig(sharedEnabled && cardVisible),
+                ),
+                animatedVisibilityScope = animatedScope,
+                boundsTransform = { initial, target ->
+                    tween(
+                        if (target.width * target.height > initial.width * initial.height) {
+                            240
+                        } else {
+                            200
                         },
                     )
-                } else {
-                    Modifier
                 },
             )
             .clip(PostCardShape)

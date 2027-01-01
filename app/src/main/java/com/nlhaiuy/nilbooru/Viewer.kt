@@ -253,7 +253,8 @@ private enum class ViewerDragAnchor { Detail, Resting, Close }
 
 /**
  * 查看器：HorizontalPager 横滑同列表图。
- * 共享转场按 compare-8 接法：settled 页的 fitted 矩形节点挂 sharedElement，
+ * 共享转场：fitted 矩形节点常驻 sharedElement 修饰符、settled 页才启用匹配
+ * （官方 SharedContentConfig.isEnabled 开关，asplayer 同接法），
  * 两端 Crop、clip 在 sharedElement 右边（缩略图端）、Telephoto clipToBounds=false
  * 让放大溢出 fitted 节点铺满全屏；控件 renderInSharedTransitionScopeOverlay 保持在飞行图片上层，animateEnterExit 进 200 延迟 60 / 退 140。
  * 缩放与翻页仲裁按 Telephoto 官方状态读法：zoomFraction 判定是否放大，
@@ -517,23 +518,27 @@ fun ViewerScreen(
             // fitted 尺寸在 Layout 阶段由约束算（自定义 Layout），
             // 不用 BoxWithConstraints 子组合（每页热路径）
             FittedLayout(aspect = post.aspect, modifier = Modifier.fillMaxSize()) {
-                var modifier: Modifier = Modifier.fillMaxSize()
-                if (sharedEnabled && isSettled) {
-                    modifier = with(sharedScope) {
-                        modifier.sharedElement(
-                            rememberSharedContentState("post-${post.id}"),
-                            animatedVisibilityScope = animatedScope,
-                            boundsTransform = { initial, target ->
-                                tween(
-                                    if (target.width * target.height > initial.width * initial.height) {
-                                        240
-                                    } else {
-                                        200
-                                    },
-                                )
-                            },
-                        )
-                    }
+                // sharedElement 修饰符常驻（官方 SharedContentConfig
+                // .isEnabled 开关，asplayer 同接法）：只有停稳页参与
+                // 匹配，翻页时只切开关不增删修饰符，避免共享节点
+                // 在切换帧注销/注册造成交接空帧。
+                val modifier = with(sharedScope) {
+                    Modifier.fillMaxSize().sharedElement(
+                        rememberSharedContentState(
+                            "post-${post.id}",
+                            config = sharedContentConfig(sharedEnabled && isSettled),
+                        ),
+                        animatedVisibilityScope = animatedScope,
+                        boundsTransform = { initial, target ->
+                            tween(
+                                if (target.width * target.height > initial.width * initial.height) {
+                                    240
+                                } else {
+                                    200
+                                },
+                            )
+                        },
+                    )
                 }
                 Box(modifier) {
                     when {
