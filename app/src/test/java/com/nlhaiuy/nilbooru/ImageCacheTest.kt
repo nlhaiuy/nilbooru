@@ -22,6 +22,14 @@ class ImageCacheTest {
     fun tearDown() = GridImageCacheKeys.clear()
 
     @Test
+    fun viewerFittedSize() {
+        // 竖屏 400x800dp density 2：宽图按屏宽、长图按屏高
+        assertEquals(800 to 400, viewerFittedSizePx(2f, 400, 800, 2f))
+        assertEquals(400 to 1600, viewerFittedSizePx(0.25f, 400, 800, 2f))
+        assertEquals(800 to 800, viewerFittedSizePx(1f, 400, 800, 2f))
+    }
+
+    @Test
     fun gridCacheKeysUrlGuard() {
         val key = MemoryCache.Key("https://example.com/a.jpg")
         GridImageCacheKeys.put(1L, "https://example.com/a.jpg", key)

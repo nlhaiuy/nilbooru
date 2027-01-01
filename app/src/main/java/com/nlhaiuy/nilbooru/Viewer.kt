@@ -557,12 +557,12 @@ fun ViewerScreen(
                     )
                 }
                 Box(modifier) {
-                    if (enteringFlight) {
-                        // 进入飞行：与网格卡片完全相同的内容
-                        // （同一网格请求 AsyncImage + 卡片底色），
-                        // 满足官方 sharedElement 两端一致前提；
-                        // 真实查看器页（Zoomable/播放器/GIF 原图）
-                        // 转场结束后才挂载，飞行中间不换图。
+                    if (enteringFlight && (post.isVideo || post.isGif || post.isUgoira)) {
+                        // 视频/GIF/ugoira 进入飞行：与网格卡片
+                        // 完全相同的内容（同一网格请求 AsyncImage
+                        // + 卡片底色），播放器/GIF 原图转场结束
+                        // 后才挂载。静态图两端同请求同 bitmap，
+                        // 真实页从飞行开始挂载，落地不换层。
                         Box(
                             Modifier.fillMaxSize()
                                 .background(GlasmioTheme.colors.elevatedBackground),

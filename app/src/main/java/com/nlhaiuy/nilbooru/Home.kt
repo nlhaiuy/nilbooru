@@ -718,6 +718,7 @@ private fun FeedGridPage(
     // 卡片内不再各自读 LocalContext/Configuration/Density/Theme
     val cardContext = LocalContext.current
     val cardScreenWidthDp = LocalConfiguration.current.screenWidthDp
+    val cardScreenHeightDp = LocalConfiguration.current.screenHeightDp
     val cardDensity = LocalDensity.current.density
     val cardElevatedBackground = GlasmioTheme.colors.elevatedBackground
     val cardSecondaryContent = GlasmioTheme.colors.secondaryContent
@@ -881,6 +882,7 @@ private fun FeedGridPage(
                             sharedEnabled = sharedEnabled,
                             context = cardContext,
                             screenWidthDp = cardScreenWidthDp,
+                            screenHeightDp = cardScreenHeightDp,
                             density = cardDensity,
                             elevatedBackground = cardElevatedBackground,
                             secondaryContent = cardSecondaryContent,
@@ -984,6 +986,7 @@ private fun PostCard(
     sharedEnabled: Boolean = true,
     context: android.content.Context,
     screenWidthDp: Int,
+    screenHeightDp: Int,
     density: Float,
     elevatedBackground: Color,
     secondaryContent: Color,
@@ -1047,7 +1050,7 @@ private fun PostCard(
             var loadFailed by remember(post.id) { mutableStateOf(false) }
             // Coil 请求（ImageRequests.kt）：卡片显式尺寸 +
             // INEXACT，切排序回来内存命中首帧直显
-            val gridRequest = rememberGridImageRequest(post, context, screenWidthDp, density)
+            val gridRequest = rememberGridImageRequest(post, context, screenWidthDp, screenHeightDp, density)
             AsyncImage(
                 model = gridRequest,
                 contentDescription = null,
