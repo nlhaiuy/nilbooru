@@ -105,16 +105,4 @@ class ImageCacheTest {
         }
     }
 
-    @Test
-    fun viewerFittedSizePx() {
-        // 竖图：高先顶满屏高，宽按宽高比
-        assertEquals(1680 to 2400, viewerFittedSizePx(0.7f, 1080, 800, 3f))
-        // 横图：宽顶满屏宽
-        assertEquals(3240 to 1620, viewerFittedSizePx(2f, 1080, 800, 3f))
-        // 方图
-        assertEquals(2400 to 2400, viewerFittedSizePx(1f, 1080, 800, 3f))
-        // 极端长图不为零
-        val (w, h) = viewerFittedSizePx(0.05f, 360, 800, 3f)
-        assertTrue(w >= 1 && h == 2400)
-    }
 }

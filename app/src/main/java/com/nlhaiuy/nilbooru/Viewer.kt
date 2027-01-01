@@ -337,13 +337,11 @@ fun ViewerScreen(
     // 预热左右各一页的查看器档（静态 sample / GIF 原图），翻页时
     // 免网络等待。只 peek 已加载项，不触发 Paging 加载；视频/
     // ugoira 是 webm 不走 Coil，不预取。请求与页内
-    // rememberViewerImageRequest 逐项一致（sample 同 fitted
-    // 尺寸），预取解码的 bitmap 翻页时直接命中、零换图。
+    // rememberViewerImageRequest 逐项一致，预取解码的
+    // bitmap 翻页时直接命中。
     // 不取消已发出的预取（取消会浪费已下载字节，且页内请求独立
     // 不受影响）；同一帖只预取一次，快速翻页不重复入队。
     val prefetchedIds = remember { mutableSetOf<Long>() }
-    val prefetchConfiguration = androidx.compose.ui.platform.LocalConfiguration.current
-    val prefetchDensity = LocalDensity.current.density
     LaunchedEffect(pagerState.settledPage) {
         val loader = SingletonImageLoader.get(context)
         for (offset in listOf(-1, 1)) {
@@ -356,15 +354,7 @@ fun ViewerScreen(
                 else -> (neighbor.viewerUrl ?: continue) to false
             }
             loader.enqueue(
-                viewerImageRequest(
-                    context,
-                    neighbor,
-                    url,
-                    original,
-                    prefetchConfiguration.screenWidthDp,
-                    prefetchConfiguration.screenHeightDp,
-                    prefetchDensity,
-                ),
+                viewerImageRequest(context, neighbor, url, original),
             )
         }
     }
@@ -892,7 +882,7 @@ private fun GlasmioDivider() {
 /**
  * 静态图：默认 sample 档（无 sample 退 original）；
  * 点「查看原图」后当前页切 original，Telephoto 子采样。
- * sample 与网格同 URL 同 fitted 尺寸请求，打开首帧直接命中
+ * sample 请求以网格实际缓存键占位，打开首帧垫网格图
  * 网格已解码的同一 bitmap，无占位、无换图帧；只有切原图
  * （不同 URL）才走 placeholderMemoryCacheKey 垫网格图。
  */

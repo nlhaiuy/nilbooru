@@ -717,7 +717,6 @@ private fun FeedGridPage(
     // 卡片内不再各自读 LocalContext/Configuration/Density/Theme
     val cardContext = LocalContext.current
     val cardScreenWidthDp = LocalConfiguration.current.screenWidthDp
-    val cardScreenHeightDp = LocalConfiguration.current.screenHeightDp
     val cardDensity = LocalDensity.current.density
     val cardElevatedBackground = GlasmioTheme.colors.elevatedBackground
     val cardSecondaryContent = GlasmioTheme.colors.secondaryContent
@@ -881,7 +880,6 @@ private fun FeedGridPage(
                             sharedEnabled = sharedEnabled,
                             context = cardContext,
                             screenWidthDp = cardScreenWidthDp,
-                            screenHeightDp = cardScreenHeightDp,
                             density = cardDensity,
                             elevatedBackground = cardElevatedBackground,
                             secondaryContent = cardSecondaryContent,
@@ -985,7 +983,6 @@ private fun PostCard(
     sharedEnabled: Boolean = true,
     context: android.content.Context,
     screenWidthDp: Int,
-    screenHeightDp: Int,
     density: Float,
     elevatedBackground: Color,
     secondaryContent: Color,
@@ -1045,14 +1042,13 @@ private fun PostCard(
         Box(sharedModifier) {
         val gridUrl = post.gridUrl
         if (gridUrl != null) {
-            // 网格按查看器 fitted 尺寸解码 sample（ImageRequests.kt）：
-            // 与查看器 sample 请求同 URL 同尺寸同键，打开首帧直接
-            // 命中同一 bitmap，无占位换图帧。加载失败显示文字，
-            // 不永久转圈/空白
+            // 网格按卡片尺寸解码 sample（ImageRequests.kt）：
+            // 查看器 sample 请求以网格实际缓存键占位垫图。
+            // 加载失败显示文字，不永久转圈/空白
             var loadFailed by remember(post.id) { mutableStateOf(false) }
-            // Coil 请求（ImageRequests.kt）：fitted 显式尺寸 +
+            // Coil 请求（ImageRequests.kt）：卡片显式尺寸 +
             // INEXACT，切排序回来内存命中首帧直显
-            val gridRequest = rememberGridImageRequest(post, context, screenWidthDp, screenHeightDp, density)
+            val gridRequest = rememberGridImageRequest(post, context, screenWidthDp, density)
             AsyncImage(
                 model = gridRequest,
                 contentDescription = null,
