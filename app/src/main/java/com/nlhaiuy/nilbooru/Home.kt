@@ -693,6 +693,7 @@ private fun FeedGridPage(
     // 卡片内不再各自读 LocalContext/Configuration/Density/Theme
     val cardContext = LocalContext.current
     val cardScreenWidthDp = LocalConfiguration.current.screenWidthDp
+    val cardScreenHeightDp = LocalConfiguration.current.screenHeightDp
     val cardDensity = LocalDensity.current.density
     val cardElevatedBackground = GlasmioTheme.colors.elevatedBackground
     val cardSecondaryContent = GlasmioTheme.colors.secondaryContent
@@ -856,6 +857,7 @@ private fun FeedGridPage(
                             sharedEnabled = sharedEnabled,
                             context = cardContext,
                             screenWidthDp = cardScreenWidthDp,
+                            screenHeightDp = cardScreenHeightDp,
                             density = cardDensity,
                             elevatedBackground = cardElevatedBackground,
                             secondaryContent = cardSecondaryContent,
@@ -959,6 +961,7 @@ private fun PostCard(
     sharedEnabled: Boolean = true,
     context: android.content.Context,
     screenWidthDp: Int,
+    screenHeightDp: Int,
     density: Float,
     elevatedBackground: Color,
     secondaryContent: Color,
@@ -1025,15 +1028,14 @@ private fun PostCard(
         Box(sharedModifier) {
         val gridUrl = post.gridUrl
         if (gridUrl != null) {
-            // 缓存键为 Coil 官方 URL 键：网格/视频海报同 gridUrl 同
-            // 请求形态，同一张 sample 只解码/存一份；查看器占位走
-            // 登记表的实际键（ImageRequests.kt）。列表关
-            // crossfade（全局已关，这里显式）；加载失败显示文字，
+            // 网格按查看器 fitted 尺寸解码 sample（ImageRequests.kt）：
+            // 与查看器 sample 请求同 URL 同尺寸同键，打开首帧直接
+            // 命中同一 bitmap，无占位换图帧。加载失败显示文字，
             // 不永久转圈/空白
             var loadFailed by remember(post.id) { mutableStateOf(false) }
-            // Coil 规范请求（ImageRequests.kt）：显式稳定尺寸 +
-            // INEXACT + 实际缓存键占位，切排序回来内存命中首帧直显
-            val gridRequest = rememberGridImageRequest(post, context, screenWidthDp, density)
+            // Coil 请求（ImageRequests.kt）：fitted 显式尺寸 +
+            // INEXACT，切排序回来内存命中首帧直显
+            val gridRequest = rememberGridImageRequest(post, context, screenWidthDp, screenHeightDp, density)
             AsyncImage(
                 model = gridRequest,
                 contentDescription = null,

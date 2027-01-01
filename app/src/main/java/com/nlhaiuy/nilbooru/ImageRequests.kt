@@ -12,44 +12,41 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
 import coil3.size.Scale
-import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
- * Coil 官方接法（coil-kt.github.io/coil/compose 与 FAQ）：
- * - AsyncImage 本可按约束推断尺寸，但网格/查看器占位/海报是同一张
- *   sample 在不同约束下复用，推断尺寸不同会让内存缓存键的 extras
- *   不同、反复重解码走占位。故网格档请求显式指定稳定像素尺寸：
- *   列数按 StaggeredGridCells.Adaptive(160.dp) 同公式由屏宽推导
- *   （内容边距 8+8dp、列间距 8dp），卡宽 = 剩余宽均分，卡高 =
- *   卡宽 / 真实宽高比（与 PostCard aspectRatio 一致，不钳制）。
- *   横屏 cutout 横向让位未计入推导（声明：只影响解码尺寸几像素，
- *   Precision.INEXACT 允许缓存大图直接命中，显示由 Crop 缩放）。
- * - Precision.INEXACT：官方推荐可缩放目标使用，内存缓存有更大
- *   尺寸时直接命中，提高命中率；EXACT 会因尺寸差重解码。
- * - placeholderMemoryCacheKey 用上一次请求 SuccessResult 返回的
- *   实际 MemoryCache.Key（官方 FAQ recipe），不用裸字符串——
- *   裸字符串键无 extras，与实际缓存键对不上，永远查不到。
- *   占位只走请求内这一层（Telephoto 官方 Placeholders recipe 同此），
- *   不再在查看器叠加一层网格图 AsyncImage：双层渲染是重影温床，
- *   且叠加层与主图各自解码/裁剪，时序不一致就会闪。
- * - 缓存键用 Coil 官方默认的 URL 键，不再自定义 post-id 键：
- *   Danbooru 变体 URL 内含文件哈希，帖子文件被替换时 URL 随之
- *   变化，URL 键自动失效；post-id 键则会把旧图永久钉在磁盘缓存
- *   里（Coil 磁盘缓存无 TTL，只有容量 LRU）。改回 URL 键不破坏
- *   占位机制——登记表存的是 SuccessResult 的实际键，与键的命名
- *   方式无关。网格/海报共用同一 gridUrl，URL 键下仍是同一条目；
- *   网格与查看器同 URL 时磁盘只存一份（旧 post-id 键的磁盘条目
- *   成为孤儿，由 Coil 磁盘 LRU 自然淘汰，声明一次性重下）。
- * - 内存/磁盘/网络缓存策略显式 ENABLED，不靠默认值猜测。
+ * 网格与查看器 sample 是同一张图（同 URL），不再走「小图占位、
+ * 解码完换大图」——换图那一帧就是打开闪烁。改法（林原
+ * 2027-01-01 批准）：网格直接按查看器 fitted 尺寸解码，两端
+ * 请求同 URL、同显式尺寸、同 Scale/Precision，内存缓存键
+ * extras 完全一致，打开查看器首帧直接命中网格已解码的同一
+ * bitmap，没有占位、没有换图、没有第二帧。
+ *
+ * 内存代价（声明）：每卡 bitmap 从卡片尺寸涨到 fitted 尺寸，
+ * 约 2~3 倍（sample 宽上限 850，竖图典型 850x1214 ≈ 4.1MB，
+ * 旧卡片档约 1.7MB）；Coil 内存缓存 LRU 上限不变（默认堆
+ * 25%），代价是缓存里能留的张数变少、滑远回来更可能重解码，
+ * 不会无界增长。极端长图（宽高比 < 屏宽/屏高约 0.45）fitted
+ * 宽小于卡宽时网格 Crop 放大显示会略糊，声明。
+ *
+ * 占位只保留给真正不同的图：查看原图（original URL ≠ 网格
+ * sample URL）与 GIF 原图，加载期垫网格图、就绪自动撤——
+ * 那是 Telephoto 官方 Placeholders recipe 的适用场景。
+ * placeholderMemoryCacheKey 用网格加载成功时 SuccessResult
+ * 的实际 MemoryCache.Key（Coil 官方 FAQ recipe），不用裸
+ * 字符串——裸字符串键无 extras，与实际缓存键对不上。
+ *
+ * 缓存键用 Coil 官方默认 URL 键：Danbooru 变体 URL 内含文件
+ * 哈希，文件被替换时 URL 变化、键自动失效。内存/磁盘/网络
+ * 缓存策略显式 ENABLED；crossfade 关（换图淡化本身就是闪）。
  */
 
 /**
  * 网格图实际缓存键登记表：postId -> (gridUrl, 实际 MemoryCache.Key)。
- * 查看器/海报请求以此作 placeholderMemoryCacheKey，首帧直显缩略图。
- * 上限 LRU（访问序 LinkedHashMap，超限淘汰最久未用），不无界增长；
- * 登记时带 gridUrl，取用时 URL 不符（变体已换）视为无登记，
- * 旧键不冒充新图的占位。用户清除图片缓存时同步 clear()。
+ * 只供原图/GIF（不同 URL）请求作 placeholderMemoryCacheKey。
+ * 上限 LRU（访问序 LinkedHashMap，超限淘汰最久未用）；
+ * 登记带 gridUrl，取用时 URL 不符视为无登记，旧键不冒充
+ * 新图占位。用户清除图片缓存时同步 clear()。
  */
 object GridImageCacheKeys {
     private const val MAX_ENTRIES = 512
@@ -77,64 +74,32 @@ object GridImageCacheKeys {
     internal fun size(): Int = keys.size
 }
 
-/** 网格卡片像素尺寸推导（与 Home 网格 Adaptive/边距/间距同参数）。 */
-@Composable
-fun rememberGridImageSize(post: Post): Pair<Int, Int> {
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val density = LocalDensity.current.density
-    return remember(post.id, post.aspect, screenWidthDp, density) {
-        val availableDp = screenWidthDp - 16f
-        val columns = maxOf(1, floor((availableDp + 8f) / 168f).toInt())
-        val cardWidthDp = (availableDp - (columns - 1) * 8f) / columns
-        val widthPx = (cardWidthDp * density).roundToInt().coerceAtLeast(1)
-        val heightPx = (widthPx / post.aspect)
-            .roundToInt().coerceAtLeast(1)
-        widthPx to heightPx
-    }
-}
-
 /**
- * 网格档请求（父级已解析 CompositionLocal 的版本）：网格父级
- * 一次读 LocalContext/Configuration/Density 下传，每卡不再各自
- * 读 CompositionLocal（懒布局规范）。
+ * 查看器 fitted 像素尺寸：宽高比在屏幕内最大内接（与 Viewer
+ * FittedLayout 同公式）。网格与查看器 sample 共用此函数、共用
+ * 同一组输入（屏宽高 dp + density），保证两端请求尺寸逐像素
+ * 一致、缓存键相同。纯函数可单测。
  */
-@Composable
-fun rememberGridImageRequest(
-    post: Post,
-    context: Context,
+internal fun viewerFittedSizePx(
+    aspect: Float,
     screenWidthDp: Int,
+    screenHeightDp: Int,
     density: Float,
-): ImageRequest? {
-    val url = post.gridUrl ?: return null
-    val (widthPx, heightPx) = remember(post.id, post.aspect, screenWidthDp, density) {
-        val availableDp = screenWidthDp - 16f
-        val columns = maxOf(1, floor((availableDp + 8f) / 168f).toInt())
-        val cardWidthDp = (availableDp - (columns - 1) * 8f) / columns
-        val w = (cardWidthDp * density).roundToInt().coerceAtLeast(1)
-        w to (w / post.aspect).roundToInt().coerceAtLeast(1)
+): Pair<Int, Int> {
+    val maxW = (screenWidthDp * density).roundToInt().coerceAtLeast(1)
+    val maxH = (screenHeightDp * density).roundToInt().coerceAtLeast(1)
+    var fittedW = maxW
+    var fittedH = (fittedW / aspect).roundToInt().coerceAtLeast(1)
+    if (fittedH > maxH) {
+        fittedH = maxH
+        fittedW = (fittedH * aspect).roundToInt().coerceAtLeast(1)
     }
-    return remember(post.id, url, widthPx, heightPx) {
-        gridImageRequest(context, post, url, widthPx, heightPx)
-    }
+    return fittedW to fittedH
 }
 
-/** 网格档请求：网格卡片与视频海报共用同一请求形态（同 URL 同尺寸同键）。 */
-@Composable
-fun rememberGridImageRequest(post: Post): ImageRequest? {
-    val url = post.gridUrl ?: return null
-    val context = LocalContext.current
-    val (widthPx, heightPx) = rememberGridImageSize(post)
-    // 占位键在构建时捕获：登记表非 snapshot state，put 不触发重组；
-    // 把键放进 remember keys 会在首次成功后重建请求、重启加载（闪烁），
-    // 故不放——首次加载无占位、回访时构建即带上次实际键，够用。
-    return remember(post.id, url, widthPx, heightPx) {
-        gridImageRequest(context, post, url, widthPx, heightPx)
-    }
-}
-
-fun gridImageRequest(
+/** sample 档统一请求形态：网格卡片/视频海报/查看器 sample 共用。 */
+private fun sampleImageRequest(
     context: Context,
-    post: Post,
     url: String,
     widthPx: Int,
     heightPx: Int,
@@ -143,7 +108,6 @@ fun gridImageRequest(
     .size(widthPx, heightPx)
     .scale(Scale.FILL)
     .precision(Precision.INEXACT)
-    .placeholderMemoryCacheKey(GridImageCacheKeys.get(post.id, url))
     .memoryCachePolicy(CachePolicy.ENABLED)
     .diskCachePolicy(CachePolicy.ENABLED)
     .networkCachePolicy(CachePolicy.ENABLED)
@@ -151,10 +115,56 @@ fun gridImageRequest(
     .build()
 
 /**
- * 查看器主图请求（remember 版）：请求对象跨重组复用，不再每次重组
- * 新建——新对象会让 AsyncImage/ZoomableAsyncImage 重新判定模型
- * 是否变化，是无谓重组与潜在重启加载的来源。url/original 变化
- * （切原图档）才重建，占位键随重建重新捕获。
+ * 网格档请求（父级已解析 CompositionLocal 的版本）：按查看器
+ * fitted 尺寸解码 sample，打开查看器直接命中，无占位换图。
+ */
+@Composable
+fun rememberGridImageRequest(
+    post: Post,
+    context: Context,
+    screenWidthDp: Int,
+    screenHeightDp: Int,
+    density: Float,
+): ImageRequest? {
+    val url = post.gridUrl ?: return null
+    val (widthPx, heightPx) = remember(post.id, post.aspect, screenWidthDp, screenHeightDp, density) {
+        viewerFittedSizePx(post.aspect, screenWidthDp, screenHeightDp, density)
+    }
+    return remember(post.id, url, widthPx, heightPx) {
+        sampleImageRequest(context, url, widthPx, heightPx)
+    }
+}
+
+/** 网格档请求：视频海报用，与网格卡片同形态同键。 */
+@Composable
+fun rememberGridImageRequest(post: Post): ImageRequest? {
+    val url = post.gridUrl ?: return null
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current.density
+    val (widthPx, heightPx) = remember(
+        post.id,
+        post.aspect,
+        configuration.screenWidthDp,
+        configuration.screenHeightDp,
+        density,
+    ) {
+        viewerFittedSizePx(
+            post.aspect,
+            configuration.screenWidthDp,
+            configuration.screenHeightDp,
+            density,
+        )
+    }
+    return remember(post.id, url, widthPx, heightPx) {
+        sampleImageRequest(context, url, widthPx, heightPx)
+    }
+}
+
+/**
+ * 查看器主图请求（remember 版）：请求对象跨重组复用。
+ * sample 档且与网格同 URL 时与网格请求逐项一致，首帧命中
+ * 同一 bitmap 零换图；原图/GIF 是不同 URL，走占位垫网格图。
  */
 @Composable
 fun rememberViewerImageRequest(
@@ -163,24 +173,59 @@ fun rememberViewerImageRequest(
     original: Boolean,
 ): ImageRequest {
     val context = LocalContext.current
-    return remember(post.id, url, original) {
-        viewerImageRequest(context, post, url, original)
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current.density
+    return remember(
+        post.id,
+        url,
+        original,
+        post.aspect,
+        configuration.screenWidthDp,
+        configuration.screenHeightDp,
+        density,
+    ) {
+        viewerImageRequest(
+            context,
+            post,
+            url,
+            original,
+            configuration.screenWidthDp,
+            configuration.screenHeightDp,
+            density,
+        )
     }
 }
 
-/** 查看器主图（sample/original/GIF）：占位用网格实际缓存键，首帧直显缩略图。 */
 fun viewerImageRequest(
     context: Context,
     post: Post,
     url: String,
     original: Boolean,
-): ImageRequest = ImageRequest.Builder(context)
-    .data(url)
-    .scale(Scale.FILL)
-    .precision(Precision.INEXACT)
-    .placeholderMemoryCacheKey(GridImageCacheKeys.get(post.id, post.gridUrl))
-    .memoryCachePolicy(CachePolicy.ENABLED)
-    .diskCachePolicy(CachePolicy.ENABLED)
-    .networkCachePolicy(CachePolicy.ENABLED)
-    .crossfade(false)
-    .build()
+    screenWidthDp: Int,
+    screenHeightDp: Int,
+    density: Float,
+): ImageRequest {
+    // 同图（sample 且与网格同 URL）：与网格请求完全一致，
+    // 直接命中已解码 bitmap，不设占位、不存在换图帧。
+    if (!original && url == post.gridUrl) {
+        val (widthPx, heightPx) = viewerFittedSizePx(
+            post.aspect,
+            screenWidthDp,
+            screenHeightDp,
+            density,
+        )
+        return sampleImageRequest(context, url, widthPx, heightPx)
+    }
+    // 不同图（原图/GIF，或无 sample 时查看器退 original）：
+    // 占位垫网格已解码图，就绪自动撤。
+    return ImageRequest.Builder(context)
+        .data(url)
+        .scale(Scale.FILL)
+        .precision(Precision.INEXACT)
+        .placeholderMemoryCacheKey(GridImageCacheKeys.get(post.id, post.gridUrl))
+        .memoryCachePolicy(CachePolicy.ENABLED)
+        .diskCachePolicy(CachePolicy.ENABLED)
+        .networkCachePolicy(CachePolicy.ENABLED)
+        .crossfade(false)
+        .build()
+}
