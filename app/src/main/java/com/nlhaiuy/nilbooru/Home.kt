@@ -1,6 +1,8 @@
 package com.nlhaiuy.nilbooru
 
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
@@ -1002,12 +1004,18 @@ private fun PostCard(
             .fillMaxWidth()
             // 官方做法：真实宽高比，不钳制（原 0.4..2.2 手写钳制已删）
             .aspectRatio(post.aspect)
-            .sharedElement(
+            // sharedBounds（消融1 实测不闪）：两端内容都参与渲染，
+            // 查看器图飞行中途换解码被源端图盖住；sharedElement
+            // 只渲染进入端，硬换图直接露出来闪。enter/exit None
+            // 不交叉淡变，resizeMode 官方默认。
+            .sharedBounds(
                 rememberSharedContentState(
                     "post-${post.id}",
                     config = sharedContentConfig(sharedEnabled),
                 ),
                 animatedVisibilityScope = animatedScope,
+                enter = EnterTransition.None,
+                exit = ExitTransition.None,
                 boundsTransform = { initial, target ->
                     tween(
                         if (target.width * target.height > initial.width * initial.height) {
