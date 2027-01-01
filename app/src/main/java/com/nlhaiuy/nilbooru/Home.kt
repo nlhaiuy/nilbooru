@@ -747,6 +747,7 @@ private fun FeedGridPage(
         LaunchedEffect(gridState, isActive) {
             if (!isActive) return@LaunchedEffect
             var probeVisibleIds = emptySet<Long>()
+            var probePrevPos = emptyMap<Long, Pair<Int, Int>>()
             try {
                 snapshotFlow {
                     val visible = gridState.layoutInfo.visibleItemsInfo
@@ -777,15 +778,30 @@ private fun FeedGridPage(
                         for (goneId in probeVisibleIds - nowIds) {
                             FlickerProbe.cardVisible(goneId, false)
                         }
+                        // 位置跳检测：同卡 y 变化扣除整体滚动位移
+                        // （两帧共有卡 y 差的中位数）后残差 >24px，
+                        // 即同列上下窜（没跳列也会跳位）。
+                        val deltas = sample.cards.mapNotNull { card ->
+                            probePrevPos[card.postId]?.let { card.yPx - it.second }
+                        }.sorted()
+                        val scrollDelta = if (deltas.isEmpty()) 0 else deltas[deltas.size / 2]
                         for (card in sample.cards) {
                             if (card.postId !in probeVisibleIds) {
                                 FlickerProbe.cardVisible(card.postId, true)
+                            }
+                            val prev = probePrevPos[card.postId]
+                            if (prev != null && prev.first == card.lane) {
+                                val residual = (card.yPx - prev.second) - scrollDelta
+                                if (kotlin.math.abs(residual) > 24) {
+                                    FlickerProbe.positionJump(card.postId, residual)
+                                }
                             }
                             FlickerProbe.cardPosition(
                                 card.postId, card.lane, card.xPx, card.yPx,
                             )
                             FlickerProbe.cardHeight(card.postId, card.heightPx)
                         }
+                        probePrevPos = sample.cards.associate { it.postId to (it.lane to it.yPx) }
                         probeVisibleIds = nowIds
                     } else if (probeVisibleIds.isNotEmpty()) {
                         probeVisibleIds = emptySet()
@@ -1738,7 +1754,7 @@ fun SettingsScreen(
                 AblationSwitch("卡片不挂共享转场", Ablation.noShared) { Ablation.noShared = it }
                 AblationSwitch("静态数据（不用 Paging）", Ablation.staticData) { Ablation.staticData = it }
                 GlasmioListRow(
-                    "跳列累计",
+                    "跳位累计（跳列+同列窜）",
                     detail = "${Ablation.jumpTotal} 次 · ${Ablation.combo()}",
                     onClick = { Ablation.jumpTotal = 0 },
                 )

@@ -226,23 +226,33 @@ object FlickerProbe {
                     "换列 post=$postId 列${card.column}->列$column " +
                         "x=${card.xPx}->${xPx}px y=${yPx}px index=$scrollIndex 条目=$itemCount 组合=${Ablation.combo()}",
                 )
-                // 跳列当场提醒：不限滚动状态（列翻转常在滑动
-                // 停稳后的布局帧才被采样到，scrolling 门控会漏），
-                // 2 秒内合并
-                run {
-                    Ablation.jumpTotal++
-                    val now = System.currentTimeMillis()
-                    if (now - Ablation.jumpAlertAt > 2000) {
-                        Ablation.jumpAlertAt = now
-                        Ablation.jumpAlert =
-                            "跳列！累计 ${Ablation.jumpTotal} 次 · ${Ablation.combo()} · index=$scrollIndex"
-                    }
-                }
+                jumpDetected("跳列")
             }
             card.column = column
             card.xPx = xPx
             card.yPx = yPx
         }
+    }
+
+    /** 位置跳动当场提醒：不限滚动状态（翻转常在滑动停稳后
+     *  的布局帧才被采样到），2 秒内合并。 */
+    fun jumpDetected(kind: String) {
+        Ablation.jumpTotal++
+        val now = System.currentTimeMillis()
+        if (now - Ablation.jumpAlertAt > 2000) {
+            Ablation.jumpAlertAt = now
+            Ablation.jumpAlert =
+                "$kind！累计 ${Ablation.jumpTotal} 次 · ${Ablation.combo()} · index=$scrollIndex"
+        }
+    }
+
+    /** 同列上下窜：y 变化扣除整体滚动位移后的残差超阈值。 */
+    fun positionJump(postId: Long, residualPx: Int) {
+        if (!enabled) return
+        scrollLogLine(
+            "位置跳 post=$postId 残差=${residualPx}px index=$scrollIndex 条目=$itemCount 组合=${Ablation.combo()}",
+        )
+        jumpDetected("位置跳")
     }
 
     /** 卡片高度（网格 layoutInfo size 派生）；同卡高度变了记一次布局跳动。 */
