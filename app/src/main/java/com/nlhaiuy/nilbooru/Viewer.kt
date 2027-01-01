@@ -13,6 +13,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.SnapSpec
@@ -311,6 +312,21 @@ fun ViewerScreen(
     // 「查看原图」只对当前 settled 页生效；翻页后回到 sample 档
     var originalPostId by rememberSaveable { mutableStateOf<Long?>(null) }
     var originalDisplayed by remember { mutableStateOf(false) }
+    // 官方 sharedElement 前提（SharedTransitionScope 源码注释）：
+    // 两端内容在相同约束下视觉与布局完全一致，飞行只渲染进入端。
+    // 故进入飞行期间查看器端渲染与网格卡片完全相同的内容
+    // （同一网格请求、同一 AsyncImage、同一底色），转场结束
+    // （isTransitionActive 落假且入场完成）才换真实查看器页；
+    // 查看器档请求在飞行期间预取解码，换页时缓存命中。
+    // 返回飞行渲染进入端网格卡片，本就与落点一致，不动。
+    var enteringFlight by remember { mutableStateOf(true) }
+    val transitionActive = sharedScope.isTransitionActive
+    val enterState = animatedScope.transition.currentState
+    LaunchedEffect(transitionActive, enterState) {
+        if (!transitionActive && enterState == EnterExitState.Visible) {
+            enteringFlight = false
+        }
+    }
 
     val settledPost = pagingItems.peekOrNull(pagerState.settledPage)
 
@@ -356,6 +372,20 @@ fun ViewerScreen(
             loader.enqueue(
                 viewerImageRequest(context, neighbor, url, original),
             )
+        }
+        // 当前页查看器档也在飞行期间预取：进入飞行渲染的是卡片
+        // 内容，真实页转场后才挂载，预取让换页首帧缓存命中，
+        // 不在落地后占位换图。
+        val current = pagingItems.peekOrNull(pagerState.settledPage)
+        if (current != null && prefetchedIds.add(-current.id)) {
+            val (url, original) = when {
+                current.isGif -> (current.originalUrl ?: null) to true
+                current.isVideo || current.isUgoira -> null to false
+                else -> current.viewerUrl to false
+            }
+            if (url != null) {
+                loader.enqueue(viewerImageRequest(context, current, url, original))
+            }
         }
     }
     LaunchedEffect(settledPost?.id, tagReadyVersion) {
@@ -519,19 +549,32 @@ fun ViewerScreen(
                             config = sharedContentConfig(sharedEnabled && isSettled),
                         ),
                         animatedVisibilityScope = animatedScope,
-                        boundsTransform = { initial, target ->
-                            tween(
-                                if (target.width * target.height > initial.width * initial.height) {
-                                    240
-                                } else {
-                                    200
-                                },
-                            )
-                        },
+                        // 与网格端一致：官方默认 spring bounds、
+                        // 默认 ContentSize placeholder、两端同传
+                        // OverlayClip(卡片 shape)；不加静态 clip，
+                        // 落地全屏直角、缩放不被 fitted 矩形裁剪。
+                        clipInOverlayDuringTransition = OverlayClip(PostCardShape),
                     )
                 }
                 Box(modifier) {
-                    when {
+                    if (enteringFlight) {
+                        // 进入飞行：与网格卡片完全相同的内容
+                        // （同一网格请求 AsyncImage + 卡片底色），
+                        // 满足官方 sharedElement 两端一致前提；
+                        // 真实查看器页（Zoomable/播放器/GIF 原图）
+                        // 转场结束后才挂载，飞行中间不换图。
+                        Box(
+                            Modifier.fillMaxSize()
+                                .background(GlasmioTheme.colors.elevatedBackground),
+                        ) {
+                            AsyncImage(
+                                model = rememberGridImageRequest(post),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    } else when {
                         post.isVideo -> VideoPage(
                             post = post,
                             isCurrent = isCurrent,

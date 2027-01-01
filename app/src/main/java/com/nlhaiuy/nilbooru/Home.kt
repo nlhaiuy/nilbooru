@@ -132,7 +132,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-private val PostCardShape = RoundedCornerShape(12.dp)
+/** 瀑布流卡片圆角；查看器端 OverlayClip 共用同一形状（官方 demo 两端同 shape）。 */
+internal val PostCardShape = RoundedCornerShape(12.dp)
 
 /**
  * 共享元素动态开关（官方 SharedContentConfig.isEnabled，asplayer
@@ -1007,15 +1008,13 @@ private fun PostCard(
                     config = sharedContentConfig(sharedEnabled),
                 ),
                 animatedVisibilityScope = animatedScope,
-                boundsTransform = { initial, target ->
-                    tween(
-                        if (target.width * target.height > initial.width * initial.height) {
-                            240
-                        } else {
-                            200
-                        },
-                    )
-                },
+                // boundsTransform 用官方默认 spring（SharedTransitionDefaults），
+                // 不再自估 tween 时长；placeholderSize 官方默认 ContentSize。
+                // 飞行圆角靠两端同传 OverlayClip(卡片 shape) 钉住
+                // （官方 SharedElementInLazyStaggeredGridDemo 接法）：
+                // 飞行内容在覆盖层，不受父级 clip，内容自身的 clip
+                // 随进入端内容走，两端 shape 不一致就会在交接帧跳变。
+                clipInOverlayDuringTransition = OverlayClip(PostCardShape),
             )
             .clip(PostCardShape)
             .background(elevatedBackground)
