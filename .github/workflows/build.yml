@@ -53,7 +53,7 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/nilbooru-beta.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/nilbooru-beta-${{ env.BUILD_NUMBER }}.apk
           ls -lh dist
           {
             echo "## nilbooru Danbooru 客户端 compare-${{ env.BUILD_NUMBER }} (0.2.${{ env.BUILD_NUMBER }})"
@@ -65,7 +65,7 @@ jobs:
             echo
             echo "未做：ugoira 动图播放（显示静态样本）。"
             echo
-            echo "APK 体积: $(stat -c '%s' dist/nilbooru-beta.apk | awk '{printf "%.1f", $1/1048576}') MB"
+            echo "APK 体积: $(stat -c '%s' dist/nilbooru-beta-${{ env.BUILD_NUMBER }}.apk | awk '{printf "%.1f", $1/1048576}') MB"
           } > notes.md
           cat notes.md
       - name: Publish release
@@ -73,7 +73,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete "beta-dev" --yes --cleanup-tag || true
-          gh release create "beta-dev" dist/nilbooru-beta.apk --prerelease \
+          gh release create "beta-dev" dist/nilbooru-beta-${{ env.BUILD_NUMBER }}.apk --prerelease \
             --target "$GITHUB_SHA" \
             --title "nilbooru测试 beta/dev (0.2.${{ env.BUILD_NUMBER }}-beta)" \
             --notes-file notes.md

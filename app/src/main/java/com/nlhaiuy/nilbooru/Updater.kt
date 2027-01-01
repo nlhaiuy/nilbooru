@@ -109,7 +109,7 @@ internal interface GithubService {
         "Accept: application/vnd.github+json",
         "User-Agent: nilbooru-updater",
     )
-    @GET("repos/nlhaiuy/nilbooru/releases/latest")
+    @GET("repos/nlhaiuy/nilbooru/releases/tags/beta-dev")
     suspend fun latestRelease(
         @Header("If-None-Match") etag: String?,
     ): Response<GithubReleaseDto>
@@ -118,7 +118,7 @@ internal interface GithubService {
 /** github.com 重定向探活：派生关重定向 client，只读 Location。 */
 internal interface GithubRedirectService {
     @Headers("User-Agent: nilbooru-updater")
-    @GET("nlhaiuy/nilbooru/releases/latest")
+    @GET("nlhaiuy/nilbooru/releases/expanded_assets/beta-dev")
     suspend fun latestReleaseRedirect(): Response<ResponseBody>
 }
 
@@ -239,9 +239,6 @@ class UpdateController(
     }
 
     private suspend fun check(manual: Boolean, forceInstall: Boolean = false) {
-        // 测试版：更新检查关闭
-        return
-        @Suppress("UNREACHABLE_CODE")
         if (busy) return
         busy = true
         try {
@@ -351,27 +348,22 @@ class UpdateController(
         // 捕获后回退重定向路径，两条原因都带出不吞
         val dto = response.body()
             ?: throw IllegalStateException("API 响应为空")
-        val tag = dto.tagName
-        val number = parseReleaseNumber(tag)
-            ?: throw IllegalStateException("无法解析版本标签 $tag")
-        var fallback: ReleaseInfo? = null
+        // 测试版通道：固定 tag beta-dev，版本号在 asset 名
+        // nilbooru-beta-<N>.apk 里，N 与 versionCode 同源。
         for (asset in dto.assets) {
-            if (!asset.name.endsWith(".apk")) continue
-            val candidate = ReleaseInfo(
-                tag = tag,
+            val number = Regex("nilbooru-beta-(\\d+)\\.apk")
+                .matchEntire(asset.name)?.groupValues?.get(1)?.toIntOrNull()
+                ?: continue
+            val info = ReleaseInfo(
+                tag = "beta-$number",
                 number = number,
                 apkUrl = asset.browserDownloadUrl,
                 apkSize = asset.size,
             )
-            if (asset.name == "nilbooru.apk") {
-                cacheRelease(response.headers()["ETag"], candidate)
-                return candidate
-            }
-            if (fallback == null) fallback = candidate
+            cacheRelease(response.headers()["ETag"], info)
+            return info
         }
-        val info = fallback ?: throw IllegalStateException("最新 Release 没有 APK")
-        cacheRelease(response.headers()["ETag"], info)
-        return info
+        throw IllegalStateException("测试版 Release 没有 nilbooru-beta-<N>.apk")
     }
 
     private suspend fun cacheRelease(etag: String?, info: ReleaseInfo) {
@@ -389,18 +381,18 @@ class UpdateController(
         val service = retrofit("https://github.com/", noRedirect)
             .create(GithubRedirectService::class.java)
         val response = service.latestReleaseRedirect()
-        response.body()?.close()
+        val html = response.body()?.string()
         response.errorBody()?.close()
-        val location = response.headers()["Location"]
-            ?: throw IllegalStateException("重定向 HTTP ${response.code()} 无 Location")
-        val tag = location.substringAfter("/releases/tag/", "")
-            .substringBefore('/').substringBefore('?')
-        val number = parseReleaseNumber(tag)
-            ?: throw IllegalStateException("无法解析版本标签 $tag（$location）")
+        if (response.code() != 200 || html == null) {
+            throw IllegalStateException("expanded_assets HTTP ${response.code()}")
+        }
+        val match = Regex("nilbooru-beta-(\\d+)\\.apk").find(html)
+            ?: throw IllegalStateException("expanded_assets 无测试版 APK")
+        val number = match.groupValues[1].toInt()
         return ReleaseInfo(
-            tag = tag,
+            tag = "beta-$number",
             number = number,
-            apkUrl = "https://github.com/nlhaiuy/nilbooru/releases/download/$tag/nilbooru.apk",
+            apkUrl = "https://github.com/nlhaiuy/nilbooru/releases/download/beta-dev/nilbooru-beta-$number.apk",
             apkSize = -1,
         )
     }
@@ -664,6 +656,9 @@ class InstallResultReceiver : BroadcastReceiver() {
  * 编号与 versionCode 同一序列比较。
  */
 internal fun parseReleaseNumber(tag: String): Int? {
+    if (tag.startsWith("beta-")) {
+        return tag.removePrefix("beta-").toIntOrNull()
+    }
     if (tag.startsWith("compare-")) {
         return tag.removePrefix("compare-").toIntOrNull()
     }
