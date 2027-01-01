@@ -1025,12 +1025,11 @@ private fun PostCard(
             .clip(PostCardShape)
             .background(elevatedBackground)
             // 官方语义：Role.Button + 打开标签 + 无障碍描述；
-            // indication 用官方 ripple（此前 null 无按压反馈，
-            // 观感变化声明：点卡片有波纹，裁剪在卡片圆角内）
+            // 无按压反馈（indication=null，点卡片不显示波纹）
             .semantics { contentDescription = "帖子 #${post.id}" }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(),
+                indication = null,
                 role = Role.Button,
                 onClickLabel = "打开帖子",
                 onClick = onClick,
