@@ -12,16 +12,19 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
 import coil3.size.Scale
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
  * Coil 官方接法（coil-kt.github.io/coil/compose 与 FAQ）：
- * - 官方 sharedElement 前提是两端同一内容：网格与查看器 sample
- *   用同一请求（同 URL、同显式 fitted 解码尺寸、同 Scale/
- *   Precision），内存缓存键一致，飞行与落地都是同一张 bitmap，
- *   不占位、不换图。代价：网格按查看器 fitted 尺寸解码，
- *   内存约卡片尺寸的 2–3 倍（林原 2027-01-01 选定）。
- *   fitted 尺寸 = 图片在全屏内完整显示的矩形像素尺寸。
+ * - AsyncImage 本可按约束推断尺寸，但网格/查看器占位/海报是同一张
+ *   sample 在不同约束下复用，推断尺寸不同会让内存缓存键的 extras
+ *   不同、反复重解码走占位。故网格档请求显式指定稳定像素尺寸：
+ *   列数按 StaggeredGridCells.Adaptive(160.dp) 同公式由屏宽推导
+ *   （内容边距 8+8dp、列间距 8dp），卡宽 = 剩余宽均分，卡高 =
+ *   卡宽 / 真实宽高比（与 PostCard aspectRatio 一致，不钳制）。
+ *   横屏 cutout 横向让位未计入推导（声明：只影响解码尺寸几像素，
+ *   Precision.INEXACT 允许缓存大图直接命中，显示由 Crop 缩放）。
  * - Precision.INEXACT：官方推荐可缩放目标使用，内存缓存有更大
  *   尺寸时直接命中，提高命中率；EXACT 会因尺寸差重解码。
  * - placeholderMemoryCacheKey 用上一次请求 SuccessResult 返回的
@@ -74,22 +77,20 @@ object GridImageCacheKeys {
     internal fun size(): Int = keys.size
 }
 
-/**
- * 查看器 fitted 矩形像素尺寸：全屏内按宽高比完整显示。
- * 网格与查看器 sample 共用同一尺寸解码（同缓存键同一 bitmap）。
- */
-fun viewerFittedSizePx(
-    aspect: Float,
-    screenWidthDp: Int,
-    screenHeightDp: Int,
-    density: Float,
-): Pair<Int, Int> {
-    val screenW = screenWidthDp * density
-    val screenH = screenHeightDp * density
-    val width = minOf(screenW, screenH * aspect)
-    val height = width / aspect
-    return width.roundToInt().coerceAtLeast(1) to
-        height.roundToInt().coerceAtLeast(1)
+/** 网格卡片像素尺寸推导（与 Home 网格 Adaptive/边距/间距同参数）。 */
+@Composable
+fun rememberGridImageSize(post: Post): Pair<Int, Int> {
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val density = LocalDensity.current.density
+    return remember(post.id, post.aspect, screenWidthDp, density) {
+        val availableDp = screenWidthDp - 16f
+        val columns = maxOf(1, floor((availableDp + 8f) / 168f).toInt())
+        val cardWidthDp = (availableDp - (columns - 1) * 8f) / columns
+        val widthPx = (cardWidthDp * density).roundToInt().coerceAtLeast(1)
+        val heightPx = (widthPx / post.aspect)
+            .roundToInt().coerceAtLeast(1)
+        widthPx to heightPx
+    }
 }
 
 /**
@@ -102,14 +103,16 @@ fun rememberGridImageRequest(
     post: Post,
     context: Context,
     screenWidthDp: Int,
-    screenHeightDp: Int,
     density: Float,
 ): ImageRequest? {
     val url = post.gridUrl ?: return null
-    val (widthPx, heightPx) =
-        remember(post.id, post.aspect, screenWidthDp, screenHeightDp, density) {
-            viewerFittedSizePx(post.aspect, screenWidthDp, screenHeightDp, density)
-        }
+    val (widthPx, heightPx) = remember(post.id, post.aspect, screenWidthDp, density) {
+        val availableDp = screenWidthDp - 16f
+        val columns = maxOf(1, floor((availableDp + 8f) / 168f).toInt())
+        val cardWidthDp = (availableDp - (columns - 1) * 8f) / columns
+        val w = (cardWidthDp * density).roundToInt().coerceAtLeast(1)
+        w to (w / post.aspect).roundToInt().coerceAtLeast(1)
+    }
     return remember(post.id, url, widthPx, heightPx) {
         gridImageRequest(context, post, url, widthPx, heightPx)
     }
@@ -120,19 +123,7 @@ fun rememberGridImageRequest(
 fun rememberGridImageRequest(post: Post): ImageRequest? {
     val url = post.gridUrl ?: return null
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val density = LocalDensity.current.density
-    val (widthPx, heightPx) = remember(
-        post.id, post.aspect,
-        configuration.screenWidthDp, configuration.screenHeightDp, density,
-    ) {
-        viewerFittedSizePx(
-            post.aspect,
-            configuration.screenWidthDp,
-            configuration.screenHeightDp,
-            density,
-        )
-    }
+    val (widthPx, heightPx) = rememberGridImageSize(post)
     // 占位键在构建时捕获：登记表非 snapshot state，put 不触发重组；
     // 把键放进 remember keys 会在首次成功后重建请求、重启加载（闪烁），
     // 故不放——首次加载无占位、回访时构建即带上次实际键，够用。
@@ -172,16 +163,8 @@ fun rememberViewerImageRequest(
     original: Boolean,
 ): ImageRequest {
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val density = LocalDensity.current.density
-    return remember(
-        post.id, url, original,
-        configuration.screenWidthDp, configuration.screenHeightDp, density,
-    ) {
-        viewerImageRequest(
-            context, post, url, original,
-            configuration.screenWidthDp, configuration.screenHeightDp, density,
-        )
+    return remember(post.id, url, original) {
+        viewerImageRequest(context, post, url, original)
     }
 }
 
@@ -191,21 +174,8 @@ fun viewerImageRequest(
     post: Post,
     url: String,
     original: Boolean,
-    screenWidthDp: Int = 0,
-    screenHeightDp: Int = 0,
-    density: Float = 1f,
 ): ImageRequest = ImageRequest.Builder(context)
     .data(url)
-    .apply {
-        // sample 档与网格同显式 fitted 尺寸：同缓存键同一 bitmap。
-        // 原图/GIF 不写尺寸，Telephoto 子采样/原尺寸解码。
-        if (!original && screenWidthDp > 0 && screenHeightDp > 0) {
-            val (w, h) = viewerFittedSizePx(
-                post.aspect, screenWidthDp, screenHeightDp, density,
-            )
-            size(w, h)
-        }
-    }
     .scale(Scale.FILL)
     .precision(Precision.INEXACT)
     .placeholderMemoryCacheKey(GridImageCacheKeys.get(post.id, post.gridUrl))
