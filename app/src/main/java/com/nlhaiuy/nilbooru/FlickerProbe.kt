@@ -226,8 +226,10 @@ object FlickerProbe {
                     "换列 post=$postId 列${card.column}->列$column " +
                         "x=${card.xPx}->${xPx}px y=${yPx}px index=$scrollIndex 条目=$itemCount 组合=${Ablation.combo()}",
                 )
-                // 跳列当场提醒：只在滚动中，2 秒内合并
-                if (scrolling) {
+                // 跳列当场提醒：不限滚动状态（列翻转常在滑动
+                // 停稳后的布局帧才被采样到，scrolling 门控会漏），
+                // 2 秒内合并
+                run {
                     Ablation.jumpTotal++
                     val now = System.currentTimeMillis()
                     if (now - Ablation.jumpAlertAt > 2000) {
