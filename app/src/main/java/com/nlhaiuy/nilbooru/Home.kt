@@ -66,6 +66,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onVisibilityChanged
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.KeyboardActions
@@ -128,6 +132,9 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
+
+private val PostCardShape = RoundedCornerShape(18.dp)
+private val ChipShape = RoundedCornerShape(50)
 
 /**
  * feed 分页持有者（官方 Paging 接法）：一条常驻 PagingData 流。
@@ -682,6 +689,15 @@ private fun FeedGridPage(
     gridTopPadding: androidx.compose.ui.unit.Dp,
     gridBottomPadding: androidx.compose.ui.unit.Dp,
 ) {
+    // CompositionLocal 在网格父级一次解析下传每卡（懒布局规范），
+    // 卡片内不再各自读 LocalContext/Configuration/Density/Theme
+    val cardContext = LocalContext.current
+    val cardScreenWidthDp = LocalConfiguration.current.screenWidthDp
+    val cardDensity = LocalDensity.current.density
+    val cardElevatedBackground = GlasmioTheme.colors.elevatedBackground
+    val cardSecondaryContent = GlasmioTheme.colors.secondaryContent
+    val cardBodySmall = GlasmioTheme.typography.bodySmall
+    val cardLabelSmall = GlasmioTheme.typography.labelSmall
     gridStateHolder.SaveableStateProvider(scrollKey) {
         val gridState = rememberLazyStaggeredGridState()
         // 可见范围上报 + 探针采样：只有活动页，避免相邻页滑入
@@ -793,7 +809,7 @@ private fun FeedGridPage(
                     ),
             ) {
                 if (pagingItems.itemCount == 0) {
-                    item(span = StaggeredGridItemSpan.FullLine, key = "state") {
+                    item(span = StaggeredGridItemSpan.FullLine, key = "state", contentType = "state") {
                         Box(
                             Modifier.fillMaxWidth()
                                 .heightIn(min = 560.dp)
@@ -838,6 +854,13 @@ private fun FeedGridPage(
                             sharedScope = sharedScope,
                             animatedScope = animatedScope,
                             sharedEnabled = sharedEnabled,
+                            context = cardContext,
+                            screenWidthDp = cardScreenWidthDp,
+                            density = cardDensity,
+                            elevatedBackground = cardElevatedBackground,
+                            secondaryContent = cardSecondaryContent,
+                            bodySmall = cardBodySmall,
+                            labelSmall = cardLabelSmall,
                             onClick = {
                                 // 只停稳活动页可点开：滑页途中点相邻页
                                 // 下标与活动 feed 不一致，不开错帖
@@ -847,7 +870,7 @@ private fun FeedGridPage(
                     }
                 }
                 if (pagingItems.itemCount > 0) {
-                    item(span = StaggeredGridItemSpan.FullLine, key = "footer") {
+                    item(span = StaggeredGridItemSpan.FullLine, key = "footer", contentType = "footer") {
                         Box(
                             Modifier.fillMaxWidth().padding(vertical = 16.dp),
                             contentAlignment = Alignment.Center,
@@ -934,15 +957,28 @@ private fun PostCard(
     // 左右滑相邻页同帖卡片不挂共享节点，避免 sharedElement
     // key 在两页重复；只有停稳活动页挂（点开转场源端就绪）
     sharedEnabled: Boolean = true,
+    context: android.content.Context,
+    screenWidthDp: Int,
+    density: Float,
+    elevatedBackground: Color,
+    secondaryContent: Color,
+    bodySmall: TextStyle,
+    labelSmall: TextStyle,
     onClick: () -> Unit,
 ) {
+    // sharedElement 只挂曾可见卡（官方 onVisibilityChanged 门控，
+    // minFractionVisible=0 部分可见即挂）：预取的屏外卡不建共享
+    // 转场节点；锁存不卸载——查看器覆盖网格时卡被遮挡，若卸载
+    // 关闭转场将失去落点。收益未真机量化，探针报告滑动 jank
+    // 帧可与上一版对照（声明，不宣称收益）
+    var cardVisible by remember(post.id) { mutableStateOf(false) }
     val sharedModifier = with(sharedScope) {
         Modifier
             .fillMaxWidth()
             // 官方做法：真实宽高比，不钳制（原 0.4..2.2 手写钳制已删）
             .aspectRatio(post.aspect)
             .then(
-                if (sharedEnabled) {
+                if (sharedEnabled && cardVisible) {
                     Modifier.sharedElement(
                         rememberSharedContentState("post-${post.id}"),
                         animatedVisibilityScope = animatedScope,
@@ -960,8 +996,8 @@ private fun PostCard(
                     Modifier
                 },
             )
-            .clip(RoundedCornerShape(18.dp))
-            .background(GlasmioTheme.colors.elevatedBackground)
+            .clip(PostCardShape)
+            .background(elevatedBackground)
             // 官方语义：Role.Button + 打开标签 + 无障碍描述；
             // indication 用官方 ripple（此前 null 无按压反馈，
             // 观感变化声明：点卡片有波纹，裁剪在卡片圆角内）
@@ -981,7 +1017,10 @@ private fun PostCard(
     Box(
         Modifier
             .fillMaxWidth()
-            .aspectRatio(post.aspect),
+            .aspectRatio(post.aspect)
+            .onVisibilityChanged(minFractionVisible = 0f) { visible ->
+                if (visible) cardVisible = true
+            },
     ) {
         Box(sharedModifier) {
         val gridUrl = post.gridUrl
@@ -994,7 +1033,7 @@ private fun PostCard(
             var loadFailed by remember(post.id) { mutableStateOf(false) }
             // Coil 规范请求（ImageRequests.kt）：显式稳定尺寸 +
             // INEXACT + 实际缓存键占位，切排序回来内存命中首帧直显
-            val gridRequest = rememberGridImageRequest(post)
+            val gridRequest = rememberGridImageRequest(post, context, screenWidthDp, density)
             AsyncImage(
                 model = gridRequest,
                 contentDescription = null,
@@ -1017,8 +1056,8 @@ private fun PostCard(
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         "加载失败",
-                        color = GlasmioTheme.colors.secondaryContent,
-                        style = GlasmioTheme.typography.bodySmall,
+                        color = secondaryContent,
+                        style = bodySmall,
                     )
                 }
             }
@@ -1035,8 +1074,8 @@ private fun PostCard(
                         post.isDeleted -> "已删除"
                         else -> "无预览"
                     },
-                    color = GlasmioTheme.colors.secondaryContent,
-                    style = GlasmioTheme.typography.bodySmall,
+                    color = secondaryContent,
+                    style = bodySmall,
                 )
             }
         }
@@ -1057,7 +1096,7 @@ private fun PostCard(
                 modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                     .clearAndSetSemantics { },
             ) {
-                Text(badge, style = GlasmioTheme.typography.labelSmall)
+                Text(badge, style = labelSmall)
             }
         }
     }
@@ -2098,7 +2137,7 @@ private fun FavoriteGroupManageSection(
             }
             else -> itemsIndexed(
                 groups,
-                key = { _, group -> "fav-group-${group.id}" },
+                key = { _, group -> group.id },
                 contentType = { _, _ -> "fav-group" },
             ) { index, group ->
                 if (renamingId == group.id) {

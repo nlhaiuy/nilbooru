@@ -93,6 +93,31 @@ fun rememberGridImageSize(post: Post): Pair<Int, Int> {
     }
 }
 
+/**
+ * 网格档请求（父级已解析 CompositionLocal 的版本）：网格父级
+ * 一次读 LocalContext/Configuration/Density 下传，每卡不再各自
+ * 读 CompositionLocal（懒布局规范）。
+ */
+@Composable
+fun rememberGridImageRequest(
+    post: Post,
+    context: Context,
+    screenWidthDp: Int,
+    density: Float,
+): ImageRequest? {
+    val url = post.gridUrl ?: return null
+    val (widthPx, heightPx) = remember(post.id, post.aspect, screenWidthDp, density) {
+        val availableDp = screenWidthDp - 16f
+        val columns = maxOf(1, floor((availableDp + 8f) / 168f).toInt())
+        val cardWidthDp = (availableDp - (columns - 1) * 8f) / columns
+        val w = (cardWidthDp * density).roundToInt().coerceAtLeast(1)
+        w to (w / post.aspect).roundToInt().coerceAtLeast(1)
+    }
+    return remember(post.id, url, widthPx, heightPx) {
+        gridImageRequest(context, post, url, widthPx, heightPx)
+    }
+}
+
 /** 网格档请求：网格卡片与视频海报共用同一请求形态（同 URL 同尺寸同键）。 */
 @Composable
 fun rememberGridImageRequest(post: Post): ImageRequest? {

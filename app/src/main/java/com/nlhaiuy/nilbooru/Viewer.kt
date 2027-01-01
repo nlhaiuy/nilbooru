@@ -1607,8 +1607,25 @@ private fun DetailContent(
         )
         for ((label, tags, color) in groups) {
             if (tags.isEmpty()) continue
-            item(key = "tags-$label", contentType = "tags") {
-                DetailTagGroup(label, tags, color, tagInfos) { selectedTag = it }
+            // 标签组拆成标题 item + 每 16 个 chip 一个 FlowRow item：
+            // 普通标签上百个时不再单个巨型 item 全量组合，LazyColumn
+            // 只组合可见块（观感声明：块边界处可能多一次换行）
+            item(key = "tags-$label", contentType = "tags-header") {
+                Text(
+                    label,
+                    color = color,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
+                )
+            }
+            val chunks = tags.chunked(16)
+            items(
+                count = chunks.size,
+                key = { index -> "tags-$label-$index" },
+                contentType = { "tags-chunk" },
+            ) { index ->
+                DetailTagChunk(chunks[index], color, tagInfos) { selectedTag = it }
             }
         }
         favoriteGroupItems(
@@ -1705,52 +1722,43 @@ private fun DetailContent(
     }
 }
 
-/** 一组标签 chips：译名状态只在这里读，预查返回时只重组标签区。 */
+/** 一块标签 chips（16 个）：译名状态只在这里读，预查返回时只重组标签区。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DetailTagGroup(
-    label: String,
+private fun DetailTagChunk(
     tags: List<String>,
     color: Color,
     tagInfos: () -> Map<String, TagInfo>,
     onTagClick: (String) -> Unit,
 ) {
     val infos = tagInfos()
-    Column {
-        Text(
-            label,
-            color = color,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
-            modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (tag in tags) {
-              key(tag) {
-                val zh = infos[tag]?.zh?.takeIf { it.isNotBlank() && it != tag }
-                Box(
-                    Modifier.clip(RoundedCornerShape(50))
-                        .background(color.copy(alpha = 0.12f))
-                        // chip 语义官方化；无 ripple 保持 iOS 胶囊
-                        // 观感；纵向内边距 5->10 加高触达（观感变化
-                        // 声明：chip 变高，仍未满 48dp——上百个标签
-                        // 满 48 会把详情撑成数屏，按密度取舍，声明）
-                        .clickable(
-                            role = Role.Button,
-                            onClickLabel = "标签 $tag",
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { onTagClick(tag) }
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                ) {
-                    // 单行 chip：中文优先，原名在标签信息里看
-                    Text(zh ?: tag, color = color, fontSize = 13.sp)
-                }
-              }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(bottom = 8.dp),
+    ) {
+        for (tag in tags) {
+          key(tag) {
+            val zh = infos[tag]?.zh?.takeIf { it.isNotBlank() && it != tag }
+            Box(
+                Modifier.clip(RoundedCornerShape(50))
+                    .background(color.copy(alpha = 0.12f))
+                    // chip 语义官方化；无 ripple 保持 iOS 胶囊
+                    // 观感；纵向内边距 5->10 加高触达（观感变化
+                    // 声明：chip 变高，仍未满 48dp——上百个标签
+                    // 满 48 会把详情撑成数屏，按密度取舍，声明）
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "标签 $tag",
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { onTagClick(tag) }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+            ) {
+                // 单行 chip：中文优先，原名在标签信息里看
+                Text(zh ?: tag, color = color, fontSize = 13.sp)
             }
+          }
         }
     }
 }
