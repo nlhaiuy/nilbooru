@@ -133,7 +133,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-private val PostCardShape = RoundedCornerShape(18.dp)
+private val PostCardShape = RoundedCornerShape(12.dp)
 private val ChipShape = RoundedCornerShape(50)
 
 /**
