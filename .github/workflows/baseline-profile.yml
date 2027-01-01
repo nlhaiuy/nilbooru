@@ -1,0 +1,59 @@
+name: Generate Baseline Profile
+
+# 手动触发：app 只打 arm64-v8a，x86_64 模拟器装不上，故用 macOS
+# arm64 runner + Gradle Managed Device（aosp 镜像，pixel6Api35）。
+# 生成成功把 app/src/release/generated/baselineProfiles/ 提交回 main
+# （[skip ci] 不触发发布）；失败不提交、不影响正常构建发布。
+# 声明：此 CI 生成路径未实测（首次手动触发验证），真机生成
+# （API 33+ 免 root，gradle :app:generateReleaseBaselineProfile
+# 并在 baselineprofile/build.gradle.kts 改 useConnectedDevices=true）
+# 是官方等价替代。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.9.4"
+      - name: Install NDK/CMake for Glasmio
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" "cmake;3.22.1" > /dev/null
+      - name: Prepare signing
+        env:
+          QIANMING: ${{ secrets.qianming }}
+          MIMA: ${{ secrets.mima }}
+        run: |
+          if [ -z "$QIANMING" ] || [ -z "$MIMA" ]; then
+            echo "::error::签名 Secret 缺失（qianming/mima）"
+            exit 1
+          fi
+          bash tools/signing.sh
+      - name: Generate Baseline Profile
+        run: |
+          set -o pipefail
+          gradle :app:generateReleaseBaselineProfile --stacktrace 2>&1 | tee baseline.log
+      - name: Commit generated profile
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add app/src/release/generated/baselineProfiles app/src/main/generated/baselineProfiles 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "::error::未生成 profile 文件，见 baseline.log"
+            exit 1
+          fi
+          git commit -m "Baseline Profile 生成入库 [skip ci]"
+          git push

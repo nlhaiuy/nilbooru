@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.room3)
+    alias(libs.plugins.baselineprofile)
 }
 
 room3 {
@@ -105,6 +106,8 @@ dependencies {
     implementation(libs.media3.datasource)
     implementation(libs.media3.database)
     implementation(libs.metrics.performance)
+    // 侧载/非 Play 安装时由 ProfileInstaller 在首启后编译 Baseline Profile
+    implementation(libs.profileinstaller)
     implementation(libs.navigation3.runtime)
     implementation(libs.navigation3.ui)
     implementation(libs.telephoto.coil3)
@@ -138,6 +141,7 @@ dependencies {
     }
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
+    baselineProfile(project(":baselineprofile"))
     testImplementation(libs.junit)
     // 迁移单测真跑 SQL（JVM 内存 SQLite），不进 APK
     testImplementation(libs.sqlite.jdbc)
