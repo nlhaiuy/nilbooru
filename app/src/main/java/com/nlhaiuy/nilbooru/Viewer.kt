@@ -504,37 +504,26 @@ fun ViewerScreen(
             val isSettled by remember(page, pagerState) {
                 derivedStateOf { pagerState.settledPage == page }
             }
-            // 节点定为图片 fitted 矩形：形变边界即图片边界，不形变全屏容器。
-            // fitted 尺寸在 Layout 阶段由约束算（自定义 Layout），
-            // 不用 BoxWithConstraints 子组合（每页热路径）
+            // asplayer Gallery 移植（共存试版）：查看器节点全屏
+            // sharedBounds，图在里面 fitted 居中；静止圆角 0、
+            // 对方 12dp、preMorph 12dp，动态 OverlayClip 成对
+            // 插值。修饰符常驻 + isEnabled，只有停稳页参与匹配。
+            Box(
+                Modifier.fillMaxSize().gallerySharedBounds(
+                    sharedScope = sharedScope,
+                    key = "post-${post.id}",
+                    enabled = sharedEnabled && isSettled,
+                    scope = animatedScope,
+                    restCorner = 0.dp,
+                    counterpartCorner = 12.dp,
+                    viewerNode = true,
+                    aspectRatio = post.aspect,
+                    preMorphCorner = 12.dp,
+                    overlayZIndex = 1f,
+                ),
+            ) {
             FittedLayout(aspect = post.aspect, modifier = Modifier.fillMaxSize()) {
-                // sharedElement 修饰符常驻（官方 SharedContentConfig
-                // .isEnabled 开关，asplayer 同接法）：只有停稳页参与
-                // 匹配，翻页时只切开关不增删修饰符，避免共享节点
-                // 在切换帧注销/注册造成交接空帧。
-                val modifier = with(sharedScope) {
-                    Modifier.fillMaxSize().sharedElement(
-                        rememberSharedContentState(
-                            "post-${post.id}",
-                            config = sharedContentConfig(sharedEnabled && isSettled),
-                        ),
-                        animatedVisibilityScope = animatedScope,
-                        boundsTransform = { initial, target ->
-                            tween(
-                                if (target.width * target.height > initial.width * initial.height) {
-                                    240
-                                } else {
-                                    200
-                                },
-                            )
-                        },
-                        // 点开飞行裁卡片圆角（进入端=查看器，飞行渲染
-                        // 进入端）；网格端不传、保持默认 ParentClip，
-                        // 返回飞行渲染网格端，靠其静态 clip(12dp)。
-                        clipInOverlayDuringTransition = OverlayClip(PostCardShape),
-                    )
-                }
-                Box(modifier) {
+                Box(Modifier.fillMaxSize()) {
                     when {
                         post.isVideo -> VideoPage(
                             post = post,
@@ -598,6 +587,7 @@ fun ViewerScreen(
                         )
                     }
                 }
+            }
             }
         }
         }

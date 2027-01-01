@@ -997,29 +997,24 @@ private fun PostCard(
     // 首帧为假会让落点卡片 isEnabled=false，返回元素转场整段
     // 消失（compare-219 实测）。预取的屏外卡也建共享节点，
     // 与官方示例挂法一致；可见门控收益未量化，已去掉。
-    val sharedModifier = with(sharedScope) {
-        Modifier
-            .fillMaxWidth()
-            // 官方做法：真实宽高比，不钳制（原 0.4..2.2 手写钳制已删）
-            .aspectRatio(post.aspect)
-            .sharedElement(
-                rememberSharedContentState(
-                    "post-${post.id}",
-                    config = sharedContentConfig(sharedEnabled),
-                ),
-                animatedVisibilityScope = animatedScope,
-                boundsTransform = { initial, target ->
-                    tween(
-                        if (target.width * target.height > initial.width * initial.height) {
-                            240
-                        } else {
-                            200
-                        },
-                    )
-                },
-            )
-            .clip(PostCardShape)
-            .background(elevatedBackground)
+    // asplayer Gallery 移植（共存试版）：源端 sharedBounds，
+    // 静止圆角 12dp、对方 0，动态 OverlayClip 成对插值；
+    // 修饰符常驻 + isEnabled 开关保留 nilbooru 接法。
+    val sharedModifier = Modifier
+        .fillMaxWidth()
+        // 真实宽高比，不钳制
+        .aspectRatio(post.aspect)
+        .gallerySharedBounds(
+            sharedScope = sharedScope,
+            key = "post-${post.id}",
+            enabled = sharedEnabled,
+            scope = animatedScope,
+            restCorner = 12.dp,
+            counterpartCorner = 0.dp,
+            viewerNode = false,
+            aspectRatio = post.aspect,
+        )
+        .background(elevatedBackground)
             // 官方语义：Role.Button + 打开标签 + 无障碍描述；
             // 无按压反馈（indication=null，点卡片不显示波纹）
             .semantics { contentDescription = "帖子 #${post.id}" }
@@ -1030,7 +1025,6 @@ private fun PostCard(
                 onClickLabel = "打开帖子",
                 onClick = onClick,
             )
-    }
 
     // 探针卡片可见/列/位置/高度由网格 layoutInfo 统一派生
     // （FeedGridPage），每卡零常挂布局回调；图片状态仍走

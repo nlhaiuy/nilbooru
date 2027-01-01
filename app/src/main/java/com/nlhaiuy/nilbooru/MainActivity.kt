@@ -940,16 +940,15 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         contentPadding = latestContentPadding,
                     )
                 }
-                // 查看器容器淡入淡出（打开 220 / 关闭 170，旧
-                // AnimatedContent 时期即有此数值，Navigation 3 只是
-                // 搬到 entry metadata）：与共享元素形变叠加。
+                // asplayer Gallery 移植（共存试版）：壳层淡变统一
+                // 125ms，与 250ms 形变解耦（原打开 220 / 关闭 170）。
                 entry<ViewerKey>(
                     metadata = NavDisplay.transitionSpec {
-                        fadeIn(tween(220)) togetherWith fadeOut(tween(220))
+                        fadeIn(tween(GALLERY_FADE_MS)) togetherWith fadeOut(tween(GALLERY_FADE_MS))
                     } + NavDisplay.popTransitionSpec {
-                        fadeIn(tween(170)) togetherWith fadeOut(tween(170))
+                        fadeIn(tween(GALLERY_FADE_MS)) togetherWith fadeOut(tween(GALLERY_FADE_MS))
                     } + NavDisplay.predictivePopTransitionSpec {
-                        fadeIn(tween(170)) togetherWith fadeOut(tween(170))
+                        fadeIn(tween(GALLERY_FADE_MS)) togetherWith fadeOut(tween(GALLERY_FADE_MS))
                     },
                 ) {
                     val s = latestState
