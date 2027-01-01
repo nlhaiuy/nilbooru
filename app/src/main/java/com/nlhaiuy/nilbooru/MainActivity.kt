@@ -235,7 +235,7 @@ class MainActivity : ComponentActivity() {
             Prefs.preload(this@MainActivity)
             if (isFinishing || isDestroyed) return@launch
             FlickerProbe.enabled = Prefs(this@MainActivity).flickerProbeEnabled
-            Ablation.load(Prefs(activity).ablationMask)
+            Ablation.load(Prefs(this@MainActivity).ablationMask)
             updateJankStats(FlickerProbe.enabled)
             setContent {
                 GlasmioTheme(isDark = isSystemInDarkTheme()) {
