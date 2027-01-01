@@ -239,6 +239,10 @@ class UpdateController(
     }
 
     private suspend fun check(manual: Boolean, forceInstall: Boolean = false) {
+        // 共存测试版：不检查更新，避免装成正式版包名
+        status = "共存测试版，不检查更新"
+        return
+        @Suppress("UNREACHABLE_CODE")
         if (busy) return
         busy = true
         try {

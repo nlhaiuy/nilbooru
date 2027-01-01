@@ -32,11 +32,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.nlhaiuy.nilbooru"
+        applicationId = "com.nlhaiuy.nilbooru.c208"
         minSdk = 31 // Glasmio 库要求 API 31+（折射 API 33+）
         targetSdk = 37
         versionCode = buildNumber
-        versionName = "0.2.$buildNumber"
+        versionName = "0.2.208-coexist"
         // 只保留 arm64：其余架构的原生库（Glasmio/SQLite/Media3）占了大半体积
         ndk { abiFilters += "arm64-v8a" }
     }
