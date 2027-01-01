@@ -107,8 +107,13 @@ fun rememberGridImageRequest(
 ): ImageRequest? {
     val url = post.gridUrl ?: return null
     val (widthPx, heightPx) =
-        remember(post.id, post.aspect, screenWidthDp, screenHeightDp, density) {
-            viewerFittedSizePx(post.aspect, screenWidthDp, screenHeightDp, density)
+        remember(post.id, post.aspect, screenWidthDp, density) {
+            // 对照版：网格按卡片尺寸解码（Adaptive 160dp 同公式）
+            val availableDp = screenWidthDp - 16f
+            val columns = maxOf(1, kotlin.math.floor((availableDp + 8f) / 168f).toInt())
+            val cardWidthDp = (availableDp - (columns - 1) * 8f) / columns
+            val w = (cardWidthDp * density).roundToInt().coerceAtLeast(1)
+            w to (w / post.aspect).roundToInt().coerceAtLeast(1)
         }
     return remember(post.id, url, widthPx, heightPx) {
         gridImageRequest(context, post, url, widthPx, heightPx)
@@ -122,16 +127,12 @@ fun rememberGridImageRequest(post: Post): ImageRequest? {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current.density
-    val (widthPx, heightPx) = remember(
-        post.id, post.aspect,
-        configuration.screenWidthDp, configuration.screenHeightDp, density,
-    ) {
-        viewerFittedSizePx(
-            post.aspect,
-            configuration.screenWidthDp,
-            configuration.screenHeightDp,
-            density,
-        )
+    val (widthPx, heightPx) = remember(post.id, post.aspect, configuration.screenWidthDp, density) {
+        val availableDp = configuration.screenWidthDp - 16f
+        val columns = maxOf(1, kotlin.math.floor((availableDp + 8f) / 168f).toInt())
+        val cardWidthDp = (availableDp - (columns - 1) * 8f) / columns
+        val w = (cardWidthDp * density).roundToInt().coerceAtLeast(1)
+        w to (w / post.aspect).roundToInt().coerceAtLeast(1)
     }
     // 占位键在构建时捕获：登记表非 snapshot state，put 不触发重组；
     // 把键放进 remember keys 会在首次成功后重建请求、重启加载（闪烁），
@@ -196,16 +197,6 @@ fun viewerImageRequest(
     density: Float = 1f,
 ): ImageRequest = ImageRequest.Builder(context)
     .data(url)
-    .apply {
-        // sample 档与网格同显式 fitted 尺寸：同缓存键同一 bitmap。
-        // 原图/GIF 不写尺寸，Telephoto 子采样/原尺寸解码。
-        if (!original && screenWidthDp > 0 && screenHeightDp > 0) {
-            val (w, h) = viewerFittedSizePx(
-                post.aspect, screenWidthDp, screenHeightDp, density,
-            )
-            size(w, h)
-        }
-    }
     .scale(Scale.FILL)
     .precision(Precision.INEXACT)
     .placeholderMemoryCacheKey(GridImageCacheKeys.get(post.id, post.gridUrl))

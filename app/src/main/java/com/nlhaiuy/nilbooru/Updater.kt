@@ -239,6 +239,9 @@ class UpdateController(
     }
 
     private suspend fun check(manual: Boolean, forceInstall: Boolean = false) {
+        status = "共存对照版，不检查更新"
+        return
+        @Suppress("UNREACHABLE_CODE")
         if (busy) return
         busy = true
         try {

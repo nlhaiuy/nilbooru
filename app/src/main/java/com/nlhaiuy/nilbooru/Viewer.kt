@@ -11,8 +11,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.CrossfadeScope
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -557,7 +559,14 @@ fun ViewerScreen(
                     )
                 }
                 Box(modifier) {
-                    if (enteringFlight && (post.isVideo || post.isGif || post.isUgoira)) {
+                    // 对照版：飞行画卡片层，落地静止后交叉淡入
+                    // 真实查看器页（160ms），换图无感路线。
+                    Crossfade(
+                        targetState = enteringFlight,
+                        animationSpec = tween(160),
+                        label = "viewerEnterCrossfade",
+                    ) { flight ->
+                    if (flight) {
                         // 视频/GIF/ugoira 进入飞行：与网格卡片
                         // 完全相同的内容（同一网格请求 AsyncImage
                         // + 卡片底色），播放器/GIF 原图转场结束
@@ -635,6 +644,7 @@ fun ViewerScreen(
                             onTap = { chromeVisible = !chromeVisible },
                             onZoomedOutChange = { if (isCurrent) pagerScrollEnabled = it },
                         )
+                    }
                     }
                 }
             }
