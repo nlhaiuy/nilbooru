@@ -1753,6 +1753,7 @@ fun SettingsScreen(
                 AblationSwitch("去掉 footer", Ablation.noFooter) { Ablation.noFooter = it }
                 AblationSwitch("卡片不挂共享转场", Ablation.noShared) { Ablation.noShared = it }
                 AblationSwitch("静态数据（不用 Paging）", Ablation.staticData) { Ablation.staticData = it }
+                AblationSwitch("裸网格页（纯色块，无 pager/holder/下拉/图片）", Ablation.bareGrid) { Ablation.bareGrid = it }
                 GlasmioListRow(
                     "跳位累计（跳列+同列窜）",
                     detail = "${Ablation.jumpTotal} 次 · ${Ablation.combo()}",
@@ -2620,5 +2621,79 @@ suspend fun copyLogText(
     } else {
         showMessage("复制失败，改用分享")
         shareLogText(context, text, "分享日志")
+    }
+}
+
+
+/**
+ * 裸网格消融页（测试版）：纯 LazyVerticalStaggeredGrid +
+ * 静态帖子宽高比色块，无 pager/SaveableStateHolder/
+ * PullToRefresh/contentPadding/图片加载/共享转场。
+ * 跳位检测与 FeedGridPage 同一套（lane + y 残差）。
+ */
+@Composable
+internal fun BareGridOverlay(posts: List<Post>, onClose: () -> Unit) {
+    val gridState = rememberLazyStaggeredGridState()
+    LaunchedEffect(gridState) {
+        var prevPos = emptyMap<Long, Pair<Int, Int>>()
+        var prevIds = emptySet<Long>()
+        try {
+            snapshotFlow { gridState.layoutInfo.visibleItemsInfo }.collect { visible ->
+                val cards = visible.mapNotNull { info ->
+                    (info.key as? Long)?.let { id ->
+                        ProbeCardLayout(id, info.lane, info.offset.x, info.offset.y, info.size.height)
+                    }
+                }
+                val deltas = cards.mapNotNull { card ->
+                    prevPos[card.postId]?.let { card.yPx - it.second }
+                }.sorted()
+                val scrollDelta = if (deltas.isEmpty()) 0 else deltas[deltas.size / 2]
+                val nowIds = cards.mapTo(HashSet()) { it.postId }
+                for (goneId in prevIds - nowIds) FlickerProbe.cardVisible(goneId, false)
+                for (card in cards) {
+                    if (card.postId !in prevIds) FlickerProbe.cardVisible(card.postId, true)
+                    val prev = prevPos[card.postId]
+                    if (prev != null && prev.first == card.lane) {
+                        val residual = (card.yPx - prev.second) - scrollDelta
+                        if (kotlin.math.abs(residual) > 24) {
+                            FlickerProbe.positionJump(card.postId, residual)
+                        }
+                    }
+                    FlickerProbe.cardPosition(card.postId, card.lane, card.xPx, card.yPx)
+                }
+                prevPos = cards.associate { it.postId to (it.lane to it.yPx) }
+                prevIds = nowIds
+            }
+        } finally {
+            FlickerProbe.clearVisibleCards()
+        }
+    }
+    Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
+        LazyVerticalStaggeredGrid(
+            columns = StaggeredGridCells.Fixed(2),
+            state = gridState,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalItemSpacing = 8.dp,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(
+                count = posts.size,
+                key = { posts[it].id },
+                contentType = { "post" },
+            ) { index ->
+                val post = posts[index]
+                Box(
+                    Modifier.fillMaxWidth().aspectRatio(post.aspect)
+                        .background(GlasmioTheme.colors.elevatedBackground),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("${post.id}", style = GlasmioTheme.typography.bodySmall)
+                }
+            }
+        }
+        GlasmioButton(
+            onClick = onClose,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 48.dp),
+        ) { Text("关闭裸网格（${posts.size} 条）") }
     }
 }

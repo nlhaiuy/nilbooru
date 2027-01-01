@@ -235,7 +235,7 @@ class MainActivity : ComponentActivity() {
             Prefs.preload(this@MainActivity)
             if (isFinishing || isDestroyed) return@launch
             FlickerProbe.enabled = Prefs(this@MainActivity).flickerProbeEnabled
-            Ablation.load(Prefs(this@MainActivity).ablationMask)
+            Ablation.load(Prefs(activity).ablationMask)
             updateJankStats(FlickerProbe.enabled)
             setContent {
                 GlasmioTheme(isDark = isSystemInDarkTheme()) {
@@ -1408,6 +1408,15 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                         duration = SnackbarDuration.Indefinite,
                     )
                 }
+            }
+            if (Ablation.bareGrid) {
+                BareGridOverlay(
+                    posts = gallerySortItems.getValue(sort).itemSnapshotList.items,
+                    onClose = {
+                        Ablation.bareGrid = false
+                        Prefs(activity).ablationMask = Ablation.mask()
+                    },
+                )
             }
             // 跳列提醒横幅（测试版消融）：顶部红底，2.6 秒自消，带震动
             val jumpAlert = Ablation.jumpAlert

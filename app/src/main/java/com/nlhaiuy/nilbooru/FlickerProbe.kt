@@ -41,6 +41,7 @@ object Ablation {
     var noFooter by mutableStateOf(false)
     var noShared by mutableStateOf(false)
     var staticData by mutableStateOf(false)
+    var bareGrid by mutableStateOf(false)
     var jumpAlert by mutableStateOf<String?>(null)
     var jumpAlertAt by mutableStateOf(0L)
     var jumpTotal by mutableStateOf(0)
@@ -50,17 +51,19 @@ object Ablation {
         noFooter = mask and 2 != 0
         noShared = mask and 4 != 0
         staticData = mask and 8 != 0
+        bareGrid = mask and 16 != 0
     }
 
     fun mask(): Int =
         (if (fixedColumns) 1 else 0) or (if (noFooter) 2 else 0) or
-            (if (noShared) 4 else 0) or (if (staticData) 8 else 0)
+            (if (noShared) 4 else 0) or (if (staticData) 8 else 0) or (if (bareGrid) 16 else 0)
 
     fun combo(): String = buildString {
         append(if (fixedColumns) "Fixed2" else "Adaptive")
         if (noFooter) append("+无footer")
         if (noShared) append("+无共享")
         if (staticData) append("+静态")
+        if (bareGrid) append("+裸网格")
     }
 }
 
