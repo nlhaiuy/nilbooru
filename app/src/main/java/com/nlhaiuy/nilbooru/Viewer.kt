@@ -342,6 +342,10 @@ fun ViewerScreen(
     // 不取消已发出的预取（取消会浪费已下载字节，且页内请求独立
     // 不受影响）；同一帖只预取一次，快速翻页不重复入队。
     val prefetchedIds = remember { mutableSetOf<Long>() }
+    val prefetchConfig = androidx.compose.ui.platform.LocalConfiguration.current
+    val prefetchScreenWidthDp = prefetchConfig.screenWidthDp
+    val prefetchScreenHeightDp = prefetchConfig.screenHeightDp
+    val prefetchDensity = androidx.compose.ui.platform.LocalDensity.current.density
     LaunchedEffect(pagerState.settledPage) {
         val loader = SingletonImageLoader.get(context)
         for (offset in listOf(-1, 1)) {
@@ -354,7 +358,13 @@ fun ViewerScreen(
                 else -> (neighbor.viewerUrl ?: continue) to false
             }
             loader.enqueue(
-                viewerImageRequest(context, neighbor, url, original),
+                viewerImageRequest(
+                    context, neighbor, url, original,
+                    fittedSize = if (original) null else viewerFittedSizePx(
+                        neighbor.aspect, prefetchScreenWidthDp,
+                        prefetchScreenHeightDp, prefetchDensity,
+                    ),
+                ),
             )
         }
     }
@@ -513,26 +523,17 @@ fun ViewerScreen(
                 // 匹配，翻页时只切开关不增删修饰符，避免共享节点
                 // 在切换帧注销/注册造成交接空帧。
                 val modifier = with(sharedScope) {
-                    Modifier.fillMaxSize().sharedElement(
+                    // 规范版：sharedBounds 全官方默认；两端同形状
+                    // 静态 clip(12dp)（官方示例同接法）。代价声明：
+                    // 查看器静止图圆角 12dp、缩放溢出被 fitted
+                    // 边界裁掉。
+                    Modifier.fillMaxSize().sharedBounds(
                         rememberSharedContentState(
                             "post-${post.id}",
                             config = sharedContentConfig(sharedEnabled && isSettled),
                         ),
                         animatedVisibilityScope = animatedScope,
-                        boundsTransform = { initial, target ->
-                            tween(
-                                if (target.width * target.height > initial.width * initial.height) {
-                                    240
-                                } else {
-                                    200
-                                },
-                            )
-                        },
-                        // 点开飞行裁卡片圆角（进入端=查看器，飞行渲染
-                        // 进入端）；网格端不传、保持默认 ParentClip，
-                        // 返回飞行渲染网格端，靠其静态 clip(12dp)。
-                        clipInOverlayDuringTransition = OverlayClip(PostCardShape),
-                    )
+                    ).clip(PostCardShape)
                 }
                 Box(modifier) {
                     when {

@@ -2,7 +2,7 @@ name: Build nilbooru APK
 
 on:
   push:
-    branches: [main]
+    branches: [coexist-standard]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +17,7 @@ jobs:
         # compare-12 恢复重建消耗 run 33；主分支回到 compare 系列后
         # 发布号 = run-21（run 34 = compare-13），versionCode 与 N 同步递增。
         # tag 继续 compare-<N>：已装版 updater 只认这种标签。
-        run: echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER - 22))" >> "$GITHUB_ENV"
+        run: echo "BUILD_NUMBER=232" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           submodules: true
@@ -50,25 +50,10 @@ jobs:
         run: |
           set -o pipefail
           gradle assembleRelease --stacktrace 2>&1 | tee build.log
-      - name: Commit Room schemas
-        # schema JSON 入库（AutoMigration/迁移测试前提）：KSP 生成后
-        # 自动提交回 main，[skip ci] 不触发新一轮构建/发布
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add app/schemas
-          if git diff --cached --quiet; then
-            echo "schemas unchanged"
-          else
-            git commit -m "Room schemas 入库 [skip ci]"
-            git push
-          fi
       - name: Package
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/nilbooru.apk
-          # 兼容 compare-8 已装版 updater 的回退直链（固定文件名 nilbooru-compare.apk）
-          cp app/build/outputs/apk/release/app-release.apk dist/nilbooru-compare.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/nilbooru-standard-coexist.apk
           ls -lh dist
           {
             echo "## nilbooru Danbooru 客户端 compare-${{ env.BUILD_NUMBER }} (0.2.${{ env.BUILD_NUMBER }})"
@@ -80,16 +65,16 @@ jobs:
             echo
             echo "未做：ugoira 动图播放（显示静态样本）。"
             echo
-            echo "APK 体积: $(stat -c '%s' dist/nilbooru.apk | awk '{printf "%.1f", $1/1048576}') MB"
+            echo "APK 体积: $(stat -c '%s' dist/nilbooru-standard-coexist.apk | awk '{printf "%.1f", $1/1048576}') MB"
           } > notes.md
           cat notes.md
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "compare-${{ env.BUILD_NUMBER }}" dist/nilbooru.apk dist/nilbooru-compare.apk \
+          gh release create "coexist-standard" dist/nilbooru-standard-coexist.apk --prerelease \
             --target "$GITHUB_SHA" \
-            --title "nilbooru Danbooru 客户端 compare-${{ env.BUILD_NUMBER }} (0.2.${{ env.BUILD_NUMBER }})" \
+            --title "nilbooru规范 共存试版 (sharedBounds全默认+两端同解码)" \
             --notes-file notes.md
       - name: Report failure as issue
         if: failure()

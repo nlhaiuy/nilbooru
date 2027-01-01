@@ -78,18 +78,29 @@ object GridImageCacheKeys {
 }
 
 /** 网格卡片像素尺寸推导（与 Home 网格 Adaptive/边距/间距同参数）。 */
+/**
+ * 规范版：查看器 fitted 像素尺寸。网格与查看器 sample 共用同一
+ * 显式尺寸/同一缓存键/同一 bitmap，满足共享转场两端同内容前提，
+ * 飞行中不换图。代价：网格解码内存约 2-3 倍（声明）。
+ */
+fun viewerFittedSizePx(
+    aspect: Float,
+    screenWidthDp: Int,
+    screenHeightDp: Int,
+    density: Float,
+): Pair<Int, Int> {
+    val fittedWidthDp = minOf(screenWidthDp.toFloat(), screenHeightDp * aspect)
+    val widthPx = (fittedWidthDp * density).roundToInt().coerceAtLeast(1)
+    val heightPx = (widthPx / aspect).roundToInt().coerceAtLeast(1)
+    return widthPx to heightPx
+}
+
 @Composable
 fun rememberGridImageSize(post: Post): Pair<Int, Int> {
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val config = LocalConfiguration.current
     val density = LocalDensity.current.density
-    return remember(post.id, post.aspect, screenWidthDp, density) {
-        val availableDp = screenWidthDp - 16f
-        val columns = maxOf(1, floor((availableDp + 8f) / 168f).toInt())
-        val cardWidthDp = (availableDp - (columns - 1) * 8f) / columns
-        val widthPx = (cardWidthDp * density).roundToInt().coerceAtLeast(1)
-        val heightPx = (widthPx / post.aspect)
-            .roundToInt().coerceAtLeast(1)
-        widthPx to heightPx
+    return remember(post.id, post.aspect, config.screenWidthDp, config.screenHeightDp, density) {
+        viewerFittedSizePx(post.aspect, config.screenWidthDp, config.screenHeightDp, density)
     }
 }
 
@@ -103,15 +114,12 @@ fun rememberGridImageRequest(
     post: Post,
     context: Context,
     screenWidthDp: Int,
+    screenHeightDp: Int,
     density: Float,
 ): ImageRequest? {
     val url = post.gridUrl ?: return null
-    val (widthPx, heightPx) = remember(post.id, post.aspect, screenWidthDp, density) {
-        val availableDp = screenWidthDp - 16f
-        val columns = maxOf(1, floor((availableDp + 8f) / 168f).toInt())
-        val cardWidthDp = (availableDp - (columns - 1) * 8f) / columns
-        val w = (cardWidthDp * density).roundToInt().coerceAtLeast(1)
-        w to (w / post.aspect).roundToInt().coerceAtLeast(1)
+    val (widthPx, heightPx) = remember(post.id, post.aspect, screenWidthDp, screenHeightDp, density) {
+        viewerFittedSizePx(post.aspect, screenWidthDp, screenHeightDp, density)
     }
     return remember(post.id, url, widthPx, heightPx) {
         gridImageRequest(context, post, url, widthPx, heightPx)
@@ -163,8 +171,15 @@ fun rememberViewerImageRequest(
     original: Boolean,
 ): ImageRequest {
     val context = LocalContext.current
-    return remember(post.id, url, original) {
-        viewerImageRequest(context, post, url, original)
+    val config = LocalConfiguration.current
+    val density = LocalDensity.current.density
+    return remember(post.id, url, original, config.screenWidthDp, config.screenHeightDp, density) {
+        viewerImageRequest(
+            context, post, url, original,
+            fittedSize = if (original) null else viewerFittedSizePx(
+                post.aspect, config.screenWidthDp, config.screenHeightDp, density,
+            ),
+        )
     }
 }
 
@@ -174,8 +189,10 @@ fun viewerImageRequest(
     post: Post,
     url: String,
     original: Boolean,
+    fittedSize: Pair<Int, Int>? = null,
 ): ImageRequest = ImageRequest.Builder(context)
     .data(url)
+    .apply { fittedSize?.let { size(it.first, it.second) } }
     .scale(Scale.FILL)
     .precision(Precision.INEXACT)
     .placeholderMemoryCacheKey(GridImageCacheKeys.get(post.id, post.gridUrl))

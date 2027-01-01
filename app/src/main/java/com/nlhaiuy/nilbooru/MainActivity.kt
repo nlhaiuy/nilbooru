@@ -944,12 +944,14 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                 // AnimatedContent 时期即有此数值，Navigation 3 只是
                 // 搬到 entry metadata）：与共享元素形变叠加。
                 entry<ViewerKey>(
+                    // 规范版：无容器淡变，淡入淡出由 sharedBounds
+                    // 官方默认 enter/exit 承担。
                     metadata = NavDisplay.transitionSpec {
-                        fadeIn(tween(220)) togetherWith fadeOut(tween(220))
+                        EnterTransition.None togetherWith ExitTransition.None
                     } + NavDisplay.popTransitionSpec {
-                        fadeIn(tween(170)) togetherWith fadeOut(tween(170))
+                        EnterTransition.None togetherWith ExitTransition.None
                     } + NavDisplay.predictivePopTransitionSpec {
-                        fadeIn(tween(170)) togetherWith fadeOut(tween(170))
+                        EnterTransition.None togetherWith ExitTransition.None
                     },
                 ) {
                     val s = latestState
