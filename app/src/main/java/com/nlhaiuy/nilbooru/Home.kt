@@ -132,7 +132,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-private val PostCardShape = RoundedCornerShape(12.dp)
+/** 瀑布流卡片圆角；查看器端 OverlayClip 共用同一形状。 */
+internal val PostCardShape = RoundedCornerShape(12.dp)
 
 /**
  * 共享元素动态开关（官方 SharedContentConfig.isEnabled，asplayer
@@ -1016,6 +1017,11 @@ private fun PostCard(
                         },
                     )
                 },
+                // 飞行内容画在覆盖层、不受父级裁剪：两端同传
+                // OverlayClip(卡片圆角) 钉住飞行圆角（官方
+                // SharedElementInLazyStaggeredGridDemo 接法），
+                // 否则点开起飞帧先变直角、返回带圆角不对称。
+                clipInOverlayDuringTransition = OverlayClip(PostCardShape),
             )
             .clip(PostCardShape)
             .background(elevatedBackground)
