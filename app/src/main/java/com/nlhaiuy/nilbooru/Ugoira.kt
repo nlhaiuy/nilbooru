@@ -35,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -183,7 +184,16 @@ private class UgoiraPlayer(
     private val frames: List<java.util.zip.ZipEntry>,
     private val delays: List<Int>,
 ) {
-    private val totalMs: Long = delays.sumOf { it.toLong() }
+    // 累计帧时长预计算一次：帧定位二分查找 O(log n)，
+    // 不再每帧 O(n) 线性扫描 delays
+    private val cumulativeMs: LongArray = LongArray(delays.size).also { cum ->
+        var acc = 0L
+        for (i in delays.indices) {
+            acc += delays[i]
+            cum[i] = acc
+        }
+    }
+    private val totalMs: Long = cumulativeMs.lastOrNull() ?: 0L
 
     fun close() {
         runCatching { zf.close() }
@@ -212,7 +222,7 @@ private class UgoiraPlayer(
             scope.ensureActive()
             val nowMs = withFrameMillis { it }
             val elapsedMs = nowMs - startMs
-            val index = ugoiraFrameAt(elapsedMs, delays)
+            val index = ugoiraFrameAtCumulative(elapsedMs, cumulativeMs, totalMs)
             if (index != shownIndex) {
                 val bmp = if (index == prefetchedIndex) {
                     prefetched?.await()
@@ -232,9 +242,13 @@ private class UgoiraPlayer(
             // 等到下一帧边界（帧时钟逐帧核对，边界前不换帧）
             val cycleElapsed = elapsedMs % totalMs
             val boundaryMs = startMs + elapsedMs - cycleElapsed +
-                ugoiraFrameEndMs(index, delays)
+                cumulativeMs[index]
+            // 长帧期间 delay 睡到边界附近再对齐 vsync，不逐帧
+            // withFrameMillis 空转唤醒主线程
             var frameMs = nowMs
             while (frameMs < boundaryMs) {
+                val waitMs = boundaryMs - frameMs
+                if (waitMs > 1) delay(waitMs - 1)
                 frameMs = withFrameMillis { it }
             }
         }
@@ -243,13 +257,30 @@ private class UgoiraPlayer(
 
 /** 已过 [elapsedMs] 时应播帧下标（累计帧时长区间，循环取模）。 */
 internal fun ugoiraFrameAt(elapsedMs: Long, delays: List<Int>): Int {
-    val total = delays.sumOf { it.toLong() }
-    var remaining = elapsedMs % total
-    for ((index, delay) in delays.withIndex()) {
-        if (remaining < delay) return index
-        remaining -= delay
+    val cumulative = LongArray(delays.size)
+    var acc = 0L
+    for (i in delays.indices) {
+        acc += delays[i]
+        cumulative[i] = acc
     }
-    return delays.lastIndex
+    return ugoiraFrameAtCumulative(elapsedMs, cumulative, acc)
+}
+
+/** 累计数组二分定位：第一个累计结束时刻 > 周期内已过时间的帧。 */
+internal fun ugoiraFrameAtCumulative(
+    elapsedMs: Long,
+    cumulativeMs: LongArray,
+    totalMs: Long,
+): Int {
+    if (cumulativeMs.isEmpty() || totalMs <= 0) return 0
+    val remaining = elapsedMs % totalMs
+    var lo = 0
+    var hi = cumulativeMs.lastIndex
+    while (lo < hi) {
+        val mid = (lo + hi) / 2
+        if (remaining < cumulativeMs[mid]) hi = mid else lo = mid + 1
+    }
+    return lo
 }
 
 /** 第 [index] 帧在本轮循环内的结束时刻（累计毫秒）。 */

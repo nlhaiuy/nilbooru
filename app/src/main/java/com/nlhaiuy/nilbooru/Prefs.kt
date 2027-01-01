@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 /**
  * 应用私有存储（Preferences DataStore 1.3.0，官方 SharedPreferences
@@ -37,11 +38,14 @@ import kotlinx.coroutines.runBlocking
  * UiState/Bundle/日志，Repository 每次现读本存储。解密失败（密钥被
  * 系统失效等）视为未登录并清掉密文，不崩不造假。
  *
- * 声明偏差：同步读 API 保留（凭据 lambda 与 ViewModel 初始状态
+ * 读 API 同步读进程内快照（凭据 lambda 与 ViewModel 初始状态
  * 同步依赖登录态/筛选/排序；纯异步 Flow 首帧为空再跳变体验更差）。
- * DataStore 是存储真相，进程内快照在首次创建时同步加载一次
- * （IO 调度器，小文件）；写先更新快照再 edit 落盘，登录/退出写
- * await 落盘后才返回，不因进程被杀丢登录态。
+ * 快照冷启动由 MainActivity 在 IO 线程 [preload] 后才 setContent
+ * （系统 splash 覆盖等待，主线程不阻塞）；未预载时首次创建仍
+ * 同步兜底加载（Worker 等后台线程）。登录/退出写是 suspend：
+ * 先更新快照再 IO await 落盘后返回，不因进程被杀丢登录态。
+ * 解密在加载期（IO）一次完成并缓存明文于快照，读凭据不再
+ * 每次走 Keystore 解密（明文只在进程内存，不落盘/不进状态）。
  */
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "nilbooru",
@@ -97,17 +101,22 @@ class Prefs(context: Context) {
     }
 
     val loginName: String?
-        get() = snapshot.loginNameEnc?.let { decryptOrClear(it, KEY_LOGIN_ENC) }
+        get() = snapshot.loginName
 
     val apiKey: String?
-        get() = snapshot.apiKeyEnc?.let { decryptOrClear(it, KEY_API_KEY_ENC) }
+        get() = snapshot.apiKey
 
     /** 登录写入：两份密文一次 edit 原子落盘并 await，不留半套凭据。 */
-    fun setLogin(name: String, key: String) {
-        val nameEnc = encrypt(name)
-        val keyEnc = encrypt(key)
-        updateSnapshot { it.copy(loginNameEnc = nameEnc, apiKeyEnc = keyEnc) }
-        runBlocking(Dispatchers.IO) {
+    suspend fun setLogin(name: String, key: String) {
+        val nameEnc = withContext(Dispatchers.IO) { encrypt(name) }
+        val keyEnc = withContext(Dispatchers.IO) { encrypt(key) }
+        updateSnapshot {
+            it.copy(
+                loginNameEnc = nameEnc, apiKeyEnc = keyEnc,
+                loginName = name, apiKey = key,
+            )
+        }
+        withContext(Dispatchers.IO) {
             appContext.settingsDataStore.edit { prefs ->
                 prefs[KEY_LOGIN_ENC_PREF] = nameEnc
                 prefs[KEY_API_KEY_ENC_PREF] = keyEnc
@@ -115,9 +124,14 @@ class Prefs(context: Context) {
         }
     }
 
-    fun clearLogin() {
-        updateSnapshot { it.copy(loginNameEnc = null, apiKeyEnc = null) }
-        runBlocking(Dispatchers.IO) {
+    suspend fun clearLogin() {
+        updateSnapshot {
+            it.copy(
+                loginNameEnc = null, apiKeyEnc = null,
+                loginName = null, apiKey = null,
+            )
+        }
+        withContext(Dispatchers.IO) {
             appContext.settingsDataStore.edit { prefs ->
                 prefs.remove(KEY_LOGIN_ENC_PREF)
                 prefs.remove(KEY_API_KEY_ENC_PREF)
@@ -128,21 +142,6 @@ class Prefs(context: Context) {
         if (sp.contains(KEY_LOGIN) || sp.contains(KEY_API_KEY)) {
             sp.edit().remove(KEY_LOGIN).remove(KEY_API_KEY).apply()
         }
-    }
-
-    private fun decryptOrClear(stored: String, encKey: String): String? {
-        val plain = decrypt(stored)
-        if (plain == null) {
-            // 密文解不开（Keystore 密钥失效）：清掉，按未登录处理
-            updateSnapshot {
-                if (encKey == KEY_LOGIN_ENC) it.copy(loginNameEnc = null)
-                else it.copy(apiKeyEnc = null)
-            }
-            NilbooruApp.applicationScope.launch {
-                appContext.settingsDataStore.edit { it.remove(stringPreferencesKey(encKey)) }
-            }
-        }
-        return plain
     }
 
     /** 启动时自动检查更新（默认开，设置页开关）。 */
@@ -205,6 +204,8 @@ class Prefs(context: Context) {
     private data class Snapshot(
         val loginNameEnc: String? = null,
         val apiKeyEnc: String? = null,
+        val loginName: String? = null,
+        val apiKey: String? = null,
         val autoUpdate: Boolean = true,
         val videoMuted: Boolean = true,
         val flickerProbeEnabled: Boolean = true,
@@ -308,6 +309,12 @@ class Prefs(context: Context) {
          * 类型化 key 后删除、已删设置残留 key 删除。黑名单/保存
          * 搜索旧 key 不在此删（importLegacy 导入 Room 后删）。
          */
+        /** 冷启动预载：IO 线程完成首次加载，之后同步读快照零阻塞。 */
+        suspend fun preload(context: Context) {
+            if (snapshotRef != null) return
+            withContext(Dispatchers.IO) { ensureLoaded(context.applicationContext) }
+        }
+
         @Synchronized
         private fun ensureLoaded(context: Context) {
             if (snapshotRef != null) return
@@ -379,9 +386,27 @@ class Prefs(context: Context) {
                 )
             }
 
+            // 解密在加载期一次完成（调用方应在 IO 线程，见 preload）；
+            // 解不开（Keystore 密钥失效）清密文、按未登录处理
+            val loginName = loginNameEnc?.let { decrypt(it) }
+            val apiKey = apiKeyEnc?.let { decrypt(it) }
+            if ((loginNameEnc != null && loginName == null) ||
+                (apiKeyEnc != null && apiKey == null)
+            ) {
+                runBlocking(Dispatchers.IO) {
+                    appContext.settingsDataStore.edit { store ->
+                        if (loginName == null) store.remove(KEY_LOGIN_ENC_PREF)
+                        if (apiKey == null) store.remove(KEY_API_KEY_ENC_PREF)
+                    }
+                }
+                if (loginName == null) loginNameEnc = null
+                if (apiKey == null) apiKeyEnc = null
+            }
             snapshotRef = Snapshot(
                 loginNameEnc = loginNameEnc,
                 apiKeyEnc = apiKeyEnc,
+                loginName = loginName,
+                apiKey = apiKey,
                 autoUpdate = prefs[KEY_AUTO_UPDATE_PREF] ?: true,
                 videoMuted = prefs[KEY_VIDEO_MUTED_PREF] ?: true,
                 flickerProbeEnabled = prefs[KEY_FLICKER_PROBE_PREF] ?: true,

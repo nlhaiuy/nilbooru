@@ -70,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -142,6 +143,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
 import me.saket.telephoto.zoomable.rememberZoomableState
@@ -280,9 +283,13 @@ fun ViewerScreen(
     val clipboard = LocalClipboard.current
     val copyScope = androidx.compose.runtime.rememberCoroutineScope()
     // 收藏状态在 ViewModel：关查看器不取消在途收藏、结果不丢
-    val vmState by vm.uiState.collectAsStateWithLifecycle()
-    val tagState by tagData.state.collectAsStateWithLifecycle()
-    val favStates = vmState.favStates
+    // 只订阅收藏状态与标签版本，不整表 collect
+    val favStates by remember(vm) {
+        vm.uiState.map { it.favStates }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.uiState.value.favStates)
+    val tagReadyVersion by remember(tagData) {
+        tagData.state.map { it.readyVersion }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = tagData.state.value.readyVersion)
     // 与网格同一份 LazyPagingItems：读 pagingItems[page] 即 Paging 官方
     // 预取（翻近尾部自动 APPEND），peek 只读已加载项不触发加载。
     val pagerState = rememberPagerState(
@@ -318,9 +325,12 @@ fun ViewerScreen(
             chromeVisible = true
         }
     }
-    // 翻页后先恢复 pager 横滑，再由新当前页的缩放状态决定是否禁用
-    LaunchedEffect(pagerState.currentPage) {
-        pagerScrollEnabled = true
+    // 翻页后先恢复 pager 横滑，再由新当前页的缩放状态决定是否禁用；
+    // currentPage 走 snapshotFlow，不在组合期订阅
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }.collect {
+            pagerScrollEnabled = true
+        }
     }
     // 相邻页图片预取（Coil 官方 enqueue 无 target 请求）：settled 后
     // 预热左右各一页的查看器档（静态 sample / GIF 原图），翻页时
@@ -346,7 +356,7 @@ fun ViewerScreen(
             loader.enqueue(viewerImageRequest(context, neighbor, url, original))
         }
     }
-    LaunchedEffect(settledPost?.id, tagState.readyVersion) {
+    LaunchedEffect(settledPost?.id, tagReadyVersion) {
         val post = settledPost ?: return@LaunchedEffect
         val infos = withContext(Dispatchers.IO) {
             tagData.lookup(
@@ -885,8 +895,13 @@ private fun StaticPage(
     val zoomedOut by remember {
         derivedStateOf { (zoomableState.zoomFraction ?: 0f) < 0.01f }
     }
-    LaunchedEffect(zoomedOut, isCurrent) {
-        if (isCurrent) onZoomedOutChange(zoomedOut)
+    var prevZoomKey by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
+    SideEffect {
+        val zoomKey = zoomedOut to isCurrent
+        if (prevZoomKey != zoomKey) {
+            prevZoomKey = zoomKey
+            if (isCurrent) onZoomedOutChange(zoomedOut)
+        }
     }
     // 离开 settled 页后重置缩放，下次回到这页不恢复旧缩放（Telephoto 官方 recipe）
     LaunchedEffect(isSettled) {
@@ -894,8 +909,13 @@ private fun StaticPage(
     }
 
     val url = if (originalRequested) post.originalUrl else post.viewerUrl
-    LaunchedEffect(imageState.isImageDisplayed, originalRequested) {
-        if (originalRequested) onOriginalDisplayed(imageState.isImageDisplayed)
+    var prevDisplayedKey by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
+    SideEffect {
+        val displayedKey = imageState.isImageDisplayed to originalRequested
+        if (prevDisplayedKey != displayedKey) {
+            prevDisplayedKey = displayedKey
+            if (originalRequested) onOriginalDisplayed(imageState.isImageDisplayed)
+        }
     }
     // 加载指示：默认打开不显示；点原图后等满 200ms 还没好才显示（Material 阈值）
     var showLoading by remember(post.id) { mutableStateOf(false) }
@@ -1384,10 +1404,12 @@ private fun DetailContent(
     // 标签 sheet 嵌在详情里：medium 档位库默认玻璃采样页面会透图，
     // 与详情/筛选统一采样纯色源
     val sheetBackdrop = rememberCanvasBackdrop(GlasmioTheme.colors.groupedBackground)
-    val tagState by tagData.state.collectAsStateWithLifecycle()
+    val tagReadyVersion by remember(tagData) {
+        tagData.state.map { it.readyVersion }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = tagData.state.value.readyVersion)
     var selectedTag by remember(post.id) { mutableStateOf<String?>(null) }
     var selectedInfo by remember(post.id) { mutableStateOf<TagInfo?>(null) }
-    LaunchedEffect(selectedTag, tagState.readyVersion) {
+    LaunchedEffect(selectedTag, tagReadyVersion) {
         val tag = selectedTag
         selectedInfo = if (tag == null) {
             null
@@ -1403,36 +1425,47 @@ private fun DetailContent(
     // 展开/草稿/新分组名仍 rememberSaveable 按帖保存，行为不变；
     // 展开动画由 AnimatedVisibility 改 item 的 animateItem
     // 淡入/位移（观感变化声明：不再整块高度展开动画）。
-    val vmState by vm.uiState.collectAsStateWithLifecycle()
+    // 只订阅详情用到的字段（selector flow），不整表 collect UiState；
+    // 分组列表读 ViewModel 已有的 Room 观察结果，不再详情里重复
+    // collect 同一条 observeGroups Flow（单一观察者）
+    val groupCreatedPostId by remember(vm) {
+        vm.uiState.map { it.groupCreatedPostId }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.uiState.value.groupCreatedPostId)
+    val commentSentPostId by remember(vm) {
+        vm.uiState.map { it.commentSentPostId }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.uiState.value.commentSentPostId)
+    val favGroups by remember(vm) {
+        vm.uiState.map { it.favGroups }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.uiState.value.favGroups)
+    val favGroupsLoaded by remember(vm) {
+        vm.uiState.map { it.favGroupsLoaded }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.uiState.value.favGroupsLoaded)
+    val similarResults by remember(vm) {
+        vm.uiState.map { it.similarResults }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.uiState.value.similarResults)
+    val similarLoadingPostId by remember(vm) {
+        vm.uiState.map { it.similarLoadingPostId }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.uiState.value.similarLoadingPostId)
 
     var favExpanded by rememberSaveable(post.id) { mutableStateOf(false) }
-    var favGroups by remember(post.id) { mutableStateOf<List<FavoriteGroup>>(emptyList()) }
-    var favLoaded by remember(post.id) { mutableStateOf(false) }
     var favLoadFailed by remember(post.id) { mutableStateOf(false) }
     var favReloadKey by remember(post.id) { mutableIntStateOf(0) }
     var favNewName by rememberSaveable(post.id) { mutableStateOf("") }
     // 新建分组在 ViewModel 执行；成功信号回来清输入框，关详情不丢
-    LaunchedEffect(vmState.groupCreatedPostId) {
-        if (vmState.groupCreatedPostId == post.id) {
+    SideEffect {
+        if (groupCreatedPostId == post.id) {
             favNewName = ""
             vm.consumeGroupCreated(post.id)
         }
     }
-    // 分组读 Room 本地，展开时过期才刷新；打开详情不发请求
-    LaunchedEffect(loginName) {
-        val owner = loginName ?: return@LaunchedEffect
-        repository.observeGroups(owner).collect {
-            favGroups = it
-            if (it.isNotEmpty()) favLoaded = true
-        }
-    }
+    // 分组展开时过期才刷新（结果经 VM 的 Room 观察回流）；打开详情不发请求
     LaunchedEffect(favExpanded, loginName, favReloadKey) {
         if (!favExpanded || loginName == null) return@LaunchedEffect
         favLoadFailed = false
         val ok = repository.refreshGroups(loginName, force = favReloadKey > 0)
         favLoadFailed = !ok && favGroups.isEmpty()
-        favLoaded = true
     }
+    val favLoaded = favGroupsLoaded || favGroups.isNotEmpty()
 
     var pools by remember(post.id) { mutableStateOf<List<Pool>>(emptyList()) }
     var poolsLoaded by remember(post.id) { mutableStateOf(false) }
@@ -1454,8 +1487,10 @@ private fun DetailContent(
     var commentDraft by rememberSaveable(post.id) { mutableStateOf("") }
     var commentsRefreshKey by remember(post.id) { mutableIntStateOf(0) }
     // 发评论在 ViewModel 执行；成功信号回来清草稿并刷新，关详情不丢
-    LaunchedEffect(vmState.commentSentPostId) {
-        if (vmState.commentSentPostId == post.id) {
+    var prevCommentSent by remember(post.id) { mutableStateOf<Long?>(null) }
+    SideEffect {
+        if (commentSentPostId == post.id && prevCommentSent != commentSentPostId) {
+            prevCommentSent = commentSentPostId
             commentDraft = ""
             commentsRefreshKey++
             vm.consumeCommentSent(post.id)
@@ -1610,8 +1645,8 @@ private fun DetailContent(
         )
         similarItems(
             post = post,
-            results = vmState.similarResults[post.id],
-            loading = vmState.similarLoadingPostId == post.id,
+            results = similarResults[post.id],
+            loading = similarLoadingPostId == post.id,
             onLoad = { vm.loadSimilar(post.id) },
             onTagSearch = onTagSearch,
         )

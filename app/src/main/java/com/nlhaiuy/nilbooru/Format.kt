@@ -35,12 +35,29 @@ fun formatBytes(context: Context, bytes: Long): String =
 fun formatElapsed(ms: Long): String =
     DateUtils.formatElapsedTime((ms / 1000).coerceAtLeast(0))
 
+// 格式化器按 locale 缓存复用（ICU NumberFormatter/DateTimeFormatter
+// 均不可变线程安全），不在每次重组/调用时新建
+private val countFormatters = mutableMapOf<Locale, NumberFormatter.LocalizedNumberFormatter>()
+private fun countFormatter(locale: Locale): NumberFormatter.LocalizedNumberFormatter =
+    synchronized(countFormatters) {
+        countFormatters.getOrPut(locale) {
+            NumberFormatter.withLocale(locale).notation(Notation.compactShort())
+        }
+    }
+
+private val dateTimeFormatters = mutableMapOf<Locale, DateTimeFormatter>()
+private fun dateTimeFormatter(locale: Locale): DateTimeFormatter =
+    synchronized(dateTimeFormatters) {
+        dateTimeFormatters.getOrPut(locale) {
+            DateTimeFormatter
+                .ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+                .withLocale(locale)
+        }
+    }
+
 /** 帖子数等计数紧凑显示（ICU 官方紧凑格式，随 locale）。 */
 fun formatCount(count: Long): String =
-    NumberFormatter.withLocale(Locale.getDefault())
-        .notation(Notation.compactShort())
-        .format(count)
-        .toString()
+    countFormatter(Locale.getDefault()).format(count).toString()
 
 fun formatCount(count: Int): String = formatCount(count.toLong())
 
@@ -48,9 +65,7 @@ fun formatCount(count: Int): String = formatCount(count.toLong())
 fun formatDateTime(
     epochMillis: Long,
     locale: Locale = Locale.getDefault(),
-): String = DateTimeFormatter
-    .ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-    .withLocale(locale)
+): String = dateTimeFormatter(locale)
     .withZone(ZoneId.systemDefault())
     .format(Instant.ofEpochMilli(epochMillis))
 
@@ -64,9 +79,5 @@ fun formatCreatedAt(
 ): String = runCatching {
     OffsetDateTime.parse(raw)
         .atZoneSameInstant(ZoneId.systemDefault())
-        .format(
-            DateTimeFormatter
-                .ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-                .withLocale(locale),
-        )
+        .format(dateTimeFormatter(locale))
 }.getOrDefault(raw)

@@ -642,7 +642,7 @@ class AppViewModel(
         }
     }
 
-    fun onLogin(name: String, key: String) {
+    suspend fun onLogin(name: String, key: String) {
         prefs.setLogin(name, key)
         // 收藏场景重置到新账号根并预载；图库场景保留、换账号 cacheKey 重拉
         val favRoot = favQuery(name)
@@ -673,6 +673,10 @@ class AppViewModel(
     }
 
     fun onLogout() {
+        viewModelScope.launch { onLogoutInternal() }
+    }
+
+    private suspend fun onLogoutInternal() {
         prefs.clearLogin()
         val favRoot = favQuery("")
         update {

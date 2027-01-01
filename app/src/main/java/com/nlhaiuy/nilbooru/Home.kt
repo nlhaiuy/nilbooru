@@ -53,9 +53,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,6 +126,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * feed 分页持有者（官方 Paging 接法）：一条常驻 PagingData 流。
@@ -398,9 +403,12 @@ private fun GallerySortPager(
             if (settled != currentSort) onSortChange(settled)
         }
     }
-    // 滑向哪页预载哪页（当前筛选条件），停稳时数据已就绪
-    LaunchedEffect(pagerState.currentPage, filter) {
-        onEnsureSortLoaded(GallerySort.entries[pagerState.currentPage])
+    // 滑向哪页预载哪页（当前筛选条件），停稳时数据已就绪；
+    // currentPage 走 snapshotFlow 读，不在组合期订阅整页重组
+    LaunchedEffect(pagerState, filter) {
+        snapshotFlow { pagerState.currentPage }.collect { page ->
+            onEnsureSortLoaded(GallerySort.entries[page])
+        }
     }
     androidx.compose.foundation.pager.HorizontalPager(
         state = pagerState,
@@ -409,14 +417,17 @@ private fun GallerySortPager(
         modifier = Modifier.fillMaxSize(),
     ) { page ->
         val pageSort = GallerySort.entries[page]
+        val isSettledPage by remember(page, pagerState) {
+            derivedStateOf { pagerState.settledPage == page }
+        }
         FeedGridPage(
             scrollKey = "${HomeTab.GALLERY.name}\n${galleryQuery(pageSort, filter).tagsQuery}",
             pagingItems = gallerySortItems.getValue(pageSort),
             gridStateHolder = gridStateHolder,
             // 停稳且排序状态已回写才算活动页：查看器读的活动
             // feed 与本页一致，点开不开错帖
-            isActive = page == pagerState.settledPage && pageSort == sort,
-            sharedEnabled = page == pagerState.settledPage && pageSort == sort,
+            isActive = isSettledPage && pageSort == sort,
+            sharedEnabled = isSettledPage && pageSort == sort,
             scrollTopRequest = scrollTopRequest,
             onConsumeScrollTopRequest = onConsumeScrollTopRequest,
             pendingGridScroll = pendingGridScroll,
@@ -498,6 +509,9 @@ private fun FavSectionPager(
         key = { FavSection.entries[it].name },
         modifier = Modifier.fillMaxSize(),
     ) { page ->
+        val isSettledPage by remember(page, pagerState) {
+            derivedStateOf { pagerState.settledPage == page }
+        }
         when (FavSection.entries[page]) {
             FavSection.POSTS -> {
                 ProbeFavComposition(
@@ -508,8 +522,8 @@ private fun FavSectionPager(
                     scrollKey = "${HomeTab.FAV.name}\n${favQuery(loginName ?: "").tagsQuery}",
                     pagingItems = favItems,
                     gridStateHolder = gridStateHolder,
-                    isActive = page == pagerState.settledPage,
-                    sharedEnabled = page == pagerState.settledPage,
+                    isActive = isSettledPage,
+                    sharedEnabled = isSettledPage,
                     scrollTopRequest = scrollTopRequest,
                     onConsumeScrollTopRequest = onConsumeScrollTopRequest,
                     pendingGridScroll = pendingGridScroll,
@@ -896,23 +910,19 @@ private fun FeedGridPage(
  */
 @Composable
 internal fun ScrollEdgeFade(modifier: Modifier = Modifier, top: Boolean = true) {
+    val background = GlasmioTheme.colors.groupedBackground
+    val brush = remember(background, top) {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            if (top) {
+                listOf(background.copy(alpha = 0.88f), Color.Transparent)
+            } else {
+                listOf(Color.Transparent, background.copy(alpha = 0.88f))
+            },
+        )
+    }
     Box(
         modifier.fillMaxWidth().height(if (top) 120.dp else 110.dp)
-            .background(
-                androidx.compose.ui.graphics.Brush.verticalGradient(
-                    if (top) {
-                        listOf(
-                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.88f),
-                            Color.Transparent,
-                        )
-                    } else {
-                        listOf(
-                            Color.Transparent,
-                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.88f),
-                        )
-                    },
-                ),
-            ),
+            .background(brush),
     )
 }
 
@@ -1014,7 +1024,7 @@ private fun PostCard(
             }
         } else {
             if (FlickerProbe.enabled) {
-                LaunchedEffect(post.id) {
+                SideEffect {
                     FlickerProbe.cardState(post.id, FlickerProbe.ImgState.NO_PREVIEW)
                 }
             }
@@ -1066,7 +1076,10 @@ internal fun SearchPanel(
     onExecute: (List<String>) -> Unit,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
-    val tagState by tagData.state.collectAsStateWithLifecycle()
+    // 只订阅 readyVersion，不整表 collect 标签状态
+    val tagReadyVersion by remember(tagData) {
+        tagData.state.map { it.readyVersion }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = tagData.state.value.readyVersion)
     var suggestions by remember { mutableStateOf<List<TagSuggestion>>(emptyList()) }
     var suggestError by remember { mutableStateOf<String?>(null) }
     // 相关标签：空+unknown = 超时未知，不是没有相关标签
@@ -1104,7 +1117,7 @@ internal fun SearchPanel(
             relatedUnknown = true
         }
     }
-    LaunchedEffect(input, tagState.readyVersion) {
+    LaunchedEffect(input, tagReadyVersion) {
         val query = input.trim()
         if (query.isEmpty()) {
             suggestions = emptyList()
@@ -1346,15 +1359,19 @@ fun SettingsScreen(
     val context = LocalContext.current
     val ioScope = androidx.compose.runtime.rememberCoroutineScope()
     // 登录验证状态在 ViewModel：关设置页不取消在途验证
-    val vmState by vm.uiState.collectAsStateWithLifecycle()
+    // 只订阅登录验证两字段，不整表 collect UiState
+    val verifying by remember(vm) {
+        vm.uiState.map { it.loginVerifying }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.uiState.value.loginVerifying)
+    val loginError by remember(vm) {
+        vm.uiState.map { it.loginError }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.uiState.value.loginError)
     val tagState by tagData.state.collectAsStateWithLifecycle()
-    val verifying = vmState.loginVerifying
-    val loginError = vmState.loginError
     var usernameInput by rememberSaveable { mutableStateOf("") }
     var apiKeyInput by remember { mutableStateOf("") }
     // 登录成功后清掉输入框里的 API key（凭据只进加密存储）
-    LaunchedEffect(loginName) {
-        if (loginName != null) apiKeyInput = ""
+    SideEffect {
+        if (loginName != null && apiKeyInput.isNotEmpty()) apiKeyInput = ""
     }
     val colors = GlasmioTheme.colors
 
@@ -1519,7 +1536,10 @@ fun SettingsScreen(
                     showDisclosure = false,
                 )
                 GlasmioListRow("更新时间", detail = tagState.updatedAtText, showDisclosure = false)
-                GlasmioListRow("占用空间", detail = tagData.databaseSizeText(), showDisclosure = false)
+                val databaseSizeText by produceState(initialValue = "…", tagData) {
+                    value = withContext(Dispatchers.IO) { tagData.databaseSizeText() }
+                }
+                GlasmioListRow("占用空间", detail = databaseSizeText, showDisclosure = false)
                 GlasmioListRow(
                     if (tagState.busy) "更新中…" else "检查更新",
                     titleColor = if (tagState.busy) colors.secondaryContent else colors.accent,
@@ -1532,7 +1552,9 @@ fun SettingsScreen(
             )
 
             Section("崩溃日志") {
-                val crashCount = remember { CrashLog.count(context) }
+                val crashCount by produceState(initialValue = 0, context) {
+                    value = withContext(Dispatchers.IO) { CrashLog.count(context) }
+                }
                 GlasmioListRow(
                     "崩溃日志",
                     detail = if (crashCount == 0) "无" else "$crashCount 条",
@@ -1609,10 +1631,12 @@ internal fun BlacklistScreen(
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val colors = GlasmioTheme.colors
-    val tagState by tagData.state.collectAsStateWithLifecycle()
+    val tagReadyVersion by remember(tagData) {
+        tagData.state.map { it.readyVersion }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = tagData.state.value.readyVersion)
     var blacklistInput by rememberSaveable { mutableStateOf("") }
     var blacklistInfos by remember { mutableStateOf<Map<String, TagInfo>>(emptyMap()) }
-    LaunchedEffect(blacklistTags, tagState.readyVersion) {
+    LaunchedEffect(blacklistTags, tagReadyVersion) {
         blacklistInfos = if (blacklistTags.isEmpty()) emptyMap() else withContext(Dispatchers.IO) {
             runCatchingCancellable { tagData.lookup(blacklistTags.toList()) }.getOrDefault(emptyMap())
         }
@@ -1693,7 +1717,8 @@ internal fun BlacklistScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        for (tag in blacklistTags.sorted()) {
+                        val sortedBlacklist = remember(blacklistTags) { blacklistTags.sorted() }
+                        for (tag in sortedBlacklist) {
                             key(tag) {
                                 BlacklistChip(
                                     label = blacklistInfos[tag]?.zh
@@ -1730,9 +1755,15 @@ internal fun LogScreen(
     val clipboard = androidx.compose.ui.platform.LocalClipboard.current
     val ioScope = androidx.compose.runtime.rememberCoroutineScope()
         val isCrash = kind == "crash"
-        val logText = remember(kind) {
-            if (isCrash) CrashLog.latestText(context).orEmpty() else FlickerProbe.report()
+        // 日志全文在 IO 线程读（produceState），组合期不读文件；
+        // 加载中显示占位行，操作按钮等文本就绪后可用
+        val loadedLogText by produceState<String?>(initialValue = null, kind, context) {
+            value = withContext(Dispatchers.IO) {
+                if (isCrash) CrashLog.latestText(context).orEmpty()
+                else FlickerProbe.report()
+            }
         }
+        val logText = loadedLogText.orEmpty()
         val logLines = remember(logText) { logText.lines() }
         Box(Modifier.fillMaxSize().background(colors.groupedBackground)) {
             Column(Modifier.fillMaxSize()) {
@@ -1791,15 +1822,20 @@ internal fun LogScreen(
                     ) { Text("分享") }
                     GlasmioButton(
                         onClick = {
-                            if (isCrash) CrashLog.clear(context)
-                            else FlickerProbe.clear()
-                            onBack()
+                            ioScope.launch {
+                                withContext(Dispatchers.IO) {
+                                    if (isCrash) CrashLog.clear(context)
+                                    else FlickerProbe.clear()
+                                }
+                                onBack()
+                            }
                         },
                         size = GlasmioButtonSize.Small,
                     ) { Text("清空") }
                 }
                 Text(
-                    "共 ${logText.length} 字 / ${logLines.size} 行，复制为全文",
+                    if (loadedLogText == null) "加载中…"
+                    else "共 ${logText.length} 字 / ${logLines.size} 行，复制为全文",
                     color = colors.secondaryContent,
                     style = GlasmioTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
@@ -1913,8 +1949,13 @@ private fun SavedSearchSection(
     gridBottomPadding: androidx.compose.ui.unit.Dp,
 ) {
     // 角标读 Room，检查限频 5 分钟（repository 内），进收藏页不反复请求
-    LaunchedEffect(savedSearches, loginName) {
-        if (savedSearches.isNotEmpty()) onCheckBadges()
+    var prevBadgeKey by remember { mutableStateOf<Pair<List<String>, String?>?>(null) }
+    SideEffect {
+        val badgeKey = savedSearches to loginName
+        if (prevBadgeKey != badgeKey) {
+            prevBadgeKey = badgeKey
+            if (savedSearches.isNotEmpty()) onCheckBadges()
+        }
     }
     FavLazyListPage(
         scrollKey = "${HomeTab.FAV.name}\nsaved-lazy",
@@ -2006,11 +2047,15 @@ private fun FavoriteGroupManageSection(
     var renamingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var renameInput by rememberSaveable { mutableStateOf("") }
     // 改名在 ViewModel 执行；成功信号回来退出改名态，切页不丢
-    val vmState by vm.uiState.collectAsStateWithLifecycle()
-    LaunchedEffect(vmState.groupRenamedId) {
-        val renamedId = vmState.groupRenamedId ?: return@LaunchedEffect
-        if (renamingId == renamedId) renamingId = null
-        vm.consumeGroupRenamed(renamedId)
+    val groupRenamedId by remember(vm) {
+        vm.uiState.map { it.groupRenamedId }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = vm.uiState.value.groupRenamedId)
+    SideEffect {
+        val renamedId = groupRenamedId
+        if (renamedId != null) {
+            if (renamingId == renamedId) renamingId = null
+            vm.consumeGroupRenamed(renamedId)
+        }
     }
     FavLazyListPage(
         scrollKey = "${HomeTab.FAV.name}\ngroups-lazy",

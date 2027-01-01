@@ -222,17 +222,24 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        FlickerProbe.enabled = Prefs(this).flickerProbeEnabled
         // JankStats 只在探针开时挂载/跟踪（关时零帧回调成本）；
         // 设置页开关经 onEnabledChange 同步启停
         FlickerProbe.onEnabledChange = { enabled -> updateJankStats(enabled) }
-        updateJankStats(FlickerProbe.enabled)
         // 通知权限 launcher 在根组合 rememberLauncherForActivityResult
         // 注册（生命周期与组合一致），不在此静态持有
         showCrashDialogIfNeeded()
-        setContent {
-            GlasmioTheme(isDark = isSystemInDarkTheme()) {
-                AppRoot(this, viewModel)
+        // 冷启动 Prefs 在 IO 线程预载后才 setContent：主线程不
+        // runBlocking 等 DataStore/Keystore，等待期系统 splash
+        // 覆盖（首帧即完整状态，不闪默认登录态/筛选/排序）
+        lifecycleScope.launch {
+            Prefs.preload(this@MainActivity)
+            if (isFinishing || isDestroyed) return@launch
+            FlickerProbe.enabled = Prefs(this@MainActivity).flickerProbeEnabled
+            updateJankStats(FlickerProbe.enabled)
+            setContent {
+                GlasmioTheme(isDark = isSystemInDarkTheme()) {
+                    AppRoot(this@MainActivity, viewModel)
+                }
             }
         }
     }
@@ -342,14 +349,14 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
     val settingsScrollState = rememberScrollState()
     // 收藏操作触感：结果可能在查看器已关时到达，根层常驻消费
     val haptics = rememberHaptics()
-    LaunchedEffect(state.favHaptic) {
+    SideEffect {
         when (state.favHaptic) {
             FavHaptic.CONFIRM -> haptics.confirm()
             FavHaptic.TICK -> haptics.tick()
             FavHaptic.REJECT -> haptics.reject()
-            null -> return@LaunchedEffect
+            null -> Unit
         }
-        vm.consumeFavHaptic()
+        if (state.favHaptic != null) vm.consumeFavHaptic()
     }
     // 通知权限官方接法：根组合 rememberLauncherForActivityResult
     // 注册，请求动作交给 ViewModel（下载/更新触发时调用），
@@ -1079,17 +1086,19 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             // demo 靠 scrollEdgeContentFade 把顶栏下内容淡向背景色；
                             // 这里等价用背景色渐变罩，保证文字对比度
                             .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        GlasmioTheme.colors.groupedBackground.copy(alpha = 0.72f),
-                                        GlasmioTheme.colors.groupedBackground.copy(alpha = 0.45f),
-                                        GlasmioTheme.colors.groupedBackground.copy(alpha = 0f),
-                                    ),
-                                ),
+                                remember(GlasmioTheme.colors.groupedBackground) {
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.72f),
+                                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.45f),
+                                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0f),
+                                        ),
+                                    )
+                                },
                             ),
                     )
                 }
-                Box(Modifier.onSizeChanged { topChromeHeightPx = it.height }) {
+                Box(Modifier.onSizeChanged { if (topChromeHeightPx != it.height) topChromeHeightPx = it.height }) {
             HomeTopChrome(
                 isSearch = feed.query.isSearch,
                 searchTitle = displayQueryZh(feed.query.title, searchTagInfos),
