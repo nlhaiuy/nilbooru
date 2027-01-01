@@ -12,7 +12,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.draw.rotate
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -33,7 +32,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -69,6 +69,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -212,6 +213,36 @@ private object VideoCache {
             .setCache(get(context))
             .setUpstreamDataSourceFactory(OkHttpDataSource.Factory(Http.client))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+}
+
+/**
+ * fitted 矩形布局：内容按宽高比在约束内最大内接、居中。
+ * 尺寸计算在 Layout 阶段完成（官方 Modifier.layout/Layout 接法），
+ * 替代 BoxWithConstraints 子组合；共享转场节点即内容节点，
+ * 形变边界仍是图片 fitted 矩形。
+ */
+@Composable
+private fun FittedLayout(
+    aspect: Float,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(content = content, modifier = modifier) { measurables, constraints ->
+        val maxW = constraints.maxWidth
+        val maxH = constraints.maxHeight
+        var fittedW = maxW
+        var fittedH = (fittedW / aspect).toInt().coerceAtLeast(1)
+        if (fittedH > maxH) {
+            fittedH = maxH
+            fittedW = (fittedH * aspect).toInt().coerceAtLeast(1)
+        }
+        val placeable = measurables.first().measure(
+            Constraints.fixed(fittedW, fittedH),
+        )
+        layout(maxW, maxH) {
+            placeable.place((maxW - fittedW) / 2, (maxH - fittedH) / 2)
+        }
+    }
 }
 
 /** 查看器纵向拖拽锚点：上滑详情 / 静止 / 下滑关闭。 */
@@ -442,24 +473,31 @@ fun ViewerScreen(
                 ),
             ),
     ) {
-        Box(Modifier.fillMaxSize()) {
         // 采样源内容内禁用玻璃控件（采样自己=递归绘制闪退）
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = pagerScrollEnabled,
+            // 页 key 用帖 id（占位未加载时用负下标兜底，与正 id 不撞）：
+            // 列表刷新/插入时页状态跟帖走，不跟下标走
+            key = { page -> pagingItems.peekOrNull(page)?.id ?: -(page + 1L) },
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             // 读下标触发 Paging 预取下一页；刷新失效瞬间可能为 null，跳过该页
             val post = pagingItems[page] ?: return@HorizontalPager
-            // 节点定为图片 fitted 矩形：形变边界即图片边界，不形变全屏容器
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val aspect = post.aspect
-                val fittedW = minOf(maxWidth, maxHeight * aspect)
-                val fittedH = fittedW / aspect
-                var modifier: Modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(fittedW, fittedH)
-                if (sharedEnabled && page == pagerState.settledPage) {
+            // 当前/停稳判定走 derivedStateOf：滑动中 currentPage 每帧
+            // 变化只在布尔翻转时失效本页，不整页重组
+            val isCurrent by remember(page, pagerState) {
+                derivedStateOf { pagerState.currentPage == page }
+            }
+            val isSettled by remember(page, pagerState) {
+                derivedStateOf { pagerState.settledPage == page }
+            }
+            // 节点定为图片 fitted 矩形：形变边界即图片边界，不形变全屏容器。
+            // fitted 尺寸在 Layout 阶段由约束算（自定义 Layout），
+            // 不用 BoxWithConstraints 子组合（每页热路径）
+            FittedLayout(aspect = post.aspect, modifier = Modifier.fillMaxSize()) {
+                var modifier: Modifier = Modifier.fillMaxSize()
+                if (sharedEnabled && isSettled) {
                     modifier = with(sharedScope) {
                         modifier.sharedElement(
                             rememberSharedContentState("post-${post.id}"),
@@ -480,7 +518,7 @@ fun ViewerScreen(
                     when {
                         post.isVideo -> VideoPage(
                             post = post,
-                            isCurrent = page == pagerState.currentPage,
+                            isCurrent = isCurrent,
                             chromeVisible = chromeVisible,
                             muted = videoMuted,
                             onMutedChange = { value ->
@@ -489,19 +527,19 @@ fun ViewerScreen(
                             },
                             onTap = { chromeVisible = !chromeVisible },
                             controls = videoControls,
-                            onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
+                            onZoomedOutChange = { if (isCurrent) pagerScrollEnabled = it },
                         )
                         post.isGif -> GifPage(
                             post = post,
-                            isCurrent = page == pagerState.currentPage,
+                            isCurrent = isCurrent,
                             onTap = { chromeVisible = !chromeVisible },
-                            onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
+                            onZoomedOutChange = { if (isCurrent) pagerScrollEnabled = it },
                         )
                         post.isUgoira && originalPostId == post.id &&
-                            page == pagerState.currentPage -> UgoiraOriginalPage(
+                            isCurrent -> UgoiraOriginalPage(
                             post = post,
                             repository = repository,
-                            isCurrent = page == pagerState.currentPage,
+                            isCurrent = isCurrent,
                             onTap = { chromeVisible = !chromeVisible },
                             onPlaying = { originalDisplayed = true },
                             onError = { message ->
@@ -514,7 +552,7 @@ fun ViewerScreen(
                         post.isUgoira -> VideoPage(
                             post = post,
                             url = post.ugoiraWebmUrl,
-                            isCurrent = page == pagerState.currentPage,
+                            isCurrent = isCurrent,
                             chromeVisible = chromeVisible,
                             muted = videoMuted,
                             onMutedChange = { value ->
@@ -523,25 +561,24 @@ fun ViewerScreen(
                             },
                             onTap = { chromeVisible = !chromeVisible },
                             controls = videoControls,
-                            onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
+                            onZoomedOutChange = { if (isCurrent) pagerScrollEnabled = it },
                         )
                         else -> StaticPage(
                             post = post,
                             originalRequested = originalPostId == post.id,
                             onOriginalDisplayed = { displayed ->
-                                if (page == pagerState.settledPage) {
+                                if (isSettled) {
                                     originalDisplayed = displayed
                                 }
                             },
-                            isCurrent = page == pagerState.currentPage,
-                            isSettled = page == pagerState.settledPage,
+                            isCurrent = isCurrent,
+                            isSettled = isSettled,
                             onTap = { chromeVisible = !chromeVisible },
-                            onZoomedOutChange = { if (page == pagerState.currentPage) pagerScrollEnabled = it },
+                            onZoomedOutChange = { if (isCurrent) pagerScrollEnabled = it },
                         )
                     }
                 }
             }
-        }
         }
         }
 
@@ -601,70 +638,43 @@ fun ViewerScreen(
                             .padding(horizontal = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            (settledPost?.let { "#${it.id}" } ?: "") +
-                                "  ·  ${pagerState.currentPage + 1} / ${pagingItems.itemCount}",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
+                        ViewerPageLabel(
+                            postId = settledPost?.id,
+                            pagerState = pagerState,
+                            itemCount = pagingItems.itemCount,
                         )
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                // 视频控制条锚在屏幕底部（操作胶囊上方），不随 fitted 矩形跑到屏幕中间
-                val controlPlayer = videoControls.player
+                // 视频控制条锚在屏幕底部（操作胶囊上方），不随 fitted 矩形跑到屏幕中间；
+                // 进度读取下沉 VideoControlsHost，250ms tick 只重组控制条
                 if (settledPost?.let {
                         it.isVideo || (it.isUgoira && originalPostId != it.id)
-                    } == true && controlPlayer != null) {
-                    Box(
-                        Modifier.fillMaxWidth()
-                        .then(
-                            with(sharedScope) {
-                                with(animatedScope) {
-                                    Modifier
-                                        .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
-                                        .animateEnterExit(
-                                            enter = fadeIn(tween(150, delayMillis = 40)),
-                                            exit = fadeOut(tween(100)),
-                                        )
-                                }
-                            },
-                        )
-                            .padding(horizontal = 28.dp, vertical = 8.dp),
-                    ) {
-                        val progress = videoControls.progress
-                        val durationMs = progress?.durationMs?.takeIf { it > 0 } ?: 0L
-                        val positionMs = progress?.currentPositionMs?.coerceAtLeast(0L) ?: 0L
-                        VideoControlBar(
-                            isPlaying = videoControls.playPause?.showPlay == false,
-                            muted = videoMuted,
-                            fullscreen = videoFullscreen,
-                            positionMs = videoControls.scrubFraction
-                                ?.let { (it * durationMs).toLong() }
-                                ?: positionMs,
-                            durationMs = durationMs,
-                            fraction = videoControls.scrubFraction
-                                ?: if (durationMs > 0) {
-                                    positionMs.toFloat() / durationMs
-                                } else {
-                                    0f
+                    } == true) {
+                    VideoControlsHost(
+                        controls = videoControls,
+                        muted = videoMuted,
+                        fullscreen = videoFullscreen,
+                        onMuteToggle = {
+                            videoMuted = !videoMuted
+                            Prefs(context).videoMuted = videoMuted
+                        },
+                        onFullscreenToggle = { setVideoFullscreen(!videoFullscreen) },
+                        modifier = Modifier.fillMaxWidth()
+                            .then(
+                                with(sharedScope) {
+                                    with(animatedScope) {
+                                        Modifier
+                                            .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 1f)
+                                            .animateEnterExit(
+                                                enter = fadeIn(tween(150, delayMillis = 40)),
+                                                exit = fadeOut(tween(100)),
+                                            )
+                                    }
                                 },
-                            onPlayPause = { videoControls.playPause?.onClick() },
-                            onMuteToggle = {
-                                videoMuted = !videoMuted
-                                Prefs(context).videoMuted = videoMuted
-                            },
-                            onFullscreenToggle = { setVideoFullscreen(!videoFullscreen) },
-                            onScrub = { videoControls.scrubFraction = it },
-                            onScrubEnd = { fraction ->
-                                if (durationMs > 0) {
-                                    controlPlayer.seekTo((fraction * durationMs).toLong())
-                                }
-                                videoControls.scrubFraction = null
-                            },
-                        )
-                    }
+                            )
+                            .padding(horizontal = 28.dp, vertical = 8.dp),
+                    )
                 }
                 // 底部悬浮操作胶囊：规格直接取底栏 style 实测值
                 // （surfaceHeight/边距/bottomMargin+insets），与首页
@@ -936,8 +946,12 @@ private fun GifPage(
     onTap: () -> Unit,
     onZoomedOutChange: (Boolean) -> Unit,
 ) {
-    LaunchedEffect(isCurrent) {
-        if (isCurrent) onZoomedOutChange(true)
+    var prevIsCurrent by remember { mutableStateOf<Boolean?>(null) }
+    SideEffect {
+        if (prevIsCurrent != isCurrent) {
+            prevIsCurrent = isCurrent
+            if (isCurrent) onZoomedOutChange(true)
+        }
     }
     var loadFailed by remember(post.id) { mutableStateOf(false) }
     Box(
@@ -996,8 +1010,13 @@ private fun VideoPage(
     val context = LocalContext.current
     var showBuffering by remember(post.id) { mutableStateOf(false) }
 
-    LaunchedEffect(isCurrent) {
-        if (isCurrent) onZoomedOutChange(true)
+    // 非挂起同步改 keyed SideEffect（holder 记上次值，只在变化时跑）
+    var prevIsCurrent by remember { mutableStateOf<Boolean?>(null) }
+    SideEffect {
+        if (prevIsCurrent != isCurrent) {
+            prevIsCurrent = isCurrent
+            if (isCurrent) onZoomedOutChange(true)
+        }
     }
 
     // ExoPlayer 创建移出组合期：DisposableEffect（副作用期）建、
@@ -1012,10 +1031,7 @@ private fun VideoPage(
     // 播放器实例）。离页释放时也写入，翻回同帖续播。
     var savedPositionMs by rememberSaveable(post.id) { mutableStateOf(0L) }
     var savedPlayWhenReady by rememberSaveable(post.id) { mutableStateOf(true) }
-    DisposableEffect(post.id, isCurrent, url) {
-        if (!isCurrent || url == null) {
-            onDispose { }
-        } else {
+    if (isCurrent && url != null) DisposableEffect(post.id, url) {
             val created = ExoPlayer.Builder(context)
                 .setMediaSourceFactory(
                     DefaultMediaSourceFactory(context)
@@ -1050,7 +1066,6 @@ private fun VideoPage(
                 if (player === created) player = null
                 created.release()
             }
-        }
     }
     // 控制状态全走 Media3 官方状态持有者：播放/缓冲、进度
     // （tickInterval 250ms 媒体时钟对齐更新，替代手写轮询）、
@@ -1100,8 +1115,9 @@ private fun VideoPage(
             showBuffering = false
         }
     }
-    // 同步到屏幕级控制条（只当前页写持有者，离页清掉）
-    LaunchedEffect(player, playPauseState, progressState, isCurrent) {
+    // 同步到屏幕级控制条（只当前页写持有者，离页清掉）：
+    // 非挂起同步走 SideEffect，不分配协程
+    SideEffect {
         if (isCurrent) {
             controls.player = player
             controls.playPause = playPauseState
@@ -1199,6 +1215,67 @@ private fun VideoPage(
     }
 }
 
+
+/** 顶栏帖号+页码：currentPage 只在这里读，滑动不重组整个 chrome。 */
+@Composable
+private fun ViewerPageLabel(
+    postId: Long?,
+    pagerState: androidx.compose.foundation.pager.PagerState,
+    itemCount: Int,
+) {
+    Text(
+        (postId?.let { "#$it" } ?: "") + "  ·  ${pagerState.currentPage + 1} / $itemCount",
+        color = Color.White,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+    )
+}
+
+/**
+ * 视频控制条宿主：进度/播放状态（250ms tick）只在这里读，
+ * 重组范围限于控制条本身，不再整屏 chrome 重组（审计高优先3）。
+ */
+@OptIn(UnstableApi::class)
+@Composable
+private fun VideoControlsHost(
+    controls: VideoControls,
+    muted: Boolean,
+    fullscreen: Boolean,
+    onMuteToggle: () -> Unit,
+    onFullscreenToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val controlPlayer = controls.player ?: return
+    val progress = controls.progress
+    val durationMs = progress?.durationMs?.takeIf { it > 0 } ?: 0L
+    val positionMs = progress?.currentPositionMs?.coerceAtLeast(0L) ?: 0L
+    val scrub = controls.scrubFraction
+    Box(modifier) {
+        VideoControlBar(
+            isPlaying = controls.playPause?.showPlay == false,
+            muted = muted,
+            fullscreen = fullscreen,
+            positionMs = scrub?.let { (it * durationMs).toLong() } ?: positionMs,
+            durationMs = durationMs,
+            fraction = scrub ?: if (durationMs > 0) {
+                positionMs.toFloat() / durationMs
+            } else {
+                0f
+            },
+            onPlayPause = { controls.playPause?.onClick() },
+            onMuteToggle = onMuteToggle,
+            onFullscreenToggle = onFullscreenToggle,
+            onScrub = { controls.scrubFraction = it },
+            onScrubEnd = { fraction ->
+                if (durationMs > 0) {
+                    controlPlayer.seekTo((fraction * durationMs).toLong())
+                }
+                controls.scrubFraction = null
+            },
+        )
+    }
+}
 
 /** 视频控制条：播放/暂停、进度拖动、时长、静音，随查看器栏显隐。 */
 @Composable
@@ -1733,7 +1810,8 @@ private fun DetailDisclosureRow(
     expanded: Boolean,
     onToggle: () -> Unit,
 ) {
-    val rotation by animateFloatAsState(
+    // 旋转读数下沉 Draw 阶段（graphicsLayer lambda），动画帧不重组整行
+    val rotationState = animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
         label = "disclosureChevron",
     )
@@ -1765,7 +1843,7 @@ private fun DetailDisclosureRow(
         SfIcon(
             "chevron.right",
             contentDescription = if (expanded) "收起$title" else "展开$title",
-            modifier = Modifier.size(16.dp).rotate(rotation),
+            modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = rotationState.value },
             tint = GlasmioTheme.colors.tertiaryContent,
         )
     }
