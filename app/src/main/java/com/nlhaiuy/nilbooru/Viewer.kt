@@ -13,6 +13,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.SnapSpec
@@ -513,12 +515,15 @@ fun ViewerScreen(
                 // 匹配，翻页时只切开关不增删修饰符，避免共享节点
                 // 在切换帧注销/注册造成交接空帧。
                 val modifier = with(sharedScope) {
-                    Modifier.fillMaxSize().sharedElement(
+                    // 消融1：只换 sharedBounds，其余同正式版 232。
+                    Modifier.fillMaxSize().sharedBounds(
                         rememberSharedContentState(
                             "post-${post.id}",
                             config = sharedContentConfig(sharedEnabled && isSettled),
                         ),
                         animatedVisibilityScope = animatedScope,
+                        enter = EnterTransition.None,
+                        exit = ExitTransition.None,
                         boundsTransform = { initial, target ->
                             tween(
                                 if (target.width * target.height > initial.width * initial.height) {
