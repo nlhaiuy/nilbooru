@@ -24,10 +24,11 @@ android {
 
     targetProjectPath = ":app"
 
-    testOptions.managedDevices.devices {
-        create<com.android.build.api.dsl.ManagedVirtualDevice>("pixel6Api35") {
+    // AGP 9 DSL：localDevices（旧 devices 容器已移除），sdkVersion 取代 apiLevel
+    testOptions.managedDevices.localDevices {
+        create("pixel6Api35") {
             device = "Pixel 6"
-            apiLevel = 35
+            sdkVersion = 35
             systemImageSource = "aosp"
         }
     }
