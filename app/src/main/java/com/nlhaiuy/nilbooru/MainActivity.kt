@@ -839,6 +839,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     sharedScope = sharedScope,
                     animatedScope = LocalNavAnimatedContentScope.current,
                     transitionRunning = LocalNavAnimatedContentScope.current.transition.isRunning,
+                    sharedTargetPostId = s.viewerPostId,
                     onPostClick = { index -> openPost(index) },
                     filter = s.filter,
                     // 可见范围只写非快照 holder，滚动不触发根重组
