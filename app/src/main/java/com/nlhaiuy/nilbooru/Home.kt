@@ -6,6 +6,8 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -379,8 +381,17 @@ fun HomeScreen(
             }
         }
 
-        ScrollEdgeFade(Modifier.align(Alignment.TopCenter))
-        ScrollEdgeFade(Modifier.align(Alignment.BottomCenter), top = false)
+        // 渐隐罩进共享转场 overlay（z=0.5，飞行图之上、查看器
+        // 控件 z=1 之下）并随转场淡出/淡入：飞行图穿过顶/底
+        // 边缘时被罩正常淡掉，不在起飞/落地帧亮度跳变。
+        ScrollEdgeFade(
+            Modifier.align(Alignment.TopCenter),
+            sharedScope = sharedScope, animatedScope = animatedScope,
+        )
+        ScrollEdgeFade(
+            Modifier.align(Alignment.BottomCenter), top = false,
+            sharedScope = sharedScope, animatedScope = animatedScope,
+        )
 
     }
     }
@@ -958,8 +969,14 @@ private fun FeedGridPage(
  * 不拦触摸）。首页/设置/搜索页/黑名单子页统一用这一份，
  * 高度 120/110 为自估（声明），与顶栏渐进模糊带叠加使用。
  */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-internal fun ScrollEdgeFade(modifier: Modifier = Modifier, top: Boolean = true) {
+internal fun ScrollEdgeFade(
+    modifier: Modifier = Modifier,
+    top: Boolean = true,
+    sharedScope: SharedTransitionScope? = null,
+    animatedScope: AnimatedVisibilityScope? = null,
+) {
     val background = GlasmioTheme.colors.groupedBackground
     val brush = remember(background, top) {
         androidx.compose.ui.graphics.Brush.verticalGradient(
@@ -970,8 +987,25 @@ internal fun ScrollEdgeFade(modifier: Modifier = Modifier, top: Boolean = true) 
             },
         )
     }
+    // 有共享作用域时（图库页）罩子进 overlay 并随转场淡变，
+    // 时长与查看器容器淡变一致（打开退出 220 / 返回进入 170）；
+    // 无作用域的页面（搜索/设置/黑名单）保持页面层静态罩。
+    val overlayModifier = if (sharedScope != null && animatedScope != null) {
+        with(sharedScope) {
+            with(animatedScope) {
+                modifier
+                    .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 0.5f)
+                    .animateEnterExit(
+                        enter = fadeIn(tween(170)),
+                        exit = fadeOut(tween(220)),
+                    )
+            }
+        }
+    } else {
+        modifier
+    }
     Box(
-        modifier.fillMaxWidth().height(if (top) 120.dp else 110.dp)
+        overlayModifier.fillMaxWidth().height(if (top) 120.dp else 110.dp)
             .background(brush),
     )
 }

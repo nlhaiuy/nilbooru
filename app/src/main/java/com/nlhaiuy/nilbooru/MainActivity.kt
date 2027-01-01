@@ -1081,8 +1081,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         // 查看器/设置/搜索页打开时隐藏。
         AnimatedVisibility(
             visible = !viewerOpen && !settingsOpen && !searchPanelOpen,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(100)),
+            // 同步淡变：与查看器容器淡变一致（进170/退220），
+            // 栏与网格一起消失，不留图片透出的空窗
+            enter = fadeIn(tween(170)),
+            exit = fadeOut(tween(220)),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
             // 滚动边缘材质（demo: GlasmioPageBody topBarBlurProgress + scrollEdge state）：
@@ -1132,8 +1134,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
             gallerySearchTags != null && feed.query.isSearch
         AnimatedVisibility(
             visible = !viewerOpen && !searchPanelOpen && !showResultSearchBar,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(100)),
+            // 同步淡变：与查看器容器淡变一致（进170/退220），
+            // 栏与网格一起消失，不留图片透出的空窗
+            enter = fadeIn(tween(170)),
+            exit = fadeOut(tween(220)),
             // 底栏只吃 navigationBars insets（下方 windowInsetsPadding），
             // 不挂 imePadding：键盘升起时留在屏幕底被键盘盖住，
             // 与此前根部抬高+反向抵消的位置一致（声明）
@@ -1245,8 +1249,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         }
         AnimatedVisibility(
             visible = showResultSearchBar,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(100)),
+            // 同步淡变：与查看器容器淡变一致（进170/退220），
+            // 栏与网格一起消失，不留图片透出的空窗
+            enter = fadeIn(tween(170)),
+            exit = fadeOut(tween(220)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             val resultTags = gallerySearchTags.orEmpty()
@@ -1317,8 +1323,10 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         // 搜索打开：GlasmioSearchBar 在页底，已选标签作 tokens；位置按 demo inset 计算
         AnimatedVisibility(
             visible = !viewerOpen && searchPanelOpen,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(100)),
+            // 同步淡变：与查看器容器淡变一致（进170/退220），
+            // 栏与网格一起消失，不留图片透出的空窗
+            enter = fadeIn(tween(170)),
+            exit = fadeOut(tween(220)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             GlasmioSearchBar(
