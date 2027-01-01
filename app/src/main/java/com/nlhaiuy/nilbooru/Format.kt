@@ -2,6 +2,7 @@ package com.nlhaiuy.nilbooru
 
 import android.content.Context
 import android.icu.number.Notation
+import android.icu.number.LocalizedNumberFormatter
 import android.icu.number.NumberFormatter
 import android.text.format.DateUtils
 import android.text.format.Formatter
@@ -37,8 +38,8 @@ fun formatElapsed(ms: Long): String =
 
 // 格式化器按 locale 缓存复用（ICU NumberFormatter/DateTimeFormatter
 // 均不可变线程安全），不在每次重组/调用时新建
-private val countFormatters = mutableMapOf<Locale, NumberFormatter.LocalizedNumberFormatter>()
-private fun countFormatter(locale: Locale): NumberFormatter.LocalizedNumberFormatter =
+private val countFormatters = mutableMapOf<Locale, LocalizedNumberFormatter>()
+private fun countFormatter(locale: Locale): LocalizedNumberFormatter =
     synchronized(countFormatters) {
         countFormatters.getOrPut(locale) {
             NumberFormatter.withLocale(locale).notation(Notation.compactShort())

@@ -1064,6 +1064,16 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         }
         }
         GlasmioBackdropProvider(chromeBackdrop) {
+        val groupedBackground = GlasmioTheme.colors.groupedBackground
+        val topChromeFadeBrush = remember(groupedBackground) {
+            Brush.verticalGradient(
+                listOf(
+                    groupedBackground.copy(alpha = 0.72f),
+                    groupedBackground.copy(alpha = 0.45f),
+                    groupedBackground.copy(alpha = 0f),
+                ),
+            )
+        }
         // 首页顶栏在 chrome 层：标题纯文字（iOS 26），分段/返回钮采样页面录制真折射。
         // 查看器/设置/搜索页打开时隐藏。
         AnimatedVisibility(
@@ -1085,17 +1095,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                             .progressiveBlurBackdrop(chromeBackdrop, progress = 1f)
                             // demo 靠 scrollEdgeContentFade 把顶栏下内容淡向背景色；
                             // 这里等价用背景色渐变罩，保证文字对比度
-                            .background(
-                                remember(GlasmioTheme.colors.groupedBackground) {
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.72f),
-                                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0.45f),
-                                            GlasmioTheme.colors.groupedBackground.copy(alpha = 0f),
-                                        ),
-                                    )
-                                },
-                            ),
+                            .background(topChromeFadeBrush),
                     )
                 }
                 Box(Modifier.onSizeChanged { if (topChromeHeightPx != it.height) topChromeHeightPx = it.height }) {
