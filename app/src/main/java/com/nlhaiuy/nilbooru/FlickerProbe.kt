@@ -1,7 +1,9 @@
 package com.nlhaiuy.nilbooru
 
 import android.content.Context
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.metrics.performance.FrameData
 import java.time.Instant
 import java.time.ZoneId
@@ -28,6 +30,40 @@ import kotlin.math.abs
  * 真实绘制帧（不像 Choreographer 回调自激发生成帧），静态
  * 窗口帧数少是如实记录。结果在设置里看/复制。
  */
+/**
+ * 跳列消融开关（测试版）：一次装好、组合翻着测。
+ * fixedColumns=Fixed(2) 代替 Adaptive；noFooter=去掉
+ * FullLine footer；noShared=卡片不挂 sharedBounds；
+ * staticData=静态快照列表代替 Paging。
+ */
+object Ablation {
+    var fixedColumns by mutableStateOf(false)
+    var noFooter by mutableStateOf(false)
+    var noShared by mutableStateOf(false)
+    var staticData by mutableStateOf(false)
+    var jumpAlert by mutableStateOf<String?>(null)
+    var jumpAlertAt by mutableStateOf(0L)
+    var jumpTotal by mutableStateOf(0)
+
+    fun load(mask: Int) {
+        fixedColumns = mask and 1 != 0
+        noFooter = mask and 2 != 0
+        noShared = mask and 4 != 0
+        staticData = mask and 8 != 0
+    }
+
+    fun mask(): Int =
+        (if (fixedColumns) 1 else 0) or (if (noFooter) 2 else 0) or
+            (if (noShared) 4 else 0) or (if (staticData) 8 else 0)
+
+    fun combo(): String = buildString {
+        append(if (fixedColumns) "Fixed2" else "Adaptive")
+        if (noFooter) append("+无footer")
+        if (noShared) append("+无共享")
+        if (staticData) append("+静态")
+    }
+}
+
 object FlickerProbe {
     private val TIME_FMT: DateTimeFormatter =
         DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
@@ -188,8 +224,18 @@ object FlickerProbe {
             if (card.visible && card.column >= 0 && column >= 0 && card.column != column) {
                 scrollLogLine(
                     "换列 post=$postId 列${card.column}->列$column " +
-                        "x=${card.xPx}->${xPx}px y=${yPx}px index=$scrollIndex 条目=$itemCount",
+                        "x=${card.xPx}->${xPx}px y=${yPx}px index=$scrollIndex 条目=$itemCount 组合=${Ablation.combo()}",
                 )
+                // 跳列当场提醒：只在滚动中，2 秒内合并
+                if (scrolling) {
+                    Ablation.jumpTotal++
+                    val now = System.currentTimeMillis()
+                    if (now - Ablation.jumpAlertAt > 2000) {
+                        Ablation.jumpAlertAt = now
+                        Ablation.jumpAlert =
+                            "跳列！累计 ${Ablation.jumpTotal} 次 · ${Ablation.combo()} · index=$scrollIndex"
+                    }
+                }
             }
             card.column = column
             card.xPx = xPx

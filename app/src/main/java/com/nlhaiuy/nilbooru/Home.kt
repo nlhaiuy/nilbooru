@@ -830,7 +830,7 @@ private fun FeedGridPage(
             LazyVerticalStaggeredGrid(
                 // 列数自适应：最小格宽 160dp（自估，竖屏手机 2 列、
                 // 横屏/平板自动增列），不再写死 2 列
-                columns = StaggeredGridCells.Adaptive(160.dp),
+                columns = if (Ablation.fixedColumns) StaggeredGridCells.Fixed(2) else StaggeredGridCells.Adaptive(160.dp),
                 state = gridState,
                 contentPadding = PaddingValues(
                     start = 8.dp,
@@ -877,9 +877,33 @@ private fun FeedGridPage(
                         }
                     }
                 }
-                // Paging 官方 itemKey/itemContentType：真实项以 post.id
-                // 为稳定键，占位项（null）由官方工厂生成占位键
-                items(
+                // 消融：静态快照代替 Paging（冻结已加载帖子）
+                if (Ablation.staticData) {
+                    val snapshot = pagingItems.itemSnapshotList.items
+                    items(
+                        count = snapshot.size,
+                        key = { snapshot[it].id },
+                        contentType = { "post" },
+                    ) { index ->
+                        val post = snapshot[index]
+                        PostCard(
+                            post = post,
+                            sharedScope = sharedScope,
+                            animatedScope = animatedScope,
+                            sharedEnabled = sharedEnabled && !Ablation.noShared,
+                            context = cardContext,
+                            screenWidthDp = cardScreenWidthDp,
+                            density = cardDensity,
+                            elevatedBackground = cardElevatedBackground,
+                            secondaryContent = cardSecondaryContent,
+                            bodySmall = cardBodySmall,
+                            labelSmall = cardLabelSmall,
+                            onClick = {
+                                if (!transitionRunning && isActive) onPostClick(index)
+                            },
+                        )
+                    }
+                } else items(
                     count = pagingItems.itemCount,
                     key = pagingItems.itemKey { it.id },
                     contentType = pagingItems.itemContentType { "post" },
@@ -891,7 +915,7 @@ private fun FeedGridPage(
                             post = post,
                             sharedScope = sharedScope,
                             animatedScope = animatedScope,
-                            sharedEnabled = sharedEnabled,
+                            sharedEnabled = sharedEnabled && !Ablation.noShared,
                             context = cardContext,
                             screenWidthDp = cardScreenWidthDp,
                             density = cardDensity,
@@ -907,7 +931,7 @@ private fun FeedGridPage(
                         )
                     }
                 }
-                if (pagingItems.itemCount > 0) {
+                if (pagingItems.itemCount > 0 && !Ablation.noFooter) {
                     item(span = StaggeredGridItemSpan.FullLine, key = "footer", contentType = "footer") {
                         Box(
                             Modifier.fillMaxWidth().padding(vertical = 16.dp),
@@ -1695,6 +1719,31 @@ fun SettingsScreen(
                     },
                 )
             }
+            Section("跳列消融（测试版）") {
+                @Composable
+                fun AblationSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+                    GlasmioSwitchPreference(
+                        title = { Text(title) },
+                        checked = checked,
+                        onCheckedChange = {
+                            onChange(it)
+                            Prefs(context).ablationMask = Ablation.mask()
+                            Ablation.jumpTotal = 0
+                        },
+                        switchContentDescription = title,
+                    )
+                }
+                AblationSwitch("Fixed(2) 列（关=Adaptive160）", Ablation.fixedColumns) { Ablation.fixedColumns = it }
+                AblationSwitch("去掉 footer", Ablation.noFooter) { Ablation.noFooter = it }
+                AblationSwitch("卡片不挂共享转场", Ablation.noShared) { Ablation.noShared = it }
+                AblationSwitch("静态数据（不用 Paging）", Ablation.staticData) { Ablation.staticData = it }
+                GlasmioListRow(
+                    "跳列累计",
+                    detail = "${Ablation.jumpTotal} 次 · ${Ablation.combo()}",
+                    onClick = { Ablation.jumpTotal = 0 },
+                )
+            }
+            Footer("滚动中跳列会顶部横幅提醒并震动。翻开关后回图库滚一遍对比。")
             Footer("切 tab/排序/筛选时自动逐帧记录 1.5 秒：空帧、掉帧、图片加载/重载、高度变化、收藏表头。滑动瀑布流时记录 index 样本、条目数变化、卡片高度变化、append 起止，同一时间轴判读跳位。重按测试一并记录。关开关零记录。")
 
             Section("关于") {

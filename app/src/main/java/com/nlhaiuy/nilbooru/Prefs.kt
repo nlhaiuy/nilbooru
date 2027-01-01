@@ -8,6 +8,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.SharedPreferencesMigration
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -160,6 +161,14 @@ class Prefs(context: Context) {
             editAsync { it[KEY_FLICKER_PROBE_PREF] = value }
         }
 
+    /** 消融开关位掩码（测试版跳列排查，重启保留）。 */
+    var ablationMask: Int
+        get() = snapshot.ablationMask
+        set(value) {
+            updateSnapshot { it.copy(ablationMask = value) }
+            editAsync { it[KEY_ABLATION_PREF] = value }
+        }
+
     /** 视频静音偏好（默认静音，跨视频记住）。 */
     var videoMuted: Boolean
         get() = snapshot.videoMuted
@@ -209,6 +218,7 @@ class Prefs(context: Context) {
         val autoUpdate: Boolean = true,
         val videoMuted: Boolean = true,
         val flickerProbeEnabled: Boolean = true,
+        val ablationMask: Int = 0,
         val feedFilter: FeedFilter = FeedFilter(),
         val gallerySort: GallerySort? = null,
     )
@@ -233,6 +243,7 @@ class Prefs(context: Context) {
         private val KEY_AUTO_UPDATE_PREF = booleanPreferencesKey(KEY_AUTO_UPDATE)
         private val KEY_VIDEO_MUTED_PREF = booleanPreferencesKey(KEY_VIDEO_MUTED)
         private val KEY_FLICKER_PROBE_PREF = booleanPreferencesKey(KEY_FLICKER_PROBE)
+        private val KEY_ABLATION_PREF = intPreferencesKey("ablation_mask")
         private val KEY_FEED_FILTER_PREF = stringPreferencesKey(KEY_FEED_FILTER)
         private val KEY_GALLERY_SORT_PREF = stringPreferencesKey(KEY_GALLERY_SORT)
         private val KEY_FILTER_RATING = stringPreferencesKey("filter_rating")
@@ -410,6 +421,7 @@ class Prefs(context: Context) {
                 autoUpdate = prefs[KEY_AUTO_UPDATE_PREF] ?: true,
                 videoMuted = prefs[KEY_VIDEO_MUTED_PREF] ?: true,
                 flickerProbeEnabled = prefs[KEY_FLICKER_PROBE_PREF] ?: true,
+                ablationMask = prefs[KEY_ABLATION_PREF] ?: 0,
                 feedFilter = feedFilter,
                 gallerySort = gallerySort,
             )

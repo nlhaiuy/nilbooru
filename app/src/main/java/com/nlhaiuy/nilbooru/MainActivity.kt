@@ -235,6 +235,7 @@ class MainActivity : ComponentActivity() {
             Prefs.preload(this@MainActivity)
             if (isFinishing || isDestroyed) return@launch
             FlickerProbe.enabled = Prefs(this@MainActivity).flickerProbeEnabled
+            Ablation.load(Prefs(this@MainActivity).ablationMask)
             updateJankStats(FlickerProbe.enabled)
             setContent {
                 GlasmioTheme(isDark = isSystemInDarkTheme()) {
@@ -1405,6 +1406,35 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     snackbarHostState.showSnackbar(
                         message = toastMessage,
                         duration = SnackbarDuration.Indefinite,
+                    )
+                }
+            }
+            // 跳列提醒横幅（测试版消融）：顶部红底，2.6 秒自消，带震动
+            val jumpAlert = Ablation.jumpAlert
+            val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+            LaunchedEffect(jumpAlert, Ablation.jumpAlertAt) {
+                if (jumpAlert != null) {
+                    haptics.performHapticFeedback(
+                        androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress,
+                    )
+                    kotlinx.coroutines.delay(2600)
+                    if (Ablation.jumpAlert == jumpAlert) Ablation.jumpAlert = null
+                }
+            }
+            if (jumpAlert != null) {
+                Box(
+                    Modifier.align(Alignment.TopCenter)
+                        .padding(top = contentPadding.calculateTopPadding() + 8.dp)
+                        .background(
+                            androidx.compose.ui.graphics.Color(0xFFD32F2F),
+                            RoundedCornerShape(50),
+                        )
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        jumpAlert,
+                        color = androidx.compose.ui.graphics.Color.White,
+                        style = GlasmioTheme.typography.bodySmall,
                     )
                 }
             }
