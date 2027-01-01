@@ -62,12 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.KeyboardActions
@@ -631,6 +626,22 @@ private fun FavLazyListPage(
     }
 }
 
+/** 探针 layoutInfo 派生采样（仅探针开时构造）。 */
+private data class ProbeCardLayout(
+    val postId: Long,
+    val lane: Int,
+    val xPx: Int,
+    val yPx: Int,
+    val heightPx: Int,
+)
+
+private data class ProbeScrollSample(
+    val first: Int,
+    val last: Int,
+    val scrolling: Boolean,
+    val cards: List<ProbeCardLayout>,
+)
+
 /**
  * 单个 feed 瀑布流页（图库排序页/收藏图片页/搜索单 feed 共用）：
  * 网格滚动状态经 SaveableStateHolder 按 scrollKey 保存/恢复；
@@ -659,22 +670,61 @@ private fun FeedGridPage(
 ) {
     gridStateHolder.SaveableStateProvider(scrollKey) {
         val gridState = rememberLazyStaggeredGridState()
-        // 探针滚动采样 + 可见范围上报：只有活动页，避免相邻页
-        // 滑入组合时覆盖活动页的滚动/可见记录
+        // 可见范围上报 + 探针采样：只有活动页，避免相邻页滑入
+        // 组合时覆盖活动页记录。可见范围写非快照 holder（关查看器
+        // 时读），滚动不触发重组。探针卡片可见/列/位置/高度全部
+        // 由 layoutInfo.visibleItemsInfo 派生（lane/offset/size），
+        // 每卡不再常挂 onGloballyPositioned/onSizeChanged 回调；
+        // 探针关时 snapshotFlow 只产出范围三元组，零卡片采样。
         LaunchedEffect(gridState, isActive) {
             if (!isActive) return@LaunchedEffect
-            snapshotFlow {
-                val visible = gridState.layoutInfo.visibleItemsInfo
-                val first = visible.firstOrNull()?.index ?: 0
-                val last = visible.lastOrNull()?.index ?: 0
-                Triple(first, last, gridState.isScrollInProgress)
-            }.collect { (first, last, scrolling) ->
-                FlickerProbe.scrolling = scrolling
-                FlickerProbe.scroll(
-                    gridState.firstVisibleItemIndex,
-                    gridState.firstVisibleItemScrollOffset,
-                )
-                onVisibleRangeChange(first..last)
+            var probeVisibleIds = emptySet<Long>()
+            try {
+                snapshotFlow {
+                    val visible = gridState.layoutInfo.visibleItemsInfo
+                    val first = visible.firstOrNull()?.index ?: 0
+                    val last = visible.lastOrNull()?.index ?: 0
+                    val cards = if (FlickerProbe.enabled) {
+                        visible.mapNotNull { info ->
+                            (info.key as? Long)?.let { id ->
+                                ProbeCardLayout(
+                                    id, info.lane,
+                                    info.offset.x, info.offset.y, info.size.height,
+                                )
+                            }
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    ProbeScrollSample(first, last, gridState.isScrollInProgress, cards)
+                }.collect { sample ->
+                    onVisibleRangeChange(sample.first..sample.last)
+                    if (FlickerProbe.enabled) {
+                        FlickerProbe.scrolling = sample.scrolling
+                        FlickerProbe.scroll(
+                            gridState.firstVisibleItemIndex,
+                            gridState.firstVisibleItemScrollOffset,
+                        )
+                        val nowIds = sample.cards.mapTo(HashSet()) { it.postId }
+                        for (goneId in probeVisibleIds - nowIds) {
+                            FlickerProbe.cardVisible(goneId, false)
+                        }
+                        for (card in sample.cards) {
+                            if (card.postId !in probeVisibleIds) {
+                                FlickerProbe.cardVisible(card.postId, true)
+                            }
+                            FlickerProbe.cardPosition(
+                                card.postId, card.lane, card.xPx, card.yPx,
+                            )
+                            FlickerProbe.cardHeight(card.postId, card.heightPx)
+                        }
+                        probeVisibleIds = nowIds
+                    } else if (probeVisibleIds.isNotEmpty()) {
+                        probeVisibleIds = emptySet()
+                    }
+                }
+            } finally {
+                FlickerProbe.clearVisibleCards()
             }
         }
         // 回顶请求只剩重按当前 tab（已在根动画回顶）：只执行
@@ -915,42 +965,13 @@ private fun PostCard(
             )
     }
 
-    // 闪烁探针图片层登记：可见性/高度/图片状态变化时写入，
-    // 离开组合注销；探针只在切换窗口逐帧采样聚合。
-    var probeVisible by remember(post.id) { mutableStateOf(false) }
-    val probeDensity = LocalDensity.current
-    val probeScreenHeightPx = with(probeDensity) {
-        LocalConfiguration.current.screenHeightDp.dp.toPx()
-    }
-    DisposableEffect(post.id) {
-        onDispose { FlickerProbe.cardGone(post.id) }
-    }
+    // 探针卡片可见/列/位置/高度由网格 layoutInfo 统一派生
+    // （FeedGridPage），每卡零常挂布局回调；图片状态仍走
+    // AsyncImage 回调（探针关时 cardState 首行返回零记录）。
     Box(
         Modifier
             .fillMaxWidth()
-            .aspectRatio(post.aspect)
-            .onSizeChanged { FlickerProbe.cardHeight(post.id, it.height) }
-            .onGloballyPositioned { coords ->
-                if (!FlickerProbe.enabled) return@onGloballyPositioned
-                val bounds = coords.boundsInWindow()
-                val visible = bounds.bottom > 0f &&
-                    bounds.top < probeScreenHeightPx && bounds.right > 0f
-                if (visible != probeVisible) {
-                    probeVisible = visible
-                    FlickerProbe.cardVisible(post.id, visible)
-                }
-                if (visible) {
-                    // 列号由 x 推导：网格左内边距 8dp、列间距 8dp，
-                    // 卡宽 bounds.width，列 = (x-8dp)/(卡宽+8dp) 取整
-                    val padPx = with(probeDensity) { 8.dp.toPx() }
-                    val column = ((bounds.left - padPx) / (bounds.width + padPx))
-                        .let { kotlin.math.round(it).toInt() }.coerceAtLeast(0)
-                    FlickerProbe.cardPosition(
-                        post.id, column,
-                        bounds.left.toInt(), bounds.top.toInt(),
-                    )
-                }
-            },
+            .aspectRatio(post.aspect),
     ) {
         Box(sharedModifier) {
         val gridUrl = post.gridUrl
@@ -992,8 +1013,10 @@ private fun PostCard(
                 }
             }
         } else {
-            LaunchedEffect(post.id) {
-                FlickerProbe.cardState(post.id, FlickerProbe.ImgState.NO_PREVIEW)
+            if (FlickerProbe.enabled) {
+                LaunchedEffect(post.id) {
+                    FlickerProbe.cardState(post.id, FlickerProbe.ImgState.NO_PREVIEW)
+                }
             }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(

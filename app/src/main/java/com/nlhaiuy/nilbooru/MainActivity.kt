@@ -223,9 +223,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         FlickerProbe.enabled = Prefs(this).flickerProbeEnabled
-        jankStats = androidx.metrics.performance.JankStats.createAndTrack(window) { frameData ->
-            FlickerProbe.onFrame(frameData)
-        }
+        // JankStats 只在探针开时挂载/跟踪（关时零帧回调成本）；
+        // 设置页开关经 onEnabledChange 同步启停
+        FlickerProbe.onEnabledChange = { enabled -> updateJankStats(enabled) }
+        updateJankStats(FlickerProbe.enabled)
         // 通知权限 launcher 在根组合 rememberLauncherForActivityResult
         // 注册（生命周期与组合一致），不在此静态持有
         showCrashDialogIfNeeded()
@@ -236,9 +237,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun updateJankStats(enabled: Boolean) {
+        if (enabled) {
+            if (jankStats == null) {
+                jankStats = androidx.metrics.performance.JankStats.createAndTrack(window) { frameData ->
+                    FlickerProbe.onFrame(frameData)
+                }
+            }
+            jankStats?.isTrackingEnabled = true
+        } else {
+            jankStats?.isTrackingEnabled = false
+        }
+    }
+
     override fun onResume() {
         super.onResume()
-        jankStats?.isTrackingEnabled = true
+        if (FlickerProbe.enabled) jankStats?.isTrackingEnabled = true
     }
 
     override fun onPause() {
@@ -514,7 +528,7 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
 
     fun closeViewer() {
         val targetIndex = latestState.viewerIndex
-        val range = latestState.lastVisibleRange
+        val range = vm.lastVisibleRange
         if (targetIndex in (range.first - 4)..(range.last + 4)) {
             // 落点缩略图在网格已组合范围内：共享形变落到对应缩略图
             vm.update { it.copy(sharedEnabled = true) }
@@ -820,11 +834,8 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
                     transitionRunning = LocalNavAnimatedContentScope.current.transition.isRunning,
                     onPostClick = { index -> openPost(index) },
                     filter = s.filter,
-                    onVisibleRangeChange = { range ->
-                        if (range != latestState.lastVisibleRange) {
-                            vm.update { it.copy(lastVisibleRange = range) }
-                        }
-                    },
+                    // 可见范围只写非快照 holder，滚动不触发根重组
+                    onVisibleRangeChange = { range -> vm.lastVisibleRange = range },
                     tagData = tagData,
                     savedSearches = entities.map { it.query },
                     savedSearchSeen = entities.mapNotNull { entity ->

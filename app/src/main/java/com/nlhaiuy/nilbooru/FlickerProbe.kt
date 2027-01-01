@@ -1,6 +1,7 @@
 package com.nlhaiuy.nilbooru
 
 import android.content.Context
+import androidx.compose.runtime.mutableStateOf
 import androidx.metrics.performance.FrameData
 import java.time.Instant
 import java.time.ZoneId
@@ -99,16 +100,33 @@ object FlickerProbe {
     }
     fun scrollLogCount(): Int = synchronized(scrollLog) { scrollLog.size }
 
-    /** 探针开关（设置页，Prefs 持久化）：关时 mark/登记全部零记录。 */
+    /**
+     * 探针开关（设置页，Prefs 持久化）：关时 mark/登记全部零记录。
+     * 快照状态背衬：组合层读 enabled 时订阅，开关切换只重组
+     * 读它的作用域（探针采样 effect/无预览登记），不靠常挂回调。
+     */
+    private val enabledState = mutableStateOf(true)
+
+    /** 开关变化监听（MainActivity 启停 JankStats 跟踪）。 */
     @Volatile
-    var enabled: Boolean = true
+    var onEnabledChange: ((Boolean) -> Unit)? = null
+
+    var enabled: Boolean
+        get() = enabledState.value
         set(value) {
-            field = value
+            if (enabledState.value == value) return
+            enabledState.value = value
             if (!value) {
                 clear()
                 synchronized(cards) { cards.clear(); headers.clear() }
             }
+            onEnabledChange?.invoke(value)
         }
+
+    /** 活动网格离开组合：可见卡登记全部失效，不留陈旧可见集。 */
+    fun clearVisibleCards() {
+        synchronized(cards) { cards.values.forEach { it.visible = false } }
+    }
 
     enum class ImgState { LOADING, SHOWN, ERROR, NO_PREVIEW }
 
@@ -152,7 +170,7 @@ object FlickerProbe {
         }
     }
 
-    /** 卡片是否与窗口相交（onGloballyPositioned，只在变化时调用）。 */
+    /** 卡片是否可见（网格 layoutInfo 派生，只在变化时调用）。 */
     fun cardVisible(postId: Long, visible: Boolean) {
         if (!enabled) return
         synchronized(cards) {
@@ -160,7 +178,7 @@ object FlickerProbe {
         }
     }
 
-    /** 可见卡位置（onGloballyPositioned）：列号/x/y 静默更新，
+    /** 可见卡位置（网格 layoutInfo 的 lane/offset 派生）：列号/x/y 静默更新，
      *  同一帖列号变化记换列事件进滑动时间轴，与条目数/append/
      *  高度变化同刻对照。不可见时不记，避免滚出回收误判换列。 */
     fun cardPosition(postId: Long, column: Int, xPx: Int, yPx: Int) {
@@ -179,7 +197,7 @@ object FlickerProbe {
         }
     }
 
-    /** 卡片高度（onSizeChanged）；同卡高度变了记一次布局跳动。 */
+    /** 卡片高度（网格 layoutInfo size 派生）；同卡高度变了记一次布局跳动。 */
     fun cardHeight(postId: Long, heightPx: Int) {
         if (!enabled || heightPx <= 0) return
         synchronized(cards) {

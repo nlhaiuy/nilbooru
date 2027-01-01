@@ -80,7 +80,6 @@ data class AppUiState(
     val viewerPostId: Long? = null,
     val sharedEnabled: Boolean = true,
     val pendingGridScroll: Int? = null,
-    val lastVisibleRange: IntRange = 0..0,
     val filterSheetOpen: Boolean = false,
     val toastMessage: String? = null,
     /** 仅显示用镜像；凭据唯一真相在 Prefs 加密存储，api_key 不进状态。 */
@@ -174,6 +173,14 @@ class AppViewModel(
 
     /** 查看器是否在栈顶（界面按回退栈同步）：只作自动安装时机门，不是导航状态。 */
     @Volatile var viewerActive: Boolean = false
+
+    /**
+     * 网格当前可见范围（活动页滚动时写、关查看器时读一次判落点）：
+     * 非快照普通 holder，不进 UiState——滚动每帧变化若走 StateFlow
+     * 会让根组合整树重组（性能审计高优先1）。不参与组合读取，
+     * 无需 snapshot/Flow。
+     */
+    @Volatile var lastVisibleRange: IntRange = 0..0
 
     val tagData = TagDataController(appContext, viewModelScope)
     val updater = UpdateController(
