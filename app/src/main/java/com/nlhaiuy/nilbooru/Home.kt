@@ -992,12 +992,14 @@ internal fun ScrollEdgeFade(
     // 无作用域的页面（搜索/设置/黑名单）保持页面层静态罩。
     val overlayModifier = if (sharedScope != null && animatedScope != null) {
         with(sharedScope) {
-            modifier
-                .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 0.5f)
-                .animateEnterExit(
-                    enter = fadeIn(tween(170)),
-                    exit = fadeOut(tween(220)),
-                )
+            with(animatedScope) {
+                modifier
+                    .renderInSharedTransitionScopeOverlay(zIndexInOverlay = 0.5f)
+                    .animateEnterExit(
+                        enter = fadeIn(tween(170)),
+                        exit = fadeOut(tween(220)),
+                    )
+            }
         }
     } else {
         modifier
