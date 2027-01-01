@@ -528,6 +528,10 @@ fun ViewerScreen(
                                 },
                             )
                         },
+                        // 点开飞行裁卡片圆角（进入端=查看器，飞行渲染
+                        // 进入端）；网格端不传、保持默认 ParentClip，
+                        // 返回飞行渲染网格端，靠其静态 clip(12dp)。
+                        clipInOverlayDuringTransition = OverlayClip(PostCardShape),
                     )
                 }
                 Box(modifier) {

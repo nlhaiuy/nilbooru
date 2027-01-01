@@ -132,7 +132,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-private val PostCardShape = RoundedCornerShape(12.dp)
+/** 瀑布流卡片圆角；查看器端点开飞行 OverlayClip 共用同一形状。 */
+internal val PostCardShape = RoundedCornerShape(12.dp)
 
 /**
  * 共享元素动态开关（官方 SharedContentConfig.isEnabled，asplayer
