@@ -753,7 +753,7 @@ private fun FeedGridPage(
                     val visible = gridState.layoutInfo.visibleItemsInfo
                     val first = visible.firstOrNull()?.index ?: 0
                     val last = visible.lastOrNull()?.index ?: 0
-                    val cards = if (FlickerProbe.enabled) {
+                    val cards = if (FlickerProbe.detectionActive) {
                         visible.mapNotNull { info ->
                             (info.key as? Long)?.let { id ->
                                 ProbeCardLayout(
@@ -768,7 +768,7 @@ private fun FeedGridPage(
                     ProbeScrollSample(first, last, gridState.isScrollInProgress, cards)
                 }.collect { sample ->
                     onVisibleRangeChange(sample.first..sample.last)
-                    if (FlickerProbe.enabled) {
+                    if (FlickerProbe.detectionActive) {
                         FlickerProbe.scrolling = sample.scrolling
                         FlickerProbe.scroll(
                             gridState.firstVisibleItemIndex,

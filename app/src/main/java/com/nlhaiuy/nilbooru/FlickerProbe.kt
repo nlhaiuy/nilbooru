@@ -150,6 +150,9 @@ object FlickerProbe {
     @Volatile
     var onEnabledChange: ((Boolean) -> Unit)? = null
 
+    /** 跳位检测：探针开，或任一消融开关开（消融不依赖探针）。 */
+    val detectionActive: Boolean get() = enabled || Ablation.mask() != 0
+
     var enabled: Boolean
         get() = enabledState.value
         set(value) {
@@ -211,7 +214,7 @@ object FlickerProbe {
 
     /** 卡片是否可见（网格 layoutInfo 派生，只在变化时调用）。 */
     fun cardVisible(postId: Long, visible: Boolean) {
-        if (!enabled) return
+        if (!detectionActive) return
         synchronized(cards) {
             cards.getOrPut(postId) { Card(ImgState.LOADING) }.visible = visible
         }
@@ -221,7 +224,7 @@ object FlickerProbe {
      *  同一帖列号变化记换列事件进滑动时间轴，与条目数/append/
      *  高度变化同刻对照。不可见时不记，避免滚出回收误判换列。 */
     fun cardPosition(postId: Long, column: Int, xPx: Int, yPx: Int) {
-        if (!enabled) return
+        if (!detectionActive) return
         synchronized(cards) {
             val card = cards.getOrPut(postId) { Card(ImgState.LOADING) }
             if (card.visible && card.column >= 0 && column >= 0 && card.column != column) {
@@ -251,7 +254,7 @@ object FlickerProbe {
 
     /** 同列上下窜：y 变化扣除整体滚动位移后的残差超阈值。 */
     fun positionJump(postId: Long, residualPx: Int) {
-        if (!enabled) return
+        if (!detectionActive) return
         scrollLogLine(
             "位置跳 post=$postId 残差=${residualPx}px index=$scrollIndex 条目=$itemCount 组合=${Ablation.combo()}",
         )
