@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -2627,13 +2628,134 @@ suspend fun copyLogText(
 
 /**
  * 裸网格消融页（测试版）：纯 LazyVerticalStaggeredGrid +
- * 静态帖子宽高比色块，无 pager/SaveableStateHolder/
- * PullToRefresh/contentPadding/图片加载/共享转场。
+ * 静态帖子宽高比色块。加回开关逐层套回正式结构
+ * （pager > holder > 下拉刷新 > 网格，padding/真卡在网格内），
+ * 哪层一开就跳，责任在哪层。backdrop 录制层本就在
+ * MainActivity 页面层内，裸网格已含，已排除。
  * 跳位检测与 FeedGridPage 同一套（lane + y 残差）。
  */
 @Composable
 internal fun BareGridOverlay(posts: List<Post>, onClose: () -> Unit) {
-    val gridState = rememberLazyStaggeredGridState()
+    Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
+        val grid: @Composable () -> Unit = {
+            val gridState = rememberLazyStaggeredGridState()
+            BareGridDetection(gridState)
+            val content: @Composable () -> Unit = {
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(2),
+                    state = gridState,
+                    contentPadding = if (Ablation.addPadding) {
+                        PaddingValues(start = 8.dp, end = 8.dp, top = 140.dp, bottom = 120.dp)
+                    } else {
+                        PaddingValues(0.dp)
+                    },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalItemSpacing = 8.dp,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(
+                        count = posts.size,
+                        key = { posts[it].id },
+                        contentType = { "post" },
+                    ) { index ->
+                        val post = posts[index]
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(post.aspect)
+                                .background(GlasmioTheme.colors.elevatedBackground),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (Ablation.addRealCard && post.gridUrl != null) {
+                                AsyncImage(
+                                    model = post.gridUrl,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Text("${post.id}", style = GlasmioTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
+            if (Ablation.addPull) {
+                GlasmioPullToRefreshBox(
+                    isRefreshing = false,
+                    onRefresh = {},
+                    modifier = Modifier.fillMaxSize(),
+                ) { content() }
+            } else {
+                content()
+            }
+        }
+        val withHolder: @Composable () -> Unit = {
+            if (Ablation.addHolder) {
+                val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+                holder.SaveableStateProvider("bare-grid") { grid() }
+            } else {
+                grid()
+            }
+        }
+        if (Ablation.addPager) {
+            val pagerState = androidx.compose.foundation.pager.rememberPagerState(
+                initialPage = 1,
+                pageCount = { 3 },
+            )
+            androidx.compose.foundation.pager.HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 0,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                if (page == 1) {
+                    withHolder()
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("页 $page", style = GlasmioTheme.typography.bodySmall)
+                    }
+                }
+            }
+        } else {
+            withHolder()
+        }
+        Column(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                .background(GlasmioTheme.colors.elevatedBackground)
+                .padding(top = 40.dp),
+        ) {
+            GlasmioSwitchPreference(
+                title = "加回 holder",
+                checked = Ablation.addHolder,
+                onCheckedChange = { Ablation.addHolder = it; Ablation.jumpTotal = 0 },
+            )
+            GlasmioSwitchPreference(
+                title = "加回 pager（中间页）",
+                checked = Ablation.addPager,
+                onCheckedChange = { Ablation.addPager = it; Ablation.jumpTotal = 0 },
+            )
+            GlasmioSwitchPreference(
+                title = "加回下拉刷新",
+                checked = Ablation.addPull,
+                onCheckedChange = { Ablation.addPull = it; Ablation.jumpTotal = 0 },
+            )
+            GlasmioSwitchPreference(
+                title = "加回 contentPadding",
+                checked = Ablation.addPadding,
+                onCheckedChange = { Ablation.addPadding = it; Ablation.jumpTotal = 0 },
+            )
+            GlasmioSwitchPreference(
+                title = "加回真实卡片图片",
+                checked = Ablation.addRealCard,
+                onCheckedChange = { Ablation.addRealCard = it; Ablation.jumpTotal = 0 },
+            )
+            GlasmioButton(onClick = onClose) {
+                Text("关闭裸网格（${posts.size} 条 · 累计 ${Ablation.jumpTotal}）")
+            }
+        }
+    }
+}
+
+@Composable
+private fun BareGridDetection(gridState: LazyStaggeredGridState) {
     LaunchedEffect(gridState) {
         var prevPos = emptyMap<Long, Pair<Int, Int>>()
         var prevIds = emptySet<Long>()
@@ -2667,33 +2789,5 @@ internal fun BareGridOverlay(posts: List<Post>, onClose: () -> Unit) {
         } finally {
             FlickerProbe.clearVisibleCards()
         }
-    }
-    Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
-        LazyVerticalStaggeredGrid(
-            columns = StaggeredGridCells.Fixed(2),
-            state = gridState,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalItemSpacing = 8.dp,
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            items(
-                count = posts.size,
-                key = { posts[it].id },
-                contentType = { "post" },
-            ) { index ->
-                val post = posts[index]
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(post.aspect)
-                        .background(GlasmioTheme.colors.elevatedBackground),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("${post.id}", style = GlasmioTheme.typography.bodySmall)
-                }
-            }
-        }
-        GlasmioButton(
-            onClick = onClose,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 48.dp),
-        ) { Text("关闭裸网格（${posts.size} 条）") }
     }
 }
