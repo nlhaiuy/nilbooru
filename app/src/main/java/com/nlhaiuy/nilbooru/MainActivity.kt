@@ -472,13 +472,13 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
         add(feedScrollKey)
         if (tab == HomeTab.GALLERY) {
             GallerySort.entries.forEach {
-                add("${HomeTab.GALLERY.name}\n${galleryQuery(it, filter).tagsQuery}")
+                add(feedScrollKey(HomeTab.GALLERY, galleryQuery(it, filter)))
             }
         }
         if (tab == HomeTab.FAV) {
-            add("${HomeTab.FAV.name}\n${favQuery(loginName ?: "").tagsQuery}")
-            add("${HomeTab.FAV.name}\ngroups-lazy")
-            add("${HomeTab.FAV.name}\nsaved-lazy")
+            add(feedScrollKey(HomeTab.FAV, favQuery(loginName ?: "")))
+            add("ROOT\n${HomeTab.FAV.name}\ngroups-lazy")
+            add("ROOT\n${HomeTab.FAV.name}\nsaved-lazy")
         }
     }
     LaunchedEffect(protectedScrollKeys) {

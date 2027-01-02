@@ -594,7 +594,7 @@ class AppViewModel(
     }
 
     fun feedScrollKey(tab: HomeTab, state: AppUiState = _uiState.value): String =
-        "${tab.name}\n${state.feedQueryFor(tab).tagsQuery}"
+        feedScrollKey(tab, state.feedQueryFor(tab))
 
     fun scrollFeedToTop(key: String, animate: Boolean = false) {
         FlickerProbe.retap("回顶请求发出 key=$key animate=$animate")
@@ -1077,3 +1077,12 @@ fun AppUiState.favFeedQuery(): FeedQuery =
 
 fun AppUiState.feedQueryFor(tab: HomeTab): FeedQuery =
     if (tab == HomeTab.FAV) favFeedQuery() else galleryFeedQuery()
+
+/**
+ * 滚动状态 key 带页面身份：根页与搜索页是同栈两个 NavEntry，
+ * 转场期间同屏组合，同一查询（如根页筛选 rating:g 与搜索
+ * rating:g）若共用「tab+查询串」key，两个 SaveableStateProvider
+ * 同 key 同屏直接崩溃。根/搜索分开后同查询各记各的位置。
+ */
+fun feedScrollKey(tab: HomeTab, query: FeedQuery): String =
+    "${if (query.isSearch) "SEARCH" else "ROOT"}\n${tab.name}\n${query.tagsQuery}"

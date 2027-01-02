@@ -2,6 +2,7 @@ package com.nlhaiuy.nilbooru
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -20,6 +21,13 @@ class SmallItemsTest {
     fun nextNotifyIdWrapsAtIntMax() {
         assertEquals(10_000, nextNotifyId(Int.MAX_VALUE))
         assertEquals(Int.MAX_VALUE, nextNotifyId(Int.MAX_VALUE - 1))
+    }
+
+    @Test
+    fun feedScrollKeySeparatesRootAndSearchSameQuery() {
+        val root = feedScrollKey(HomeTab.GALLERY, FeedQuery("rating:g", "", isSearch = false))
+        val search = feedScrollKey(HomeTab.GALLERY, FeedQuery("rating:g", "rating:g", isSearch = true))
+        assertNotEquals(root, search)
     }
 
     @Test

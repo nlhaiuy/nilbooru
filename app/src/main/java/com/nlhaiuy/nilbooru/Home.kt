@@ -360,7 +360,7 @@ fun HomeScreen(
                     // 与根层 feedScrollKey 同公式，回顶/落点请求照常执行
                     val items = if (tab == HomeTab.FAV) favItems else gallerySearchItems
                     FeedGridPage(
-                        scrollKey = "${tab.name}\n${feed.query.tagsQuery}",
+                        scrollKey = feedScrollKey(tab, feed.query),
                         pagingItems = items,
                         gridStateHolder = gridStateHolder,
                         isActive = true,
@@ -465,7 +465,7 @@ private fun GallerySortPager(
             derivedStateOf { pagerState.settledPage == page }
         }
         FeedGridPage(
-            scrollKey = "${HomeTab.GALLERY.name}\n${galleryQuery(pageSort, filter).tagsQuery}",
+            scrollKey = feedScrollKey(HomeTab.GALLERY, galleryQuery(pageSort, filter)),
             pagingItems = gallerySortItems.getValue(pageSort),
             gridStateHolder = gridStateHolder,
             // 停稳且排序状态已回写才算活动页：查看器读的活动
@@ -563,7 +563,7 @@ private fun FavSectionPager(
                     "收藏帖=${favItems.itemCount} 分组=${favGroups.size} 保存搜索=${savedSearches.size}",
                 )
                 FeedGridPage(
-                    scrollKey = "${HomeTab.FAV.name}\n${favQuery(loginName ?: "").tagsQuery}",
+                    scrollKey = feedScrollKey(HomeTab.FAV, favQuery(loginName ?: "")),
                     pagingItems = favItems,
                     gridStateHolder = gridStateHolder,
                     isActive = isSettledPage,
@@ -2055,7 +2055,7 @@ private fun SavedSearchSection(
         }
     }
     FavLazyListPage(
-        scrollKey = "${HomeTab.FAV.name}\nsaved-lazy",
+        scrollKey = "ROOT\n${HomeTab.FAV.name}\nsaved-lazy",
         gridStateHolder = gridStateHolder,
         gridTopPadding = gridTopPadding,
         gridBottomPadding = gridBottomPadding,
@@ -2155,7 +2155,7 @@ private fun FavoriteGroupManageSection(
         }
     }
     FavLazyListPage(
-        scrollKey = "${HomeTab.FAV.name}\ngroups-lazy",
+        scrollKey = "ROOT\n${HomeTab.FAV.name}\ngroups-lazy",
         gridStateHolder = gridStateHolder,
         gridTopPadding = gridTopPadding,
         gridBottomPadding = gridBottomPadding,
