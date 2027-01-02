@@ -48,6 +48,7 @@ object Ablation {
     var addPull by mutableStateOf(false)
     var addPadding by mutableStateOf(false)
     var addRealCard by mutableStateOf(false)
+    var deterministic by mutableStateOf(false)
     var jumpAlert by mutableStateOf<String?>(null)
     var jumpAlertAt by mutableStateOf(0L)
     var jumpTotal by mutableStateOf(0)
@@ -63,13 +64,14 @@ object Ablation {
         addPull = mask and 128 != 0
         addPadding = mask and 256 != 0
         addRealCard = mask and 512 != 0
+        deterministic = mask and 1024 != 0
     }
 
     fun mask(): Int =
         (if (fixedColumns) 1 else 0) or (if (noFooter) 2 else 0) or
             (if (noShared) 4 else 0) or (if (staticData) 8 else 0) or (if (bareGrid) 16 else 0) or (if (addHolder) 32 else 0) or
             (if (addPager) 64 else 0) or (if (addPull) 128 else 0) or
-            (if (addPadding) 256 else 0) or (if (addRealCard) 512 else 0)
+            (if (addPadding) 256 else 0) or (if (addRealCard) 512 else 0) or (if (deterministic) 1024 else 0)
 
     fun combo(): String = buildString {
         append(if (fixedColumns) "Fixed2" else "Adaptive")
@@ -82,6 +84,7 @@ object Ablation {
         if (addPull) append("+下拉")
         if (addPadding) append("+padding")
         if (addRealCard) append("+真卡")
+        if (deterministic) append("+确定性")
     }
 }
 

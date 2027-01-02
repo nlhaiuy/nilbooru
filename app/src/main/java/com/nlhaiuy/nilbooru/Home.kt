@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -844,7 +846,32 @@ private fun FeedGridPage(
             modifier = Modifier.fillMaxSize(),
             indicatorPadding = PaddingValues(top = gridTopPadding + 6.dp),
         ) {
-            LazyVerticalStaggeredGrid(
+            if (Ablation.deterministic) {
+                DeterministicWaterfall(
+                    scrollKey = scrollKey,
+                    pagingItems = pagingItems,
+                    isActive = isActive,
+                    sharedEnabled = sharedEnabled,
+                    scrollTopRequest = scrollTopRequest,
+                    onConsumeScrollTopRequest = onConsumeScrollTopRequest,
+                    pendingGridScroll = pendingGridScroll,
+                    onPendingGridScrollDone = onPendingGridScrollDone,
+                    sharedScope = sharedScope,
+                    animatedScope = animatedScope,
+                    transitionRunning = transitionRunning,
+                    onPostClick = onPostClick,
+                    onVisibleRangeChange = onVisibleRangeChange,
+                    gridTopPadding = gridTopPadding,
+                    gridBottomPadding = gridBottomPadding,
+                    cardContext = cardContext,
+                    cardScreenWidthDp = cardScreenWidthDp,
+                    cardDensity = cardDensity,
+                    cardElevatedBackground = cardElevatedBackground,
+                    cardSecondaryContent = cardSecondaryContent,
+                    cardBodySmall = cardBodySmall,
+                    cardLabelSmall = cardLabelSmall,
+                )
+            } else LazyVerticalStaggeredGrid(
                 // 列数自适应：最小格宽 160dp（自估，竖屏手机 2 列、
                 // 横屏/平板自动增列），不再写死 2 列
                 columns = if (Ablation.fixedColumns) StaggeredGridCells.Fixed(2) else StaggeredGridCells.Adaptive(160.dp),
@@ -1755,6 +1782,7 @@ fun SettingsScreen(
                 AblationSwitch("卡片不挂共享转场", Ablation.noShared) { Ablation.noShared = it }
                 AblationSwitch("静态数据（不用 Paging）", Ablation.staticData) { Ablation.staticData = it }
                 AblationSwitch("裸网格页（纯色块，无 pager/holder/下拉/图片）", Ablation.bareGrid) { Ablation.bareGrid = it }
+                AblationSwitch("确定性瀑布流（自写分配，正式结构保留）", Ablation.deterministic) { Ablation.deterministic = it }
                 GlasmioListRow(
                     "跳位累计（跳列+同列窜）",
                     detail = "${Ablation.jumpTotal} 次 · ${Ablation.combo()}",
@@ -2791,6 +2819,212 @@ private fun BareGridDetection(gridState: LazyStaggeredGridState) {
             }
         } finally {
             FlickerProbe.clearVisibleCards()
+        }
+    }
+}
+
+
+/**
+ * 确定性瀑布流（测试版）：列分配只取决于数据本身。
+ * 从第 0 条起按宽高比算高、最短列分配，位置与滚动方向/
+ * 窗口无关，往回滚不重排。只组合可见+缓冲卡片。
+ * 正式结构（pager/holder/下拉/卡片/共享转场）不变，
+ * 只换网格引擎。footer 状态以底部条呈现。
+ */
+@Composable
+private fun DeterministicWaterfall(
+    scrollKey: String,
+    pagingItems: LazyPagingItems<Post>,
+    isActive: Boolean,
+    sharedEnabled: Boolean,
+    scrollTopRequest: AppViewModel.ScrollTopRequest?,
+    onConsumeScrollTopRequest: (AppViewModel.ScrollTopRequest) -> Unit,
+    pendingGridScroll: Int?,
+    onPendingGridScrollDone: () -> Unit,
+    sharedScope: SharedTransitionScope,
+    animatedScope: AnimatedVisibilityScope,
+    transitionRunning: Boolean,
+    onPostClick: (Int) -> Unit,
+    onVisibleRangeChange: (IntRange) -> Unit,
+    gridTopPadding: androidx.compose.ui.unit.Dp,
+    gridBottomPadding: androidx.compose.ui.unit.Dp,
+    cardContext: android.content.Context,
+    cardScreenWidthDp: Int,
+    cardDensity: Float,
+    cardElevatedBackground: androidx.compose.ui.graphics.Color,
+    cardSecondaryContent: androidx.compose.ui.graphics.Color,
+    cardBodySmall: androidx.compose.ui.text.TextStyle,
+    cardLabelSmall: androidx.compose.ui.text.TextStyle,
+) {
+    val posts = pagingItems.itemSnapshotList.items
+    val density = LocalDensity.current
+    var offsetPx by rememberSaveable { mutableStateOf(0f) }
+    BoxWithConstraints(
+        Modifier.fillMaxSize()
+            .windowInsetsPadding(
+                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal),
+            ),
+    ) {
+        val widthPx = with(density) { maxWidth.toPx() }
+        val heightPx = with(density) { maxHeight.toPx() }
+        val sidePx = with(density) { 8.dp.toPx() }
+        val spacingPx = with(density) { 8.dp.toPx() }
+        val topPx = with(density) { gridTopPadding.toPx() }
+        val bottomPx = with(density) { gridBottomPadding.toPx() }
+        // 列数与正式 Adaptive(160dp) 同口径
+        val columns = maxOf(1, ((maxWidth.value + 8f) / 168f).toInt())
+        val colWidthPx = (widthPx - sidePx * 2 - spacingPx * (columns - 1)) / columns
+        // 确定性分配：只看数据顺序与宽高比
+        val placements = remember(posts, colWidthPx, columns) {
+            val colHeights = FloatArray(columns)
+            posts.map { post ->
+                val lane = colHeights.indices.minByOrNull { colHeights[it] } ?: 0
+                val h = colWidthPx / post.aspect.coerceAtLeast(0.01f)
+                val y = colHeights[lane]
+                colHeights[lane] = y + h + spacingPx
+                Triple(lane, y, h)
+            }
+        }
+        val contentHeight = (placements.maxOfOrNull { it.second + it.third } ?: 0f) +
+            topPx + bottomPx
+        val maxOffset = maxOf(0f, contentHeight - heightPx)
+        val clampedOffset = offsetPx.coerceIn(0f, maxOffset)
+        val scrollState = androidx.compose.foundation.gestures.rememberScrollableState { delta ->
+            val old = offsetPx
+            offsetPx = (offsetPx - delta).coerceIn(0f, maxOffset)
+            old - offsetPx
+        }
+        // 回顶
+        LaunchedEffect(scrollTopRequest, isActive) {
+            val request = scrollTopRequest ?: return@LaunchedEffect
+            if (isActive && request.key == scrollKey) {
+                offsetPx = 0f
+                onConsumeScrollTopRequest(request)
+            }
+        }
+        // 查看器远距离关闭落点
+        LaunchedEffect(pendingGridScroll, posts.size, isActive) {
+            val target = pendingGridScroll
+            if (isActive && target != null && posts.isNotEmpty()) {
+                val index = target.coerceIn(0, posts.lastIndex)
+                offsetPx = (placements[index].second + topPx).coerceIn(0f, maxOffset)
+                onPendingGridScrollDone()
+            }
+        }
+        val bufferPx = heightPx
+        val visibleIndices = placements.indices.filter { index ->
+            val (_, y, h) = placements[index]
+            val top = y + topPx - clampedOffset
+            top + h > -bufferPx && top < heightPx + bufferPx
+        }
+        // 可见范围上报 + Paging 预取 + 跳位检测
+        LaunchedEffect(clampedOffset, posts.size, isActive) {
+            if (!isActive || visibleIndices.isEmpty()) return@LaunchedEffect
+            onVisibleRangeChange(visibleIndices.first()..visibleIndices.last())
+            if (pagingItems.itemCount > 0) {
+                pagingItems[visibleIndices.last().coerceAtMost(pagingItems.itemCount - 1)]
+            }
+        }
+        var probePrevPos by remember { mutableStateOf(emptyMap<Long, Pair<Int, Int>>()) }
+        var probePrevIds by remember { mutableStateOf(emptySet<Long>()) }
+        LaunchedEffect(clampedOffset, posts.size, isActive) {
+            if (!isActive || !FlickerProbe.detectionActive) return@LaunchedEffect
+            val cards = visibleIndices.map { index ->
+                val (lane, y, h) = placements[index]
+                ProbeCardLayout(
+                    posts[index].id, lane,
+                    (sidePx + lane * (colWidthPx + spacingPx)).toInt(),
+                    (y + topPx - clampedOffset).toInt(), h.toInt(),
+                )
+            }
+            val deltas = cards.mapNotNull { card ->
+                probePrevPos[card.postId]?.let { card.yPx - it.second }
+            }.sorted()
+            val scrollDelta = if (deltas.isEmpty()) 0 else deltas[deltas.size / 2]
+            val nowIds = cards.mapTo(HashSet()) { it.postId }
+            for (goneId in probePrevIds - nowIds) FlickerProbe.cardVisible(goneId, false)
+            for (card in cards) {
+                if (card.postId !in probePrevIds) FlickerProbe.cardVisible(card.postId, true)
+                val prev = probePrevPos[card.postId]
+                if (prev != null && prev.first == card.lane) {
+                    val residual = (card.yPx - prev.second) - scrollDelta
+                    if (kotlin.math.abs(residual) > 24) {
+                        FlickerProbe.positionJump(card.postId, residual)
+                    }
+                }
+                FlickerProbe.cardPosition(card.postId, card.lane, card.xPx, card.yPx)
+            }
+            probePrevPos = cards.associate { it.postId to (it.lane to it.yPx) }
+            probePrevIds = nowIds
+        }
+        Box(
+            Modifier.fillMaxSize()
+                .androidx.compose.foundation.gestures.scrollable(
+                    state = scrollState,
+                    orientation = androidx.compose.foundation.gestures.Orientation.Vertical,
+                ),
+        ) {
+            if (posts.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    val refreshState = pagingItems.loadState.refresh
+                    when {
+                        refreshState is LoadState.Loading -> GlasmioProgressIndicator()
+                        refreshState is LoadState.Error -> Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("加载失败", style = GlasmioTheme.typography.headlineSmall)
+                            Spacer(Modifier.size(16.dp))
+                            GlasmioButton(onClick = { pagingItems.retry() }) { Text("重试") }
+                        }
+                        else -> Text("没有结果", color = GlasmioTheme.colors.secondaryContent)
+                    }
+                }
+            }
+            for (index in visibleIndices) {
+                val post = posts[index]
+                val (lane, y, h) = placements[index]
+                Box(
+                    Modifier
+                        .offset {
+                            androidx.compose.ui.unit.IntOffset(
+                                (sidePx + lane * (colWidthPx + spacingPx)).toInt(),
+                                (y + topPx - clampedOffset).toInt(),
+                            )
+                        }
+                        .width(with(density) { colWidthPx.toDp() })
+                        .height(with(density) { h.toDp() }),
+                ) {
+                    PostCard(
+                        post = post,
+                        sharedScope = sharedScope,
+                        animatedScope = animatedScope,
+                        sharedEnabled = sharedEnabled && !Ablation.noShared,
+                        context = cardContext,
+                        screenWidthDp = cardScreenWidthDp,
+                        density = cardDensity,
+                        elevatedBackground = cardElevatedBackground,
+                        secondaryContent = cardSecondaryContent,
+                        bodySmall = cardBodySmall,
+                        labelSmall = cardLabelSmall,
+                        onClick = {
+                            if (!transitionRunning && isActive) onPostClick(index)
+                        },
+                    )
+                }
+            }
+            // append 状态底部条
+            val appendState = pagingItems.loadState.append
+            if (appendState is LoadState.Error) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter)
+                        .padding(bottom = gridBottomPadding + 8.dp),
+                ) {
+                    GlasmioButton(
+                        onClick = { pagingItems.retry() },
+                        size = GlasmioButtonSize.Small,
+                    ) { Text("加载更多失败，重试") }
+                }
+            }
         }
     }
 }
