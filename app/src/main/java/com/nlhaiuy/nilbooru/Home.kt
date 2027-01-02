@@ -2723,27 +2723,27 @@ internal fun BareGridOverlay(posts: List<Post>, onClose: () -> Unit) {
                 .padding(top = 40.dp),
         ) {
             GlasmioSwitchPreference(
-                title = "加回 holder",
+                title = { Text("加回 holder") },
                 checked = Ablation.addHolder,
                 onCheckedChange = { Ablation.addHolder = it; Ablation.jumpTotal = 0 },
             )
             GlasmioSwitchPreference(
-                title = "加回 pager（中间页）",
+                title = { Text("加回 pager（中间页）") },
                 checked = Ablation.addPager,
                 onCheckedChange = { Ablation.addPager = it; Ablation.jumpTotal = 0 },
             )
             GlasmioSwitchPreference(
-                title = "加回下拉刷新",
+                title = { Text("加回下拉刷新") },
                 checked = Ablation.addPull,
                 onCheckedChange = { Ablation.addPull = it; Ablation.jumpTotal = 0 },
             )
             GlasmioSwitchPreference(
-                title = "加回 contentPadding",
+                title = { Text("加回 contentPadding") },
                 checked = Ablation.addPadding,
                 onCheckedChange = { Ablation.addPadding = it; Ablation.jumpTotal = 0 },
             )
             GlasmioSwitchPreference(
-                title = "加回真实卡片图片",
+                title = { Text("加回真实卡片图片") },
                 checked = Ablation.addRealCard,
                 onCheckedChange = { Ablation.addRealCard = it; Ablation.jumpTotal = 0 },
             )
