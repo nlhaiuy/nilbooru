@@ -2748,7 +2748,7 @@ internal fun BareGridOverlay(posts: List<Post>, onLoadMore: () -> Unit, onClose:
                 onCheckedChange = { Ablation.addRealCard = it; Ablation.jumpTotal = 0 },
             )
             GlasmioButton(onClick = onLoadMore) {
-                Text("加载更多（当前 ${posts.size} 条）")
+                Text("共 ${posts.size} 条（快照×10）")
             }
             GlasmioButton(onClick = onClose) {
                 Text("关闭裸网格（累计 ${Ablation.jumpTotal}）")

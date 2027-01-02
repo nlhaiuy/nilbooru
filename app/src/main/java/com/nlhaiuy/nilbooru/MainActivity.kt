@@ -1411,12 +1411,15 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
             }
             if (Ablation.bareGrid) {
                 BareGridOverlay(
-                    posts = gallerySortItems.getValue(sort).itemSnapshotList.items,
-                    onLoadMore = {
-                        // 访问末项触发 Paging append，快照随之变长
-                        val items = gallerySortItems.getValue(sort)
-                        if (items.itemCount > 0) items[items.itemCount - 1]
-                    },
+                    // 快照复制 10 份拉长（id 偏移防 key 撞），
+                    // 宽高比分布不变，够滚到窗口外重算
+                    posts = gallerySortItems.getValue(sort).itemSnapshotList.items
+                        .let { snapshot ->
+                            (0 until 10).flatMap { copy ->
+                                snapshot.map { it.copy(id = it.id + copy * 100_000_000L) }
+                            }
+                        },
+                    onLoadMore = {},
                     onClose = {
                         Ablation.bareGrid = false
                         Prefs(activity).ablationMask = Ablation.mask()
