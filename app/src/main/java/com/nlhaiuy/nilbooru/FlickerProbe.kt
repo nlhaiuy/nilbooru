@@ -137,7 +137,13 @@ object FlickerProbe {
     }
 
     /** append 状态变化（组合层 SideEffect 写入）：加载下一页的起止时刻。 */
-    private var lastAppendState: String? = null
+    @Volatile
+    var lastAppendState: String? = null
+        private set
+
+    /** 确定性窗口当前组合卡数（缓冲含屏外），慢帧记录同刻对照。 */
+    @Volatile
+    var detWindowCards: Int = -1
     fun appendState(state: String) {
         if (!enabled || state == lastAppendState) return
         val old = lastAppendState
@@ -151,7 +157,7 @@ object FlickerProbe {
     // 本就大步变化，自动标记会误判）。
     private val scrollLog = ArrayDeque<String>()
     private fun scrollLogLine(message: String) {
-        if (!enabled) return
+        if (!detectionActive) return
         val stamp = TIME_FMT.format(Instant.now())
         synchronized(scrollLog) {
             scrollLog.addLast("[$stamp] $message")
@@ -409,9 +415,26 @@ object FlickerProbe {
      * 回调，时刻略晚于帧起始，声明），同刻采样领域快照
      * （条目数/图片层/滚动位置）。探针关时零记录。
      */
+    private var lastDetFrameLogMs = 0L
+
     fun onFrame(frameData: FrameData) {
         if (!enabled) return
         val nowNs = System.nanoTime()
+        // 确定性模式慢帧：阻力段与顺段对照（index/offset/append/
+        // 窗口卡数同刻）。>34ms 全记，20-34ms 最多 100ms 一条，
+        // 防滚动记录被帧行淹没。只记原始量，不下结论。
+        if (Ablation.deterministic) {
+            val durationMs = frameData.frameDurationUiNanos / 1_000_000.0
+            val nowMs = System.currentTimeMillis()
+            if (durationMs > 34.0 || (durationMs > 20.0 && nowMs - lastDetFrameLogMs > 100)) {
+                lastDetFrameLogMs = nowMs
+                scrollLogLine(
+                    "确定性慢帧 时长=${"%.1f".format(durationMs)}ms jank=${frameData.isJank} " +
+                        "index=$scrollIndex offset=${scrollOffset}px 条目=$itemCount " +
+                        "append=$lastAppendState 窗口卡=$detWindowCards 滑动中=$scrolling",
+                )
+            }
+        }
         val count = itemCount
         val img = snapshot()
         synchronized(events) {

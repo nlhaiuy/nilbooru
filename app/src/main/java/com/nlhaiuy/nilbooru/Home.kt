@@ -2930,6 +2930,28 @@ private fun DeterministicWaterfall(
                 pagingItems[visibleIndices.last().coerceAtMost(pagingItems.itemCount - 1)]
             }
         }
+        // 探针滚动采样（确定性模式此前不记滚动，阻力无从对照）：
+        // offset/index/窗口卡数/滚动状态喂 FlickerProbe，慢帧
+        // 由 JankStats 回调同刻记录（见 FlickerProbe.onFrame）。
+        LaunchedEffect(placements, heightPx, topPx, isActive) {
+            if (!isActive) return@LaunchedEffect
+            snapshotFlow {
+                Triple(
+                    offsetPx.coerceIn(0f, maxOffset),
+                    scrollState.isScrollInProgress,
+                    visibleIndices,
+                )
+            }.collect { (offset, scrollingNow, indices) ->
+                if (!FlickerProbe.detectionActive) return@collect
+                FlickerProbe.detWindowCards = indices.size
+                FlickerProbe.scrolling = scrollingNow
+                val firstOnScreen = indices.firstOrNull { index ->
+                    val (_, y, h) = placements[index]
+                    y + topPx - offset + h > 0f
+                } ?: indices.firstOrNull() ?: 0
+                FlickerProbe.scroll(firstOnScreen, offset.toInt())
+            }
+        }
         var probePrevPos by remember { mutableStateOf(emptyMap<Long, Pair<Int, Int>>()) }
         var probePrevIds by remember { mutableStateOf(emptySet<Long>()) }
         LaunchedEffect(visibleIndices, isActive) {
@@ -2991,6 +3013,10 @@ private fun DeterministicWaterfall(
             for (index in visibleIndices) {
                 val post = posts[index]
                 val (lane, y, h) = placements[index]
+                // 身份跟帖走：无 key 时窗口滑动按槽位换帖，整卡
+                // 重组+图换请求+sharedBounds 换 key，是下滑回程
+                // 深处阻力的候选机制（2027-01-02 林原报告）。
+                key(post.id) {
                 Box(
                     Modifier
                         .offset {
@@ -3018,6 +3044,7 @@ private fun DeterministicWaterfall(
                             if (!transitionRunning && isActive) onPostClick(index)
                         },
                     )
+                }
                 }
             }
             // append 状态底部条
