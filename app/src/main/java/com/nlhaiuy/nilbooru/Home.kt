@@ -2635,7 +2635,7 @@ suspend fun copyLogText(
  * 跳位检测与 FeedGridPage 同一套（lane + y 残差）。
  */
 @Composable
-internal fun BareGridOverlay(posts: List<Post>, onClose: () -> Unit) {
+internal fun BareGridOverlay(posts: List<Post>, onLoadMore: () -> Unit, onClose: () -> Unit) {
     Box(Modifier.fillMaxSize().background(GlasmioTheme.colors.groupedBackground)) {
         val grid: @Composable () -> Unit = {
             val gridState = rememberLazyStaggeredGridState()
@@ -2747,8 +2747,11 @@ internal fun BareGridOverlay(posts: List<Post>, onClose: () -> Unit) {
                 checked = Ablation.addRealCard,
                 onCheckedChange = { Ablation.addRealCard = it; Ablation.jumpTotal = 0 },
             )
+            GlasmioButton(onClick = onLoadMore) {
+                Text("加载更多（当前 ${posts.size} 条）")
+            }
             GlasmioButton(onClick = onClose) {
-                Text("关闭裸网格（${posts.size} 条 · 累计 ${Ablation.jumpTotal}）")
+                Text("关闭裸网格（累计 ${Ablation.jumpTotal}）")
             }
         }
     }

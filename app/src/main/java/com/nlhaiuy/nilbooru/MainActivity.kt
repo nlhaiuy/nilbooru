@@ -1412,6 +1412,11 @@ private fun AppRoot(activity: MainActivity, vm: AppViewModel) {
             if (Ablation.bareGrid) {
                 BareGridOverlay(
                     posts = gallerySortItems.getValue(sort).itemSnapshotList.items,
+                    onLoadMore = {
+                        // 访问末项触发 Paging append，快照随之变长
+                        val items = gallerySortItems.getValue(sort)
+                        if (items.itemCount > 0) items[items.itemCount - 1]
+                    },
                     onClose = {
                         Ablation.bareGrid = false
                         Prefs(activity).ablationMask = Ablation.mask()
