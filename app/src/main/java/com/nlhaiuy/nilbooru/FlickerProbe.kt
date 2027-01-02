@@ -244,6 +244,11 @@ object FlickerProbe {
     /** 可见卡位置（网格 layoutInfo 的 lane/offset 派生）：列号/x/y 静默更新，
      *  同一帖列号变化记换列事件进滑动时间轴，与条目数/append/
      *  高度变化同刻对照。不可见时不记，避免滚出回收误判换列。 */
+    /** 切换网格引擎时清列记录，避免拿旧引擎列号比新引擎误报。 */
+    fun resetCardColumns() {
+        synchronized(cards) { cards.values.forEach { it.column = -1; it.visible = false } }
+    }
+
     fun cardPosition(postId: Long, column: Int, xPx: Int, yPx: Int) {
         if (!detectionActive) return
         synchronized(cards) {

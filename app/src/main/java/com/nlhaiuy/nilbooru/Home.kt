@@ -1783,7 +1783,7 @@ fun SettingsScreen(
                 AblationSwitch("卡片不挂共享转场", Ablation.noShared) { Ablation.noShared = it }
                 AblationSwitch("静态数据（不用 Paging）", Ablation.staticData) { Ablation.staticData = it }
                 AblationSwitch("裸网格页（纯色块，无 pager/holder/下拉/图片）", Ablation.bareGrid) { Ablation.bareGrid = it }
-                AblationSwitch("确定性瀑布流（自写分配，正式结构保留）", Ablation.deterministic) { Ablation.deterministic = it }
+                AblationSwitch("确定性瀑布流（自写分配，正式结构保留）", Ablation.deterministic) { Ablation.deterministic = it; FlickerProbe.resetCardColumns() }
                 GlasmioListRow(
                     "跳位累计（跳列+同列窜）",
                     detail = "${Ablation.jumpTotal} 次 · ${Ablation.combo()}",
@@ -2876,7 +2876,7 @@ private fun DeterministicWaterfall(
         val columns = maxOf(1, ((maxWidth.value + 8f) / 168f).toInt())
         val colWidthPx = (widthPx - sidePx * 2 - spacingPx * (columns - 1)) / columns
         // 确定性分配：只看数据顺序与宽高比
-        val placements = remember(posts, colWidthPx, columns) {
+        val placements = remember(posts.size, posts.firstOrNull()?.id, posts.lastOrNull()?.id, colWidthPx, columns) {
             val colHeights = FloatArray(columns)
             posts.map { post ->
                 val lane = colHeights.indices.minByOrNull { colHeights[it] } ?: 0
@@ -2913,13 +2913,17 @@ private fun DeterministicWaterfall(
             }
         }
         val bufferPx = heightPx
-        val visibleIndices = placements.indices.filter { index ->
-            val (_, y, h) = placements[index]
-            val top = y + topPx - clampedOffset
-            top + h > -bufferPx && top < heightPx + bufferPx
+        val visibleIndices by remember(placements, heightPx, topPx) {
+            derivedStateOf {
+                placements.indices.filter { index ->
+                    val (_, y, h) = placements[index]
+                    val top = y + topPx - offsetPx.coerceIn(0f, maxOffset)
+                    top + h > -bufferPx && top < heightPx + bufferPx
+                }
+            }
         }
         // 可见范围上报 + Paging 预取 + 跳位检测
-        LaunchedEffect(clampedOffset, posts.size, isActive) {
+        LaunchedEffect(visibleIndices, isActive) {
             if (!isActive || visibleIndices.isEmpty()) return@LaunchedEffect
             onVisibleRangeChange(visibleIndices.first()..visibleIndices.last())
             if (pagingItems.itemCount > 0) {
@@ -2928,14 +2932,17 @@ private fun DeterministicWaterfall(
         }
         var probePrevPos by remember { mutableStateOf(emptyMap<Long, Pair<Int, Int>>()) }
         var probePrevIds by remember { mutableStateOf(emptySet<Long>()) }
-        LaunchedEffect(clampedOffset, posts.size, isActive) {
+        LaunchedEffect(visibleIndices, isActive) {
             if (!isActive || !FlickerProbe.detectionActive) return@LaunchedEffect
-            val cards = visibleIndices.map { index ->
+            val nowOffset = offsetPx.coerceIn(0f, maxOffset)
+            val cards = visibleIndices.mapNotNull { index ->
                 val (lane, y, h) = placements[index]
+                val top = y + topPx - nowOffset
+                if (top + h <= 0f || top >= heightPx) return@mapNotNull null
                 ProbeCardLayout(
                     posts[index].id, lane,
                     (sidePx + lane * (colWidthPx + spacingPx)).toInt(),
-                    (y + topPx - clampedOffset).toInt(), h.toInt(),
+                    top.toInt(), h.toInt(),
                 )
             }
             val deltas = cards.mapNotNull { card ->
@@ -2989,7 +2996,7 @@ private fun DeterministicWaterfall(
                         .offset {
                             androidx.compose.ui.unit.IntOffset(
                                 (sidePx + lane * (colWidthPx + spacingPx)).toInt(),
-                                (y + topPx - clampedOffset).toInt(),
+                                (y + topPx - offsetPx.coerceIn(0f, maxOffset)).toInt(),
                             )
                         }
                         .width(with(density) { colWidthPx.toDp() })
